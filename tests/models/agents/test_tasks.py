@@ -163,6 +163,7 @@ class TestPlanActTask:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
         assert task.pending == []
+        assert task.not_run == []
         assert task.needs_repair is False
         assert task.repair_rounds_used == 0
         assert task.repair_batch_start == 0
@@ -175,7 +176,7 @@ class TestPlanActTask:
         assert not hasattr(task, "constant_values")
 
     def test_no_batch_or_resolved_args_fields(self) -> None:
-        # Concurrency comes from plan_waves over statements, and resolved
+        # Concurrency comes from plan_batches over statements, and resolved
         # arguments are never stored.
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 

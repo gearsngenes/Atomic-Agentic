@@ -1,4 +1,4 @@
-"""The statement core: compile, check, run, cost, waves, renderers.
+"""The statement core: compile, check, run, cost, batches, renderers.
 
 Uses a scripted tool set (plain ``Tool``s over small functions); no model calls.
 """
@@ -19,7 +19,7 @@ from atomic_agentic.utils.statements import (
     async_run_statement,
     check_statements,
     compile_statements,
-    plan_waves,
+    plan_batches,
     planned_cost,
     render_statement_failure,
     render_statements,
@@ -55,12 +55,7 @@ TOOLBOX = {
 }
 
 
-def resolve_tool(tool_id: str):
-    if tool_id == PY_BUILTIN_ALIAS:
-        return builtin_call_tool
-    if tool_id == ATTR_CALL_ALIAS:
-        return attr_call_tool
-    return TOOLBOX[tool_id]
+TOOLS = {**TOOLBOX, PY_BUILTIN_ALIAS: builtin_call_tool, ATTR_CALL_ALIAS: attr_call_tool}
 
 
 def one(text: str):
@@ -160,53 +155,53 @@ def test_check_readonly_target_binding_and_budget():
 # run
 # ----------------------------------------------------------------------- #
 def test_composed_statement_runs_innermost_first_and_binds_scratch():
-    out = run_statement(one("x = add(mul(2, 3), 4)"), {}, resolve_tool)
+    out = run_statement(one("x = add(mul(2, 3), 4)"), {}, TOOLS)
     assert out.status == "done" and out.value == 10
     assert [s.status for s in out.steps] == ["ran", "ran"]
     assert out.steps[0].value == 6 and out.steps[1].value == 10
 
 
 def test_arithmetic_around_a_call_is_evaluated_in_the_consuming_step():
-    out = run_statement(one("x = add(1 + mul(2, 3), 0)"), {}, resolve_tool)
+    out = run_statement(one("x = add(1 + mul(2, 3), 0)"), {}, TOOLS)
     assert out.value == 7
     assert len(out.steps) == 2
 
 
 def test_names_come_from_the_namespace_and_it_is_not_mutated():
     ns = {"base": 5}
-    out = run_statement(one("x = add(base, 1)"), ns, resolve_tool)
+    out = run_statement(one("x = add(base, 1)"), ns, TOOLS)
     assert out.value == 6 and ns == {"base": 5}
 
 
 def test_tool_step_keeps_full_result_and_value_is_the_same_object():
-    out = run_statement(one("x = make_list(3)"), {}, resolve_tool)
+    out = run_statement(one("x = make_list(3)"), {}, TOOLS)
     step = out.steps[0]
     assert step.result is not None and step.result.invoker_id
     assert step.value is step.result.result
 
 
 def test_eval_step_has_no_result():
-    out = run_statement(one("y = base + 1"), {"base": 2}, resolve_tool)
+    out = run_statement(one("y = base + 1"), {"base": 2}, TOOLS)
     assert out.value == 3 and out.steps[0].result is None and out.steps[0].value == 3
 
 
 def test_bare_call_returning_none_is_done_with_value_none():
-    out = run_statement(one("log('a')"), {}, resolve_tool)
+    out = run_statement(one("log('a')"), {}, TOOLS)
     assert out.status == "done" and out.value is None
 
 
 def test_return_statement_value():
-    out = run_statement(one("return base + 1"), {"base": 1}, resolve_tool)
+    out = run_statement(one("return base + 1"), {"base": 1}, TOOLS)
     assert out.status == "done" and out.value == 2
 
 
 def test_builtin_and_method_calls_run():
-    assert run_statement(one("n = len(s)"), {"s": "abcd"}, resolve_tool).value == 4
-    assert run_statement(one("u = s.upper()"), {"s": "ab"}, resolve_tool).value == "AB"
+    assert run_statement(one("n = len(s)"), {"s": "abcd"}, TOOLS).value == 4
+    assert run_statement(one("u = s.upper()"), {"s": "ab"}, TOOLS).value == "AB"
 
 
 def test_mid_statement_failure_keeps_what_ran_and_stops():
-    out = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, resolve_tool)
+    out = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
     assert out.status == "failed" and out.value is NO_VAL
     statuses = [s.status for s in out.steps]
     assert statuses == ["ran", "failed", "not_run"]
@@ -216,7 +211,7 @@ def test_mid_statement_failure_keeps_what_ran_and_stops():
 
 
 def test_resolution_failure_records_the_error():
-    out = run_statement(one("x = add(missing, 1)"), {}, resolve_tool)
+    out = run_statement(one("x = add(missing, 1)"), {}, TOOLS)
     assert out.status == "failed"
     step = out.steps[0]
     assert step.status == "failed" and step.error is not None and step.result is None
@@ -224,7 +219,7 @@ def test_resolution_failure_records_the_error():
 
 def test_run_returns_a_new_statement_and_leaves_the_planned_one():
     planned = one("x = add(1, 2)")
-    out = run_statement(planned, {}, resolve_tool)
+    out = run_statement(planned, {}, TOOLS)
     assert out is not planned
     assert planned.status == "not_run" and planned.steps[0].status == "not_run"
 
@@ -235,16 +230,16 @@ def test_base_exception_propagates():
 
     tool = Tool(function=stop, name="stop", description="stop")
     with pytest.raises(KeyboardInterrupt):
-        run_statement(one("y = stop(1)"), {}, lambda _id: tool)
+        run_statement(one("y = stop(1)"), {}, {"stop": tool})
 
 
 def test_async_run_matches_sync():
     st = one("x = add(mul(2, 3), 4)")
-    sync_out = run_statement(st, {}, resolve_tool)
-    async_out = asyncio.run(async_run_statement(st, {}, resolve_tool))
+    sync_out = run_statement(st, {}, TOOLS)
+    async_out = asyncio.run(async_run_statement(st, {}, TOOLS))
     assert async_out.value == sync_out.value == 10
     assert [s.status for s in async_out.steps] == [s.status for s in sync_out.steps]
-    failed = asyncio.run(async_run_statement(one("x = add(boom(1), 2)"), {}, resolve_tool))
+    failed = asyncio.run(async_run_statement(one("x = add(boom(1), 2)"), {}, TOOLS))
     assert [s.status for s in failed.steps] == ["failed", "not_run"]
 
 
@@ -262,65 +257,101 @@ def test_planned_cost_rules():
 
 
 def test_actions_used_counts_ran_and_failed_but_not_unrun():
-    failed = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, resolve_tool)
+    failed = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
     assert actions_used([failed]) == 2
     planned = one("x = add(1, 2)")
     assert actions_used([planned]) == 0
-    done = run_statement(one("y = a + 1"), {"a": 1}, resolve_tool)
+    done = run_statement(one("y = a + 1"), {"a": 1}, TOOLS)
     assert actions_used([failed, done]) == 3
-    assert actions_used([run_statement(one("return base + 1"), {"base": 1}, resolve_tool)]) == 0
+    assert actions_used([run_statement(one("return base + 1"), {"base": 1}, TOOLS)]) == 0
 
 
 # ----------------------------------------------------------------------- #
-# waves
+# batches
 # ----------------------------------------------------------------------- #
-def ordinals(waves):
-    return [[s.ordinal for s in w] for w in waves]
+def ordinals(batches):
+    return [[s.ordinal for s in w] for w in batches]
 
 
-def test_independent_statements_share_a_wave_and_dependents_do_not():
+def test_independent_statements_share_a_batch_and_dependents_do_not():
     sts = plan("a = add(1, 2)\nb = add(3, 4)\nc = add(a, b)\nreturn c")
-    assert ordinals(plan_waves(sts, None)) == [[0, 1], [2], [3]]
+    assert ordinals(plan_batches(sts, None)) == [[0, 1], [2], [3]]
 
 
-def test_concurrency_limit_caps_a_wave_and_one_is_sequential():
+def test_concurrency_limit_caps_a_batch_and_one_is_sequential():
     sts = plan("a = add(1, 2)\nb = add(3, 4)\nc = add(5, 6)")
-    assert ordinals(plan_waves(sts, 2)) == [[0, 1], [2]]
-    assert ordinals(plan_waves(sts, 1)) == [[0], [1], [2]]
+    assert ordinals(plan_batches(sts, 2)) == [[0, 1], [2]]
+    assert ordinals(plan_batches(sts, 1)) == [[0], [1], [2]]
 
 
 def test_write_after_read_and_write_after_write_split():
     war = plan("y = add(x, 1)\nx = add(2, 2)")
-    assert ordinals(plan_waves(war, None)) == [[0], [1]]
+    assert ordinals(plan_batches(war, None)) == [[0], [1]]
     waw = plan("x = add(1, 1)\nx = add(2, 2)")
-    assert ordinals(plan_waves(waw, None)) == [[0], [1]]
+    assert ordinals(plan_batches(waw, None)) == [[0], [1]]
 
 
 def test_method_call_on_a_name_counts_as_a_write_to_it():
     sts = plan("a = len(items)\nb = items.count(1)")
-    assert ordinals(plan_waves(sts, None)) == [[0], [1]]
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
 
 
 def test_bare_call_is_a_barrier_and_return_runs_alone():
     sts = plan("a = add(1, 2)\nlog('x')\nb = add(3, 4)\nreturn a")
-    assert ordinals(plan_waves(sts, None)) == [[0], [1], [2], [3]]
+    assert ordinals(plan_batches(sts, None)) == [[0], [1], [2], [3]]
+
+
+def test_write_after_write_to_the_same_target_splits():
+    sts = plan("x = add(1, 1)\nx = mul(2, 2)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_read_after_write_splits():
+    sts = plan("x = add(1, 1)\ny = add(x, 1)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_a_method_receiver_written_conflicts_with_a_reader():
+    sts = plan("items.append(1)\nn = len(items)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+    sts = plan("a = items.pop()\nb = len(items)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_a_bare_call_and_a_return_each_run_alone():
+    assert ordinals(plan_batches(plan("log('x')"), None)) == [[0]]
+    sts = plan("a = add(1, 2)\nb = add(3, 4)\nreturn a")
+    assert ordinals(plan_batches(sts, None)) == [[0, 1], [2]]
+
+
+def test_a_full_batch_splits_at_the_concurrency_limit():
+    sts = plan("a = add(1, 1)\nb = add(2, 2)\nc = add(3, 3)\nd = add(4, 4)")
+    assert ordinals(plan_batches(sts, 3)) == [[0, 1, 2], [3]]
+
+
+def test_a_missing_tool_in_the_mapping_is_a_failed_step():
+    out = run_statement(one("x = add(1, 2)"), {}, {})
+    assert out.status == "failed"
+    assert isinstance(out.steps[0].error, KeyError)
+    out = asyncio.run(async_run_statement(one("x = add(1, 2)"), {}, {}))
+    assert out.status == "failed" and isinstance(out.steps[0].error, KeyError)
 
 
 # ----------------------------------------------------------------------- #
 # render
 # ----------------------------------------------------------------------- #
 def test_failure_note_single_and_multi_step():
-    single = run_statement(one("x = boom(1)"), {}, resolve_tool)
+    single = run_statement(one("x = boom(1)"), {}, TOOLS)
     assert render_statement_failure(single).startswith("x = boom(1)  # FAILED: ")
-    multi = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, resolve_tool)
+    multi = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
     note = render_statement_failure(multi)
     assert "# sub-step `boom(1)` failed:" in note
     assert "# sub-steps that already ran: `mul(2, 3)` -> 6" in note
 
 
 def test_render_statements_done_failed_and_not_run():
-    done = run_statement(one("a = add(1, 2)"), {}, resolve_tool)
-    failed = run_statement(one("b = boom(1)"), {}, resolve_tool)
+    done = run_statement(one("a = add(1, 2)"), {}, TOOLS)
+    failed = run_statement(one("b = boom(1)"), {}, TOOLS)
     not_run = one("c = add(a, 1)")
     text = render_statements([done, failed, not_run])
     lines = text.split("\n")

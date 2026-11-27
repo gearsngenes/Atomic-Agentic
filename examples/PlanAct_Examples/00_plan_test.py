@@ -49,6 +49,5 @@ final = agent.invoke({"prompt": task_prompt})
 print("\nFinal Result:\n", final.result)
 
 # Optional: inspect the executed plan (even if record_enabled=False, the view is useful for debugging)
-from pprint import pprint
-print("\nExecuted calls:\n")
-pprint(agent.get_conversation().records[-1].statements)
+print("\nExecuted statements:\n")
+print(agent.get_conversation().records[-1].render_as_code())

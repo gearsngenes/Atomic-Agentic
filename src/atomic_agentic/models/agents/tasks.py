@@ -210,10 +210,14 @@ class PlanActTask(ToolAgentTask):
     ------
     pending : list[Statement]
         The statements compiled from the current generation that have not run
-        yet -- the whole one-shot draft (or, after a granted repair, the
-        whole freshly regenerated tail). Statements leave it as they run:
-        done ones move to ``completed``, failed ones to ``failed_statements``.
-        Whatever is left after a failure is reported as not run.
+        yet -- the whole draft (or, after a granted repair, the whole freshly
+        regenerated tail). A batch at a time leaves it as it runs: done
+        statements move to ``completed``, failed ones to ``failed_statements``.
+
+    not_run : list[Statement]
+        The pending statements abandoned by the failure that granted a repair
+        round. Rendered (marked ``# NOT RUN``) in the repair round's steps
+        block, cleared when the repair plan is generated, and never recorded.
 
     needs_repair : bool
         Set only on a real resolution or execution failure that
@@ -229,12 +233,12 @@ class PlanActTask(ToolAgentTask):
         ``replanning_limit`` before granting another.
 
     repair_batch_start : int
-        Index into ``failed_statements`` marking where the failures of the
-        round that most recently triggered (or attempted to trigger) a repair
-        began; the repair message renders ``failed_statements[repair_batch_start:]``
-        -- exactly this round's fresh failures, not the accumulated history.
+        Index into ``failed_statements`` where the repair-triggering round's
+        failures start; the repair block renders ``failed_statements[repair_batch_start:]``
+        -- exactly this round's failures, not the accumulated history.
     """
     pending: list[Statement] = field(default_factory=list)
+    not_run: list[Statement] = field(default_factory=list)
     needs_repair: bool = False
     repair_rounds_used: int = 0
     repair_batch_start: int = 0

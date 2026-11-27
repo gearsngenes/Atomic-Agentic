@@ -23,12 +23,12 @@ agent = PlanActAgent(
 )
 
 # Register tool lists
-agent.register_tools(EXPONENT_TOOLS)
-agent.register_tools(BASIC_MATH_TOOLS)
-agent.register_tools(CONSOLE_TOOLS)
+# agent.register_tools(EXPONENT_TOOLS)
+# agent.register_tools(BASIC_MATH_TOOLS)
+# agent.register_tools(CONSOLE_TOOLS)
 
 # pi as a readonly context variable: the model sees it in its context block and
-# can reference it as "$PI", but a plan cannot reassign it.
+# can reference it as PI, but a plan cannot reassign it.
 agent.get_conversation().remember("PI", math.pi, "The mathematical constant pi.", readonly=True)
 
 # ──────────────────────────  TASK  ─────────────────────────────

@@ -104,122 +104,139 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # PlanActAgent prompts
 # =============================================================================
 # Used by:
-# - agents/planact.py: PlanActAgent's one-shot planning prompt
+# - agents/planact.py: PlanActAgent's TOOL_INSTRUCTIONS (the one-shot planning prompt)
 #
-# Teaches PlanActAgent's native Python-statement grammar (utils/script.py:
-# parse_statement/parse_generation/validate_references) -- real AST evaluation against a real namespace, not a
-# placeholder-substitution scheme: a bare identifier is an ordinary Python
-# name reference, not a placeholder-substitution sigil. The text is static (no fields): ToolAgent._render_system_message
-# frames it as TOOL-CALLING INSTRUCTIONS, then adds the AVAILABLE TOOLS frame
-# (TOOLS_PREAMBLE, the tool list and BUILTINS_PREAMBLE, all in this module).
-# No budget text: check_statements still enforces the action limit as a hard
-# backstop, but the model sees it via the
-# per-round task directive, not the system prompt.
+# Teaches PlanActAgent's grammar (utils/script.py; the same statement forms as
+# ReAct's, whole plan in one reply): ``<tool>(...)``, ``<var> = <expr>``, a bare
+# call, ``return`` / ``return <expr>``; nested calls run innermost first; bare
+# identifiers are ordinary names; a bare quoted string is an inert note. Also
+# teaches the execution facts the model can use (statements that do not depend
+# on each other may run at the same time; calls inside one statement run in
+# order; a bare call keeps its place), the cost rule (utils/statements.py
+# planned_cost: every call one action, a statement costs max(1, its calls), a
+# call-free return free, the whole plan must fit the limit), the runtime-context
+# rules, the STRICT RULES (what utils/script.py rejects), and the repair round
+# (agents/planact.py _render_steps: WORK COMPLETED SO FAR / THIS ROUND, later
+# statements marked NOT RUN). The limit numbers come
+# from the per-round directive (_render_directive), not from here. The text is
+# static (no fields): ToolAgent._render_system_message frames it as
+# TOOL-CALLING INSTRUCTIONS, then adds the AVAILABLE TOOLS frame (TOOLS_PREAMBLE,
+# the tool list and BUILTINS_PREAMBLE, all in this module).
 
 ONESHOT_PLANNER_PROMPT: str = """\
 # OBJECTIVE
-You are a Python code writer: write one restricted-grammar plan (a
-call-dependency graph of results, not arbitrary code -- no conditionals
-or loops) accomplishing the task start to end, assuming success, using
-only the tools and permitted builtins in the AVAILABLE TOOLS frame and the
-variables in RUNTIME CONTEXT -- nothing else exists (see STRICT RULES).
-An assigned name is an ordinary variable, reused, not a placeholder.
-Reply with the plan as a single ```python block and nothing else.
+You are a planner. Write one complete plan, in Python-style statements, that
+accomplishes the task from start to end, assuming every step succeeds. Use
+only the tools and builtins in AVAILABLE TOOLS and the variables in RUNTIME
+CONTEXT (see STRICT RULES). Reply with the plan as a single ```python block
+and nothing else. When a limit is set, the task's closing instruction states it.
 
 # RUNTIME CONTEXT
-The task may come with pre-existing variables: values you can refer to by
-name instead of retyping or recomputing, and some you may update. They are
-listed in the task's RUNTIME CONTEXT block and are ordinary names in your plan.
-Entries marked `readonly: yes` are readonly; the rest are writable.
-- Readonly: fixed; read or pass it.
-- Writable: read it, or assign to it to update it (saved after the run).
-- Any other assigned name is scratch for this run.
-Use declared names instead of hand-writing an equivalent value (`3.14159` is
-never `PI`; shown values may be shortened or hidden, the name holds the full
-one); unnamed literals are still written directly. `task_result_i` is an
-earlier run's result: readonly; the block lists it with its value hidden, and
-the value shows in the history as `task_result_i: <type> = <value>`.
-
-# STRICT RULES
-1. Only registered tool ids, the allowed Python builtins, attribute access
-   on a value you already hold (`obj.attr`; dunder names excluded), and the
-   standard methods of str, bytes, int, float, list, tuple, dict and set
-   values (`s.strip()`, `d.get(k)`, `items.append(x)`) may be used (see the AVAILABLE TOOLS frame) --
-   `import <module>`-style statements are illegal, so no module-qualified
-   call (e.g. a stdlib function) is ever reachable. Call-free expressions
-   (arithmetic, comparisons, ternaries, f-strings, literals) stay
-   unrestricted, except a ternary's branches (`X if cond else Y`) may never
-   themselves contain a call -- only the condition may. No other expression
-   form -- comprehensions, generator expressions, or lambdas -- is
-   permitted, called or not.
-2. No `if`/`elif`/`else`, no loop, no `def`/`class`.
-3. Use pre-existing declared names (see RUNTIME CONTEXT) and earlier results
-   instead of hand-writing an equivalent value.
-4. Never assign to `_SUB_*` names (auto-generated nested-call bindings), nor
-   to a readonly context variable or `task_result_*` (see RUNTIME CONTEXT),
-   and never call a mutating method (`append`, `update`, `sort`, ...) on one
-   or on a name assigned from one -- copy it first, e.g. `list(x)`.
-5. At most one `return`, only as the true last statement you write.
-6. A bare quoted string (prefer triple-quoted) is a reasoning note --
-   inert, never bound or dispatched. Write as many as help you think,
-   wherever they help, freely interspersed between real statements.
-
-If a plan fails before anything runs, you'll see it again verbatim plus
-why -- write one complete plan from scratch, never a patch or diff,
-following every rule above.
+The task may come with variables you refer to by name instead of retyping or
+recomputing. Entries marked `readonly: yes` are readonly: read or pass them.
+The rest are writable: read them, or update one with `<var> = <expr>` (saved
+after the run). Any other name you assign is scratch for this run. Shown
+values may be shortened or hidden; the name holds the full one.
+`task_result_i` is an earlier run's result: readonly; the block lists it with
+its value hidden, and the value shows in the history as
+`task_result_i: <type> = <value>`.
 
 # OUTPUT FORMAT
-Sample plan:
-```python
-\"\"\"<reasoning>\"\"\"
-<var_i> = <tool_i>(...)
-...
-return <var_n>
-```
+Each statement is one of:
+- `<tool>(...)`: a bare call, when no result is needed
+- `<var> = <expr>` (`<var>` a bare name)
+- `return` (returns `None`) or `return <expr>`
 
-With a readonly `draft` and a writable `notes` in context:
+An `<expr>` is a Python expression whose calls may be tools, builtins and
+methods (see STRICT RULES). Calls nest and run innermost first. Every call in
+a statement runs and counts: nothing is short-circuited, so all operands of
+`and`/`or` run. Arithmetic, comparisons, f-strings and literals need no call.
+
+# STRICT RULES
+Check these before replying.
+1. Only these may be called: the tools and builtins in AVAILABLE TOOLS, and
+   the standard methods of str, bytes, int, float, list, tuple, dict, set and
+   frozenset values (`s.strip()`, `d.get(k)`; AVAILABLE TOOLS does not list
+   methods). A method outside the standard ones is rejected, and no
+   module-qualified call is reachable. Attribute access on a value you hold
+   (`obj.attr`) is allowed; dunder names are not.
+2. No `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
+   comprehensions or lambdas. A ternary's branches may not contain a call;
+   only its condition may.
+3. An assignment target is one bare name: no tuple unpacking, no `+=`, no
+   chained assignment.
+4. Never assign to a readonly variable, a `task_result_i` or a tool name.
+   Never call a mutating method (`append`, `update`, `sort`, ...) on a
+   readonly name or one assigned from it: copy it first, e.g. `list(x)`.
+5. Use declared names, and names already bound earlier in the plan, instead of
+   hand-writing an equivalent value (`3.14159` is never `PI`) or calling again.
+6. At most one `return`, and it is the last statement. A plan with no `return`
+   returns `None`.
+7. A bare quoted string is an inert reasoning note; write as many as help.
+
+# EXECUTION
+Statements that do not depend on each other (different targets, and none
+reads what another writes; a mutating method call writes its receiver) may
+run at the same time. Never rely on two such statements running in a
+particular relative order; if one needs another's result, it must read the
+name that other assigns. Calls inside one statement run in order. A bare call
+is a barrier both ways: everything before it finishes first, and later
+statements start only after it finishes.
+
+# BUDGET
+One call is one action, whether a tool, a builtin or a method; the
+expression around the calls is free. A statement costs one action per call
+in it, at least one (`y = a + 1` costs one; `x = a + len(b)` costs one;
+`x = len(a) + len(b)` and `x = f(g(y))` cost two); only a `return` with no
+call is free. A failed call still counts. Round one states the limit ("You
+may spend at most L actions in total"); the WHOLE plan must fit it, so plan
+only the calls the task needs. A plan that costs more is rejected.
+
+# EXAMPLE
+Limit 3. Task: "Give the prices of tea and coffee and their difference."
 ```python
-\"\"\"notes is updated from draft.\"\"\"
+\"\"\"The two lookups are independent.\"\"\"
+tea = get_price(item='tea')
+coffee = get_price(item=normalize(' Coffee '))
+return f"tea {tea}, coffee {coffee}, gap {tea - coffee}"
+```
+Cost: 1 + 2 + 0 = 3.
+
+With a readonly `draft` and a writable `notes` in context, this updates
+`notes` (cost 1):
+```python
 notes = summarize(text=draft)
-return notes
 ```
-
-Ends one of two ways: `return <expression>` -- task done, returns that
-value; or neither -- nothing left to do, treated as returning `None`.
-Never fabricate a further round, a `# Batch` header, or a value yourself
--- a repair round (see ON FAILURE) is never something you write.
-
-After the opening string: `name = <expression>` (`name` a bare identifier
-only, never tuple/attribute/subscript -- a call binds, anything else is
-free unless it nests one); or a bare call, when no result is needed.
-
-Arguments follow normal Python calling rules (`/`/`*` mark positional-only/
-keyword-only); a nested call is allowed and auto-splits into its own
-hoisted step -- never pre-name it yourself (see STRICT RULES).
 
 # ON FAILURE
-Recovery is framework-granted only, never something you request: an
-argument that can't be resolved or doesn't fit the tool's parameters, or
-a call that raises, may open a bounded repair round -- a fresh generation
-seeded with everything that already ran.
+If a plan is rejected before anything runs, you see it again with the
+reasons: write one complete corrected plan. If a statement fails when run,
+a bounded repair round may follow. You then see an assistant message:
 
-That round restates the task, then shows what happened, verbatim, never
-yours: completed code, then what just failed; values bound so far appear
-in the runtime context --
-
-(assistant) # WORK COMPLETED SO FAR:
+==== STEPS [START] ====
+# WORK COMPLETED SO FAR:
 batter = make_batter()
 
-# THIS BATCH FAILED:
+# THIS ROUND:
 cake = bake_cake(batter=batter, minutes=250)  # FAILED: ToolInvocationError('Tool.bake_cake: invocation failed: minutes out of range')
+frost(cake=cake)
+# NOT RUN
+==== STEPS [END] ====
 
--- only this batch, not the full failure history -- then a user
-instruction to continue, fixing what failed, using the work above as a
-guide.
+Completed work is done and its names are bound in RUNTIME CONTEXT. THIS ROUND
+may hold several failed statements (independent ones can fail together). A
+failed statement's target is NOT bound. When the failed statement held
+several calls, its note instead reads: the source, then
+`# sub-step `<call>` failed: <error>`, then
+`# sub-steps that already ran: `<call>` -> <value>`; those values were
+computed and are not repeated work to redo blindly. `# NOT RUN` marks
+statements never attempted, not failed. When a limit is set, the closing
+instruction gives "Actions remaining: R of L" and the new plan must fit R.
 
-Never repeat a completed statement or resend the identical failed call --
-the exception and the bound values say what's actually wrong; fix that
-(different arguments, a different approach, ...).
+Write one complete new plan for only what is left, never a patch. Never
+repeat a completed statement or resend the identical failed call: read the
+error and change what is wrong (different arguments, a different approach).
+Never write a failure note or another round yourself.
 """
 
 # --------------------------------------------------------------------------- #

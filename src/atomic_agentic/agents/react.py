@@ -321,11 +321,6 @@ class ReActAgent(ToolAgent):
     # ------------------------------------------------------------------ #
     # Execute (act())
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _namespace(task: ReActTask) -> dict[str, Any]:
-        """The context's current values, the snapshot a statement runs against."""
-        return {name: variable.value for name, variable in task.context.items()}
-
     def _commit_statement(self, task: ReActTask, statement: Statement) -> None:
         """
         Commit one executed statement (sync and async share it).
@@ -373,14 +368,14 @@ class ReActAgent(ToolAgent):
     def act(self, task: ReActTask) -> ReActTask:
         """Run this round's statement against the context snapshot and
         commit it."""
-        statement = run_statement(task.statement, self._namespace(task), self._resolve_dispatch_tool)
+        statement = run_statement(task.statement, self._namespace(task), self._dispatch_tools)
         self._commit_statement(task, statement)
         return task
 
     async def async_act(self, task: ReActTask) -> ReActTask:
         """Async mirror of ``act``: ``async_invoke`` for the dispatch."""
         statement = await async_run_statement(
-            task.statement, self._namespace(task), self._resolve_dispatch_tool,
+            task.statement, self._namespace(task), self._dispatch_tools,
         )
         self._commit_statement(task, statement)
         return task

@@ -470,12 +470,20 @@ class TestToolRegistration:
             agent.register_tool(Tool(function=add, name=name, description="Adds."))
         assert not agent.has_tool(name)
 
-    def test_resolve_dispatch_tool_picks_the_dispatcher_or_the_registered_tool(self) -> None:
+    def test_dispatch_tools_is_the_toolbox_plus_the_two_dispatchers(self) -> None:
         agent = make_stub_tool_agent(tools=[add])
 
-        assert agent._resolve_dispatch_tool(PY_BUILTIN_ALIAS) is builtin_call_tool
-        assert agent._resolve_dispatch_tool(ATTR_CALL_ALIAS) is attr_call_tool
-        assert agent._resolve_dispatch_tool("add") is agent.get_tool("add")
+        tools = agent._dispatch_tools
+        assert tools[PY_BUILTIN_ALIAS] is builtin_call_tool
+        assert tools[ATTR_CALL_ALIAS] is attr_call_tool
+        assert tools["add"] is agent.get_tool("add")
+        assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS}
+
+    def test_namespace_reads_the_context_values(self) -> None:
+        agent = make_stub_tool_agent()
+        from types import SimpleNamespace
+        fake = SimpleNamespace(context={"a": SimpleNamespace(value=1), "b": SimpleNamespace(value="z")})
+        assert agent._namespace(fake) == {"a": 1, "b": "z"}
 
     def test_list_tools_returns_shallow_copy(self) -> None:
         agent = make_stub_tool_agent()
@@ -684,7 +692,7 @@ class TestSystemMessageRendering:
 
         content = agent._render_system_message(task)[0]["content"]
 
-        tools_body = f"{TOOLS_PREAMBLE}\n\n{agent.actions_context()}"
+        tools_body = f"{TOOLS_PREAMBLE}\n\n{agent.actions_context()}\n\n{BUILTINS_PREAMBLE}"
         expected = "\n\n".join(
             [
                 frame_content("You are a stub.", "TOOL-CALLING INSTRUCTIONS"),

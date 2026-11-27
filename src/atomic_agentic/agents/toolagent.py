@@ -91,7 +91,9 @@ class ToolAgent(Agent, ABC):
       visible prior turn (``render_turn`` labels the history with the same
       names), then a check that no context name is one a statement could not
       use.
-    - ``_resolve_dispatch_tool``: the invokable that runs a tool step.
+    - ``_dispatch_tools`` (the toolbox plus the builtin and method dispatchers
+      under their reserved names) and ``_namespace`` (the context's current
+      values): what a statement runs against.
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``AVAILABLE TOOLS``
@@ -347,14 +349,16 @@ class ToolAgent(Agent, ABC):
         """
         check_script_tool_name(name)
 
-    def _resolve_dispatch_tool(self, tool_id: str) -> AtomicInvokable:
-        """The invokable that runs a tool step: the builtin or method
-        dispatcher, else the registered tool."""
-        if tool_id == PY_BUILTIN_ALIAS:
-            return builtin_call_tool
-        if tool_id == ATTR_CALL_ALIAS:
-            return attr_call_tool
-        return self.get_tool(tool_id)
+    @property
+    def _dispatch_tools(self) -> dict[str, AtomicInvokable]:
+        """The tools a statement step can dispatch to: the registered toolbox plus
+        the builtin and method dispatchers under their reserved names."""
+        return {**self._toolbox, PY_BUILTIN_ALIAS: builtin_call_tool, ATTR_CALL_ALIAS: attr_call_tool}
+
+    @staticmethod
+    def _namespace(task: ToolAgentTask) -> dict[str, Any]:
+        """The context's current values, the snapshot a statement runs against."""
+        return {name: variable.value for name, variable in task.context.items()}
 
     # ------------------------------------------------------------------ #
     # Tool registration

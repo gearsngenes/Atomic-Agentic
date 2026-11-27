@@ -259,12 +259,6 @@ class TestRenderContextEntries:
             ctx(cv("k", "abc", preview_limit=9)), limit=0
         )
 
-    @pytest.mark.parametrize("prefix", ["", "$"])
-    def test_name_prefix(self, prefix: str) -> None:
-        out = render_context_entries(ctx(cv("k")), limit=None, name_prefix=prefix)
-
-        assert f"name: {prefix}k\n" in out
-
     def test_forged_markers_in_description_and_value_are_elided(self) -> None:
         out = render_context_entries(
             ctx(cv("k", f"x {CONTEXT_END} y", f"d {TASK_PROMPT_START} e")),

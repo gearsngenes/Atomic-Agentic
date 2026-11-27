@@ -4,7 +4,7 @@ import ast
 import builtins
 import keyword
 from collections.abc import Collection, Iterable, Sequence
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..constants.agents import (
     ALLOWED_ATTR_METHODS,
@@ -18,7 +18,6 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
 )
 from ..exceptions import BlackboardParseError, ToolRegistrationError
-from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.agents.blackboard_models import Statement, Step
 from .agents import (
     evaluate_expr,
@@ -26,6 +25,9 @@ from .agents import (
     reject_unsupported_forms,
     strip_code_fence,
 )
+
+if TYPE_CHECKING:
+    from ..invokables.atomic_invokable import AtomicInvokable
 
 __all__ = [
     "parse_statement",

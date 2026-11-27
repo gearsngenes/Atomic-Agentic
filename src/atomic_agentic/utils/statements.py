@@ -1,7 +1,7 @@
 """
 The statement core shared by ``PlanActAgent`` and ``ReActAgent``: compile the
 model's text into ``Statement``s, validate them, run one statement, cost
-them, order them into concurrent waves, and render them for the model.
+them, order them into concurrent batches, and render them for the model.
 
 A statement is the unit of execution and concurrency. Its steps (hoisted calls
 first, its own step last) run in order against a snapshot of the context plus
@@ -15,10 +15,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..constants.agents import ATTR_CALL_ALIAS
-from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.agents.blackboard_models import Statement
 from .agents import (
     check_call_bindings,
@@ -32,6 +31,9 @@ from .script import (
     validate_references,
 )
 
+if TYPE_CHECKING:
+    from ..invokables.atomic_invokable import AtomicInvokable
+
 __all__ = [
     "compile_statements",
     "check_statements",
@@ -39,7 +41,7 @@ __all__ = [
     "async_run_statement",
     "planned_cost",
     "actions_used",
-    "plan_waves",
+    "plan_batches",
     "render_statement_failure",
     "render_statements",
 ]
@@ -99,7 +101,7 @@ def check_statements(
 def run_statement(
     statement: Statement,
     namespace: Mapping[str, Any],
-    resolve_tool: Callable[[str], AtomicInvokable],
+    tools: Mapping[str, AtomicInvokable],
 ) -> Statement:
     """
     Run ``statement``'s steps in order and return the executed statement.
@@ -107,7 +109,7 @@ def run_statement(
     For each step: resolve its arguments against ``namespace`` plus the
     statement's scratch results (the resolved values are not stored); evaluate
     an eval step in place, or dispatch a tool step through
-    ``resolve_tool(step.tool)``; record its output (the full result for a tool
+    ``tools[step.tool]`` (a missing tool is a failed step); record its output (the full result for a tool
     step, the value for an eval step), and (for a hoisted step) the value in
     the scratch. The first failure (a resolution
     or tool error) is recorded on its step; the later steps stay ``not_run``
@@ -122,7 +124,7 @@ def run_statement(
             if step.kind == "eval":
                 output = positional[0]
             else:
-                tool = resolve_tool(step.tool)
+                tool = tools[step.tool]
                 output = tool.invoke(dispatch_inputs(step, tool, positional, keyword))
         except Exception as error:
             steps[index] = replace(step, error=error, status="failed")
@@ -136,7 +138,7 @@ def run_statement(
 async def async_run_statement(
     statement: Statement,
     namespace: Mapping[str, Any],
-    resolve_tool: Callable[[str], AtomicInvokable],
+    tools: Mapping[str, AtomicInvokable],
 ) -> Statement:
     """Async mirror of ``run_statement``: a tool step awaits ``async_invoke``."""
     scratch: dict[str, Any] = {}
@@ -147,7 +149,7 @@ async def async_run_statement(
             if step.kind == "eval":
                 output = positional[0]
             else:
-                tool = resolve_tool(step.tool)
+                tool = tools[step.tool]
                 output = await tool.async_invoke(dispatch_inputs(step, tool, positional, keyword))
         except Exception as error:
             steps[index] = replace(step, error=error, status="failed")
@@ -185,7 +187,7 @@ def actions_used(statements: Iterable[Statement]) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# Concurrency waves
+# Concurrency batches
 # --------------------------------------------------------------------------- #
 def _reads_writes(statement: Statement) -> tuple[set[str], set[str]]:
     """Names the statement reads and writes. Its own ``_SUB_`` scratch names
@@ -204,42 +206,42 @@ def _reads_writes(statement: Statement) -> tuple[set[str], set[str]]:
     return reads - own, writes - own
 
 
-def plan_waves(
+def plan_batches(
     statements: Sequence[Statement], concurrency: Optional[int],
 ) -> list[list[Statement]]:
     """
-    Group ``statements`` into waves that may run concurrently, in source order.
+    Group ``statements`` into batches that may run concurrently, in source order.
 
-    A statement joins the open (last) wave unless the wave is full
+    A statement joins the open (last) batch unless the batch is full
     (``concurrency``; ``None`` is unbounded), it or a statement already in the
-    wave is a bare call or a ``return`` (those run alone: a bare call is a
-    barrier, a return is last), or it conflicts with a statement in the wave:
+    batch is a bare call or a ``return`` (those run alone: a bare call is a
+    barrier, a return is last), or it conflicts with a statement in the batch:
     its reads against their writes, its writes against their reads, or writes
     against writes.
     """
-    waves: list[list[Statement]] = []
+    batches: list[list[Statement]] = []
     open_rw: list[tuple[set[str], set[str]]] = []
     open_alone = False
     for statement in statements:
         reads, writes = _reads_writes(statement)
         alone = statement.kind != "assign"
         joins = (
-            bool(waves)
+            bool(batches)
             and not alone
             and not open_alone
-            and (concurrency is None or len(waves[-1]) < concurrency)
+            and (concurrency is None or len(batches[-1]) < concurrency)
             and not any(
                 (reads & w) or (writes & r) or (writes & w) for r, w in open_rw
             )
         )
         if joins:
-            waves[-1].append(statement)
+            batches[-1].append(statement)
             open_rw.append((reads, writes))
         else:
-            waves.append([statement])
+            batches.append([statement])
             open_rw = [(reads, writes)]
             open_alone = alone
-    return waves
+    return batches
 
 
 # --------------------------------------------------------------------------- #
