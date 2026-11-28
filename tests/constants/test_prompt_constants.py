@@ -67,9 +67,11 @@ class TestBuiltinsPreamble:
         assert "eval" not in BUILTINS_PREAMBLE
 
     def test_preamble_lists_every_allowed_method(self) -> None:
-        for methods in ALLOWED_ATTR_METHODS.values():
-            for name in methods:
-                assert name in BUILTINS_PREAMBLE
+        lines = BUILTINS_PREAMBLE.splitlines()
+        for cls, methods in ALLOWED_ATTR_METHODS.items():
+            if cls is bool:
+                continue
+            assert f"{cls.__name__}: {', '.join(sorted(methods))}" in lines
 
     def test_preamble_groups_methods_by_type_and_skips_bool(self) -> None:
         lines = BUILTINS_PREAMBLE.splitlines()
