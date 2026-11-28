@@ -6,16 +6,23 @@ import pytest
 
 import atomic_agentic.constants.agents as agent_constants
 import atomic_agentic.constants.prompts as prompt_constants
-from atomic_agentic.constants.agents import ALLOWED_PY_BUILTINS, FRAME_SUBJECTS
+from atomic_agentic.constants.agents import (
+    ALLOWED_ATTR_METHODS,
+    ALLOWED_PY_BUILTINS,
+    FRAME_SUBJECTS,
+)
 from atomic_agentic.constants.prompts import (
     BUILTINS_PREAMBLE,
     DEFAULT_INSTRUCTIONS,
     DEFAULT_PRE_INVOKE,
     DEFAULT_THINKING_INSTRUCTIONS,
+    ONESHOT_PLANNER_PROMPT,
+    REACTOR_PROMPT,
     REPLY_DIRECTIVE,
     STOP_EARLY_PROMPT_SECTION,
     THINKING_DIRECTIVE,
 )
+from atomic_agentic.utils.rendering import elide_markers
 
 EXPECTED_NAMES = {
     "CONTEXT_PREAMBLE",
@@ -58,6 +65,25 @@ class TestBuiltinsPreamble:
         for name in ALLOWED_PY_BUILTINS:
             assert name in BUILTINS_PREAMBLE
         assert "eval" not in BUILTINS_PREAMBLE
+
+    def test_preamble_lists_every_allowed_method(self) -> None:
+        for methods in ALLOWED_ATTR_METHODS.values():
+            for name in methods:
+                assert name in BUILTINS_PREAMBLE
+
+    def test_preamble_groups_methods_by_type_and_skips_bool(self) -> None:
+        lines = BUILTINS_PREAMBLE.splitlines()
+        assert "int: bit_length, to_bytes" in lines
+        assert not any(line.startswith("bool:") for line in lines)
+
+    def test_preamble_says_listed_things_are_the_only_callables(self) -> None:
+        assert "tools, builtins and methods are the only things you can call" in BUILTINS_PREAMBLE
+
+
+class TestFamilyPromptsSurviveFraming:
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT])
+    def test_no_literal_frame_marker_is_elided_at_render_time(self, prompt: str) -> None:
+        assert elide_markers(prompt) == prompt
 
 
 class TestStopEarlyPromptSection:
