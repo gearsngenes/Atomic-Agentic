@@ -173,6 +173,17 @@ class ToolAgentTask(AgentTask):
         no artifact anywhere else to derive this from (contrast
         ``tool_calls_used``, fully derivable from the statements).
 
+    round_failures : list[Statement]
+        The latest round's failed statements: set by ``ToolAgent._commit``/
+        ``_recover`` on a failure, cleared by the family after an accepted plan
+        and kept through an invalid-draft regeneration. Non-empty means "this
+        is a repair round".
+
+    repair_rounds_used : int
+        Framework-granted repair rounds so far this invoke; never counts the
+        free initial plan. Checked against the family's repair budget before
+        another is granted. ``ReActAgent`` ignores it until Pass B.
+
     Result bindings and referenceable prior results live in ``task.context``
     (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
     bindings written through ``Agent._write_context``), not on this task.
@@ -180,14 +191,16 @@ class ToolAgentTask(AgentTask):
     completed: list[Statement] = field(default_factory=list)
     failed_statements: list[Statement] = field(default_factory=list)
     regenerations_used: int = 0
+    round_failures: list[Statement] = field(default_factory=list)
+    repair_rounds_used: int = 0
 
     @property
     def tool_calls_used(self) -> int:
         """
         Actions spent this run, derived, not stored: ``actions_used`` over
-        ``completed`` and ``failed_statements``. A statement costs
-        ``max(1, tool steps that ran or failed)``, and a ``return`` is exempt
-        from the minimum. This is what ``tool_calls_limit`` caps.
+        ``completed`` and ``failed_statements`` (the ReAct rule, kept until
+        Pass B). A statement costs ``max(1, tool steps that ran or failed)``,
+        and a ``return`` is exempt from the minimum.
         """
         from ...utils.statements import actions_used
         return actions_used([*self.completed, *self.failed_statements])
@@ -196,11 +209,8 @@ class ToolAgentTask(AgentTask):
 @dataclass(slots=True)
 class PlanActTask(ToolAgentTask):
     """
-    PlanActAgent-flavored task, a ``ToolAgentTask`` subclass.
-    ``completed``/``failed_statements``/``regenerations_used``/
-    ``tool_calls_used`` are all inherited; only genuinely
-    ``PlanActAgent``-specific fields remain declared here. Result
-    bindings live in ``task.context`` as context variables, not on the task.
+    PlanActAgent-flavored task, a ``ToolAgentTask`` subclass. Everything but
+    ``pending`` and the calls-only ``tool_calls_used`` is inherited.
 
     No __post_init__ -- matches AgentTask's own family-wide convention of
     zero constructor-time validation (an in-flight, internal-only object,
@@ -208,40 +218,22 @@ class PlanActTask(ToolAgentTask):
 
     Fields
     ------
-    pending : list[Statement]
-        The statements compiled from the current generation that have not run
-        yet -- the whole draft (or, after a granted repair, the whole freshly
-        regenerated tail). A batch at a time leaves it as it runs: done
-        statements move to ``completed``, failed ones to ``failed_statements``.
-
-    not_run : list[Statement]
-        The pending statements abandoned by the failure that granted a repair
-        round. Rendered (marked ``# NOT RUN``) in the repair round's steps
-        block, cleared when the repair plan is generated, and never recorded.
-
-    needs_repair : bool
-        Set only on a real resolution or execution failure that
-        ``fail_fast``/``replanning_limit`` grants a repair round for -- there
-        is no model-authored way to set this. Cleared by ``think()``/
-        ``async_think()`` right after generating the granted repair round's
-        fresh content; its only job is telling "stopped, needs a repair
-        round" apart from "genuinely finished" in the empty-``pending`` checks.
-
-    repair_rounds_used : int
-        Count of framework-granted repair rounds so far this invoke --
-        never counts the free initial plan. Checked against
-        ``replanning_limit`` before granting another.
-
-    repair_batch_start : int
-        Index into ``failed_statements`` where the repair-triggering round's
-        failures start; the repair block renders ``failed_statements[repair_batch_start:]``
-        -- exactly this round's failures, not the accumulated history.
+    pending : list[list[Statement]]
+        The scheduled batches of the accepted plan that have not run yet, in
+        run order (``pending[0]`` runs next). A failure clears it; a repair
+        plan refills it.
     """
-    pending: list[Statement] = field(default_factory=list)
-    not_run: list[Statement] = field(default_factory=list)
-    needs_repair: bool = False
-    repair_rounds_used: int = 0
-    repair_batch_start: int = 0
+    pending: list[list[Statement]] = field(default_factory=list)
+
+    @property
+    def tool_calls_used(self) -> int:
+        """
+        Tool calls spent this run, derived: ``calls_used`` over ``completed``
+        and ``failed_statements`` (steps of kind "tool" that ran or failed). A
+        plain assignment or a bare return spends nothing; a failed call counts.
+        """
+        from ...utils.statements import calls_used
+        return calls_used([*self.completed, *self.failed_statements])
 
 
 @dataclass(slots=True)

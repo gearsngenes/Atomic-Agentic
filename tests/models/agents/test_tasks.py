@@ -98,6 +98,8 @@ class TestToolAgentTask:
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
         assert task.regenerations_used == 0
+        assert task.round_failures == []
+        assert task.repair_rounds_used == 0
         assert task.tool_calls_used == 0
 
     def test_tool_calls_used_is_derived_not_stored(self) -> None:
@@ -163,14 +165,12 @@ class TestPlanActTask:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
         assert task.pending == []
-        assert task.not_run == []
-        assert task.needs_repair is False
-        assert task.repair_rounds_used == 0
-        assert task.repair_batch_start == 0
         # Inherited from ToolAgentTask, not redeclared here.
         assert task.completed == []
         assert task.failed_statements == []
         assert task.regenerations_used == 0
+        assert task.round_failures == []
+        assert task.repair_rounds_used == 0
         assert task.tool_calls_used == 0
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
@@ -185,13 +185,17 @@ class TestPlanActTask:
 
     def test_no_pre_repair_rework_fields(self) -> None:
         # planning_rounds_used/continue_planning/continuation_note were all
-        # retired by the repair-on-failure rework -- needs_repair/
-        # repair_rounds_used/repair_batch_start replace them.
+        # retired by the repair-on-failure rework, and the lifecycle rework
+        # then replaced not_run/needs_repair/repair_batch_start with the
+        # inherited round_failures.
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
         assert not hasattr(task, "planning_rounds_used")
         assert not hasattr(task, "continue_planning")
         assert not hasattr(task, "continuation_note")
+        assert not hasattr(task, "not_run")
+        assert not hasattr(task, "needs_repair")
+        assert not hasattr(task, "repair_batch_start")
 
     def test_default_factories_are_independent_per_instance(self) -> None:
         first = PlanActTask(turns=[], inputs={}, user_prompt="hi")
@@ -199,18 +203,34 @@ class TestPlanActTask:
 
         first.completed.append(_statement())
         first.failed_statements.append(_statement())
-        first.pending.append(_statement(status="not_run"))
+        first.pending.append([_statement(status="not_run")])
+        first.round_failures.append(_statement())
 
         assert second.completed == []
         assert second.failed_statements == []
         assert second.pending == []
+        assert second.round_failures == []
 
-    def test_needs_repair_round_trips(self) -> None:
+    def test_tool_calls_used_counts_calls_only(self) -> None:
+        # Own override: calls_used, not the ReAct actions rule.
+        assert isinstance(PlanActTask.__dict__["tool_calls_used"], property)
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
+        composed = _statement(
+            "assign", "x",
+            Step(kind="tool", tool="inner", name="_SUB_0"), Step(kind="tool", tool="add"),
+        )
+        task.completed.append(composed)                                              # 2 calls
+        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))  # assignment: 0
+        task.completed.append(_statement("return", None, Step(kind="eval", args=())))  # return: 0
+        task.failed_statements.append(_statement("call", None, status="failed"))     # failed call: 1
 
-        task.needs_repair = True
+        assert task.tool_calls_used == 3
 
-        assert task.needs_repair is True
+    def test_react_task_keeps_the_actions_rule(self) -> None:
+        task = ReActTask(turns=[], inputs={}, user_prompt="hi")
+        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))
+
+        assert task.tool_calls_used == 1
 
 
 class TestReActTask:

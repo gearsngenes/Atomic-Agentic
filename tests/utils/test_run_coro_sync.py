@@ -22,6 +22,33 @@ class TestRunCoroSync:
 
         assert asyncio.run(outer()) == "ok"
 
+    def test_exception_is_not_chained_under_no_running_event_loop(self) -> None:
+        async def failing() -> None:
+            raise ValueError("boom")
+
+        try:
+            run_coro_sync(failing())
+        except ValueError as exc:
+            context = exc.__context__
+            while context is not None:
+                assert "no running event loop" not in str(context)
+                context = context.__context__
+        else:
+            raise AssertionError("expected ValueError to propagate")
+
+    def test_exception_propagates_when_event_loop_is_running(self) -> None:
+        async def outer() -> str:
+            async def failing() -> None:
+                raise ValueError("boom")
+
+            try:
+                run_coro_sync(failing())
+            except ValueError as exc:
+                return str(exc)
+            return "no error"
+
+        assert asyncio.run(outer()) == "boom"
+
 
 class TestRunCoroSyncWithLoop:
     def test_dispatches_onto_the_given_loop_instead_of_a_fresh_one(self) -> None:

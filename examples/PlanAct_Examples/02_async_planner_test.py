@@ -23,6 +23,7 @@ async_tester = PlanActAgent(
     description="Tests the ability to run independent statements concurrently.",
     llm_engine=llm_engine,
     record_enabled=False,
+    replanning_limit=2,
 )
 
 # Build the tool under an explicit name, then register it.

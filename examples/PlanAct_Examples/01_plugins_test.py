@@ -20,6 +20,7 @@ agent = PlanActAgent(
     description="Testing the prebuilt plugins with one-shot planning + execution.",
     llm_engine=llm_engine,
     record_enabled=True,
+    replanning_limit=2,
 )
 
 # Register tool lists

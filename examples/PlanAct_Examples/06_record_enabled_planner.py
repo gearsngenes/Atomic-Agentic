@@ -25,6 +25,7 @@ my_planner = PlanActAgent(
     llm_engine=llm_engine,
     record_enabled=True,
     regeneration_limit=3,
+    replanning_limit=2,
 )
 
 my_planner.register_tools(BASIC_MATH_TOOLS)

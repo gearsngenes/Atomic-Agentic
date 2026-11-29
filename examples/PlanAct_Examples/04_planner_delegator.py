@@ -44,6 +44,7 @@ batch_haiku_planner = PlanActAgent(
     name="BatchHaikuPlanner",
     description="Orchestrates calls to the Haiku Writer Agent and prints outputs",
     llm_engine=sub_agent_llm,
+    replanning_limit=2,
 )
 batch_haiku_planner.register_tool(haiku_agent)
 haiku_tool_id = haiku_agent.name  # the tool name is the bare agent name
@@ -64,6 +65,7 @@ batch_math_planner = PlanActAgent(
     name="BatchMathPlanner",
     description="Handles tasks involving math problems and printing solutions",
     llm_engine=sub_agent_llm,
+    replanning_limit=2,
 )
 batch_math_planner.register_tools(BASIC_MATH_TOOLS)
 batch_math_planner.register_tools(EXPONENT_TOOLS)
@@ -84,6 +86,7 @@ super_planner = PlanActAgent(
     name="SuperPlanner",
     description="Planner that decomposes and delegates tasks to sub-planners",
     llm_engine=llm_engine,
+    replanning_limit=2,
 )
 super_planner.register_tool(batch_haiku_planner)
 super_planner.register_tool(batch_math_planner)

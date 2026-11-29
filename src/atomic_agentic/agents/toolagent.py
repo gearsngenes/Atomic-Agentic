@@ -21,8 +21,9 @@ hooks stay ``@abstractmethod``, since each family's generation, resolution and
 dispatch logic genuinely differs.
 
 ``fail_fast`` is validated and stored here, but what a failure does is each
-family's own: it raises at once instead of handing the failure to the model.
-The retry loops stay in the subclasses.
+family's own: it raises at once instead of handing the failure to the model
+(``PlanActAgent`` does not use it). The retry loops and the failure policy stay
+in the subclasses.
 """
 
 from __future__ import annotations
@@ -85,8 +86,9 @@ class ToolAgent(Agent, ABC):
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
       a ``USER-DEFINED INSTRUCTIONS`` frame, only when instructions are set.
-    - Execution knobs: ``tool_calls_limit`` (a cap on actions),
-      ``regeneration_limit`` and ``fail_fast``.
+    - Execution knobs: ``tool_calls_limit`` (a cap on actions for ReAct, on
+      tool calls for PlanAct), ``regeneration_limit`` and ``fail_fast``
+      (``PlanActAgent`` does not use it).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
       names), then a check that no context name is one a statement could not
@@ -179,10 +181,10 @@ class ToolAgent(Agent, ABC):
             Forwarded to ``Agent.__init__`` unchanged (``record_enabled``
             defaults to ``True``).
         tool_calls_limit : int | None
-            Cap on the actions spent per invoke run. A statement costs
-            ``max(1, tool steps)`` (a ``return`` is exempt from the minimum, so
-            an agent at its limit can still finish). ``None`` means
-            unlimited. Must be ``>= 0`` if set.
+            Cap on the actions (ReAct) or tool calls (PlanAct) spent per
+            invoke run. ReAct: a statement costs ``max(1, tool steps)`` (a
+            ``return`` is exempt from the minimum, so an agent at its limit can
+            still finish). ``None`` means unlimited. Must be ``>= 0`` if set.
         regeneration_limit : int
             Bounded-attempts ceiling for regenerating one generation's
             malformed/invalid draft before raising. Always a plain ``int``,
@@ -191,6 +193,7 @@ class ToolAgent(Agent, ABC):
             ``True``: the first statement failure raises at the failure site.
             ``False`` (default): the family hands the failure to the model to
             repair, and raises only once its budget is spent. Read-only.
+            ``PlanActAgent`` does not use it.
 
         A removed parameter (``constants``, ``constant_aliases``,
         ``constant_descriptions``, ``tool_instructions``,
@@ -246,9 +249,9 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     @property
     def tool_calls_limit(self) -> Optional[int]:
-        """Cap on the actions spent per invoke() run (a statement costs
-        ``max(1, tool steps)``; a ``return`` is exempt from the minimum).
-        None means unlimited."""
+        """Cap on the actions (ReAct) or tool calls (PlanAct) spent per
+        invoke() run (ReAct: a statement costs ``max(1, tool steps)``; a
+        ``return`` is exempt from the minimum). None means unlimited."""
         return self._tool_calls_limit
 
     @tool_calls_limit.setter

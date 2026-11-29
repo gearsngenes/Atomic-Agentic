@@ -20,6 +20,7 @@ planner = PlanActAgent(
     name="MCP_Agent",
     description="Creates plans utilizing our sample MCP server",
     llm_engine=llm_engine,
+    replanning_limit=2,
 )
 
 # Register all tools from MCP server (bulk discover via a hub entry in the list).

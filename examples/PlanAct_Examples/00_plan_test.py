@@ -12,6 +12,7 @@ agent = PlanActAgent(
     description="Testing one-shot planning + execution over local python tools.",
     llm_engine=llm_engine,
     record_enabled=True,    # True => persists conversation history across runs
+    replanning_limit=2,
 )
 
 # Simple local tools (docstrings become tool descriptions if you omit description=...)

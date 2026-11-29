@@ -146,6 +146,10 @@ def run_coro_sync(awaitable: Awaitable[T], loop: asyncio.AbstractEventLoop | Non
     try:
         asyncio.get_running_loop()
     except RuntimeError:
+        running = False
+    else:
+        running = True
+    if not running:
         return asyncio.run(_await_value(awaitable))
 
     result_box: list[T] = []

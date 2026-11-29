@@ -17,9 +17,11 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import (
     actions_used,
     async_run_statement,
+    calls_used,
     check_statements,
     compile_statements,
     plan_batches,
+    planned_calls,
     planned_cost,
     render_statement_failure,
     render_statements,
@@ -266,6 +268,34 @@ def test_actions_used_counts_ran_and_failed_but_not_unrun():
     assert actions_used([run_statement(one("return base + 1"), {"base": 1}, TOOLS)]) == 0
 
 
+def test_planned_calls_counts_tool_steps_only():
+    assert planned_calls(one("x = add(mul(2, 3), 4)")) == 2
+    assert planned_calls(one("y = a + 1")) == 0
+    assert planned_calls(one("return a + 1")) == 0
+    assert planned_calls(one("return add(1, 2)")) == 1
+    assert planned_calls(one("log('x')")) == 1
+
+
+def test_calls_used_counts_ran_and_failed_calls_not_unrun():
+    failed = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
+    assert calls_used([failed]) == 2
+    assert calls_used([one("x = add(1, 2)")]) == 0
+    done = run_statement(one("y = a + 1"), {"a": 1}, TOOLS)
+    assert calls_used([failed, done]) == 2
+    assert calls_used([run_statement(one("return base + 1"), {"base": 1}, TOOLS)]) == 0
+
+
+def test_check_statements_budget_counts_planned_calls():
+    sts = plan("a = x + 1\nb = y + 1")
+    names = frozenset({"x", "y"})
+    # Plain assignments spend nothing.
+    assert check_statements(sts, {}, names, frozenset(), 0) == []
+    calls = plan("a = add(1, 2)\nb = add(a, 3)")
+    over = check_statements(calls, TOOLBOX, frozenset(), frozenset(), 1)
+    assert len(over) == 1 and "costs 2" in over[0]
+    assert check_statements(calls, TOOLBOX, frozenset(), frozenset(), None) == []
+
+
 # ----------------------------------------------------------------------- #
 # batches
 # ----------------------------------------------------------------------- #
@@ -296,9 +326,30 @@ def test_method_call_on_a_name_counts_as_a_write_to_it():
     assert ordinals(plan_batches(sts, None)) == [[0], [1]]
 
 
-def test_bare_call_is_a_barrier_and_return_runs_alone():
+def test_bare_calls_are_ordinary_statements_and_return_runs_alone():
     sts = plan("a = add(1, 2)\nlog('x')\nb = add(3, 4)\nreturn a")
-    assert ordinals(plan_batches(sts, None)) == [[0], [1], [2], [3]]
+    assert ordinals(plan_batches(sts, None)) == [[0, 1, 2], [3]]
+    two = plan("log('x')\nlog('y')")
+    assert ordinals(plan_batches(two, None)) == [[0, 1]]
+
+
+def test_return_is_alone_even_without_dependencies():
+    sts = plan("return 5")
+    assert ordinals(plan_batches(sts, None)) == [[0]]
+    sts = plan("a = add(1, 2)\nreturn 5")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_packing_is_contiguous_in_source_order():
+    sts = plan("a = add(1, 1)\nb = add(a, 1)\nc = add(b, 1)\nd = add(9, 9)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1], [2, 3]]
+
+
+def test_self_modifying_statement_is_legal_alone_and_blocks_a_reader():
+    alone = plan("x = add(x, 1)")
+    assert ordinals(plan_batches(alone, None)) == [[0]]
+    sts = plan("x = add(x, 1)\ny = add(x, 2)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
 
 
 def test_write_after_write_to_the_same_target_splits():

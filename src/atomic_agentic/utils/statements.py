@@ -41,6 +41,8 @@ __all__ = [
     "async_run_statement",
     "planned_cost",
     "actions_used",
+    "planned_calls",
+    "calls_used",
     "plan_batches",
     "render_statement_failure",
     "render_statements",
@@ -78,18 +80,19 @@ def check_statements(
     Validate names, tools and argument bindings across ``statements`` (the
     existing ``validate_references`` and ``check_call_bindings`` over the
     steps, in order), then, when ``remaining_budget`` is not ``None``, that
-    the statements' planned cost fits it. An agent that enforces the action
-    cost itself passes ``None``. Returns the issue list, ``[]`` when clean.
+    the plan's total ``planned_calls`` fits it. Only ``PlanActAgent`` passes a
+    budget; ``ReActAgent`` passes ``None`` and checks the cost itself with
+    ``planned_cost``. Returns the issue list, ``[]`` when clean.
     """
     issues = (
         validate_references(statements, frozenset(toolbox), context_names, readonly_names)
         + check_call_bindings(statements, toolbox)
     )
     if remaining_budget is not None:
-        cost = sum(planned_cost(statement) for statement in statements)
-        if cost > remaining_budget:
+        total = sum(planned_calls(statement) for statement in statements)
+        if total > remaining_budget:
             issues.append(
-                f"the plan costs {cost} action(s), exceeding the remaining "
+                f"the plan costs {total} action(s), exceeding the remaining "
                 f"budget of {remaining_budget}."
             )
     return issues
@@ -186,6 +189,22 @@ def actions_used(statements: Iterable[Statement]) -> int:
     )
 
 
+def planned_calls(statement: Statement) -> int:
+    """Tool calls the statement makes if every step runs: its steps of kind "tool"."""
+    return sum(1 for step in statement.steps if step.kind == "tool")
+
+
+def calls_used(statements: Iterable[Statement]) -> int:
+    """Tool calls spent: steps of kind "tool" whose status is not "not_run",
+    across all statements (a failed call counts)."""
+    return sum(
+        1
+        for statement in statements
+        for step in statement.steps
+        if step.kind == "tool" and step.status != "not_run"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Concurrency batches
 # --------------------------------------------------------------------------- #
@@ -210,21 +229,24 @@ def plan_batches(
     statements: Sequence[Statement], concurrency: Optional[int],
 ) -> list[list[Statement]]:
     """
-    Group ``statements`` into batches that may run concurrently, in source order.
+    Pack ``statements`` contiguously, in source order, into batches that may
+    run concurrently.
 
     A statement joins the open (last) batch unless the batch is full
-    (``concurrency``; ``None`` is unbounded), it or a statement already in the
-    batch is a bare call or a ``return`` (those run alone: a bare call is a
-    barrier, a return is last), or it conflicts with a statement in the batch:
-    its reads against their writes, its writes against their reads, or writes
-    against writes.
+    (``concurrency``; ``None`` is unbounded), it is a ``return`` or the open
+    batch holds one (a return always runs alone), or it conflicts with a
+    statement already in the batch: its reads against their writes, its writes
+    against their reads, or writes against writes. A bare call is an ordinary
+    statement.
     """
     batches: list[list[Statement]] = []
     open_rw: list[tuple[set[str], set[str]]] = []
     open_alone = False
     for statement in statements:
         reads, writes = _reads_writes(statement)
-        alone = statement.kind != "assign"
+        alone = statement.kind == "return"
+        # RULE: join the open batch only if it exists, has room, is not a lone
+        # return, this is not a return, and nothing in it conflicts.
         joins = (
             bool(batches)
             and not alone
