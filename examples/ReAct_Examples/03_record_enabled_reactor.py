@@ -29,7 +29,7 @@ reactor = ReActAgent(
     description="Solves math tasks step-by-step using context memory across turns.",
     llm_engine=llm_engine,
     record_enabled=True,
-    tool_calls_limit=10,
+    statements_limit=10,
     regeneration_limit=3,
 )
 

@@ -28,6 +28,7 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import BUILTINS_PREAMBLE, INSTRUCTIONS_PRECEDENCE, TOOLS_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content
+from atomic_agentic.utils.statements import compile_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, make_stub_tool_agent, multiply
@@ -130,20 +131,12 @@ class FakeA2AClientHub(A2AClientHub):
 # Construction
 # --------------------------------------------------------------------------- #
 class TestToolAgentConstruction:
-    @pytest.mark.parametrize("value", [None, 0, 1, 5])
-    def test_tool_calls_limit_accepts_none_and_non_negative_int(self, value: int | None) -> None:
-        agent = make_stub_tool_agent(tool_calls_limit=value)
-        assert agent.tool_calls_limit == value
-
-    @pytest.mark.parametrize("value", [-1, "1", 1.5])
-    def test_tool_calls_limit_rejects_negative_or_non_int(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="tool_calls_limit"):
-            make_stub_tool_agent(tool_calls_limit=value)
-
-    def test_tool_calls_limit_setter_validates_after_construction(self) -> None:
-        agent = make_stub_tool_agent()
-        with pytest.raises(ToolAgentError, match="tool_calls_limit"):
-            agent.tool_calls_limit = -1
+    @pytest.mark.parametrize("kwarg", [{"tool_calls_limit": 3}, {"fail_fast": True}, {"statements_limit": 3}])
+    def test_family_knobs_are_not_base_parameters(self, kwarg: dict[str, Any]) -> None:
+        with pytest.raises(TypeError):
+            make_stub_tool_agent(**kwarg)
+        for removed in ("tool_calls_limit", "fail_fast", "statements_limit"):
+            assert not hasattr(StubToolAgent, removed)
 
     def test_regeneration_limit_defaults_to_five(self) -> None:
         assert make_stub_tool_agent().regeneration_limit == 5
@@ -162,20 +155,6 @@ class TestToolAgentConstruction:
         with pytest.raises(TypeError):
             make_stub_tool_agent(tool_concurrency_limit=1)
         assert not hasattr(StubToolAgent, "tool_concurrency_limit")
-
-    def test_fail_fast_defaults_to_false_and_is_read_only(self) -> None:
-        agent = make_stub_tool_agent()
-        assert agent.fail_fast is False
-        with pytest.raises(AttributeError):
-            agent.fail_fast = True  # type: ignore[misc]
-
-    def test_fail_fast_accepts_a_bool(self) -> None:
-        assert make_stub_tool_agent(fail_fast=True).fail_fast is True
-
-    @pytest.mark.parametrize("value", ["yes", 1, None])
-    def test_fail_fast_rejects_a_non_bool(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="fail_fast"):
-            make_stub_tool_agent(fail_fast=value)
 
     def test_tools_construction_kwarg_registers_via_register_tools(self) -> None:
         agent = make_stub_tool_agent(tools=[add, multiply])
@@ -1113,17 +1092,14 @@ class TestRenderTurnLimits:
 # to_dict() diagnostics ToolAgent itself owns.
 # --------------------------------------------------------------------------- #
 class TestToolAgentToDict:
-    def test_to_dict_includes_execution_knobs(self) -> None:
-        agent = make_stub_tool_agent(
-            tool_calls_limit=3, regeneration_limit=2, fail_fast=True
-        )
+    def test_to_dict_includes_the_shared_knob_only(self) -> None:
+        agent = make_stub_tool_agent(regeneration_limit=2)
 
         d = agent.to_dict()
 
-        assert d["tool_calls_limit"] == 3
         assert d["regeneration_limit"] == 2
-        assert d["fail_fast"] is True
-        assert "tool_concurrency_limit" not in d
+        for removed in ("tool_calls_limit", "fail_fast", "tool_concurrency_limit"):
+            assert removed not in d
 
     def test_to_dict_includes_tools_mapping(self) -> None:
         agent = make_stub_tool_agent()
@@ -1135,6 +1111,103 @@ class TestToolAgentToDict:
 
     def test_to_dict_has_no_constants_key(self) -> None:
         assert "constants" not in make_stub_tool_agent().to_dict()
+
+
+def _statement(source: str, agent: ToolAgent) -> Any:
+    """Compile one statement and run it against the agent's own tools."""
+    statement = compile_statements(source, limit=1)[0][0]
+    return run_statement(statement, {}, agent._dispatch_tools)
+
+
+class TestRejectDraft:
+    def test_queues_the_draft_and_the_family_notice(self) -> None:
+        agent = make_stub_tool_agent()
+        task = _new_task(agent)
+
+        agent._reject_draft(task, "bad draft", "1. unknown tool", 0)
+
+        assert task.regenerations_used == 1
+        assert task.task_messages == [
+            {"role": "assistant", "content": "bad draft"},
+            {"role": "user", "content": "Stub rejected this draft:\n\n1. unknown tool\n\nTry again."},
+        ]
+
+    def test_raises_once_the_regeneration_budget_is_spent(self) -> None:
+        agent = make_stub_tool_agent(regeneration_limit=2)
+        task = _new_task(agent)
+
+        agent._reject_draft(task, "d", "issue", 1)  # still within the budget
+        with pytest.raises(ToolAgentError, match=r"regeneration budget exhausted after 3 attempt\(s\).*issue"):
+            agent._reject_draft(task, "d", "issue", 2)
+
+        assert task.regenerations_used == 1
+
+    def test_zero_limit_raises_on_the_first_rejection(self) -> None:
+        agent = make_stub_tool_agent(regeneration_limit=0)
+
+        with pytest.raises(ToolAgentError, match="exhausted after 1 attempt"):
+            agent._reject_draft(_new_task(agent), "d", "issue", 0)
+
+
+class TestCommit:
+    def test_success_is_filed_and_its_target_bound(self) -> None:
+        agent = make_stub_tool_agent(tools=[add])
+        task = _new_task(agent)
+
+        failed = agent._commit(task, [_statement("x = add(1, 2)", agent)])
+
+        assert failed == []
+        assert [s.source for s in task.completed] == ["x = add(1, 2)"]
+        assert task.context["x"].value == 3
+        assert task.changed_context == {"x"}
+
+    def test_failure_is_filed_and_returned_without_binding(self) -> None:
+        agent = make_stub_tool_agent(tools=[add])
+        task = _new_task(agent)
+
+        failed = agent._commit(task, [_statement("x = add(1, 'a', 3)", agent)])
+
+        assert [s.source for s in failed] == ["x = add(1, 'a', 3)"]
+        assert task.failed_statements == failed
+        assert task.completed == []
+        assert "x" not in task.context
+
+    def test_a_bare_call_value_is_discarded(self) -> None:
+        agent = make_stub_tool_agent(tools=[add])
+        task = _new_task(agent)
+
+        agent._commit(task, [_statement("add(1, 2)", agent)])
+
+        assert len(task.completed) == 1
+        assert task.changed_context == set()
+        assert not any(name.startswith("__r") for name in task.context)
+
+    def test_a_batch_binds_every_success_even_when_another_failed(self) -> None:
+        agent = make_stub_tool_agent(tools=[add])
+        task = _new_task(agent)
+        results = [
+            _statement("a = add(1, 2)", agent),
+            _statement("b = add(1, 'x', 3)", agent),
+            _statement("c = add(4, 5)", agent),
+        ]
+
+        failed = agent._commit(task, results)
+
+        assert [s.target for s in failed] == ["b"]
+        assert [s.target for s in task.completed] == ["a", "c"]
+        assert (task.context["a"].value, task.context["c"].value) == (3, 9)
+        assert task.changed_context == {"a", "c"}
+
+    def test_writes_the_context_once_per_commit(self) -> None:
+        agent = make_stub_tool_agent(tools=[add])
+        task = _new_task(agent)
+        calls: list[dict[str, Any]] = []
+        original = agent._write_context
+        agent._write_context = lambda t, values, **kw: (calls.append(dict(values)), original(t, values, **kw))[1]  # type: ignore[method-assign]
+
+        agent._commit(task, [_statement("a = add(1, 2)", agent), _statement("b = add(3, 4)", agent)])
+
+        assert calls == [{"a": 3, "b": 7}]
 
 
 class _RecordingStub(StubToolAgent):

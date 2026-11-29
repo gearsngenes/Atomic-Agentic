@@ -141,7 +141,7 @@ orchestrator = ReActAgent(
     name="AgenticOrchestrator",
     description="Orchestrates calls between the code builder and the code reviewer.",
     llm_engine=llm_engine,
-    tool_calls_limit=10,
+    statements_limit=10,
     record_enabled=True,
     instructions=ORCHESTRATION_INSTRUCTIONS,
 )

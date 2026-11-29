@@ -197,7 +197,7 @@ class ToolAgentResult(AgentResult):
     ``ReActAgent``, and the base class of ``PlanActAgentResult``.
 
     Extends ``AgentResult`` with per-tool call-count accounting and a
-    lightweight failure summary when the agent ran with ``fail_fast=False``.
+    lightweight failure summary when a statement failed and the run continued.
 
     Fields
     ------
@@ -211,8 +211,7 @@ class ToolAgentResult(AgentResult):
         Count of calls whose dispatch actually raised this run -- a cheap
         "did anything fail, how much" summary only; the rich per-failure
         detail (identifier, tool, args, the actual exception) lives on
-        ``record.failed_statements`` instead. ``0`` when ``fail_fast=True``
-        (failures raise immediately) or when nothing failed.
+        ``record.failed_statements`` instead. ``0`` when nothing failed.
 
     regenerations_used:
         Threaded from ``record.regenerations_used`` verbatim.

@@ -66,11 +66,30 @@ class TestPlanActConstruction:
         assert agent.statement_concurrency_limit == 1
         assert PlanActAgent.TOOL_INSTRUCTIONS is ONESHOT_PLANNER_PROMPT
 
-    def test_fail_fast_is_not_a_parameter(self) -> None:
-        with pytest.raises(TypeError):
-            PlanActAgent(
-                name="tests", description=".", llm_engine=FakeLLMEngine([]), fail_fast=True,  # type: ignore[call-arg]
-            )
+    def test_fail_fast_and_statements_limit_are_not_parameters(self) -> None:
+        for removed in ({"fail_fast": True}, {"statements_limit": 3}):
+            with pytest.raises(TypeError):
+                PlanActAgent(
+                    name="tests", description=".", llm_engine=FakeLLMEngine([]), **removed,  # type: ignore[arg-type]
+                )
+
+    @pytest.mark.parametrize("value", [None, 0, 1, 5])
+    def test_tool_calls_limit_accepts_none_and_non_negative_int(self, value: int | None) -> None:
+        assert make_planact_agent([], tool_calls_limit=value).tool_calls_limit == value
+
+    @pytest.mark.parametrize("value", [-1, "1", 1.5, True])
+    def test_tool_calls_limit_rejects_negative_or_non_int(self, value: Any) -> None:
+        with pytest.raises(ToolAgentError, match="tool_calls_limit"):
+            make_planact_agent([], tool_calls_limit=value)
+
+    def test_tool_calls_limit_setter_validates_after_construction(self) -> None:
+        agent = make_planact_agent([], tool_calls_limit=2)
+        agent.tool_calls_limit = 4
+        assert agent.tool_calls_limit == 4
+        agent.tool_calls_limit = None
+        assert agent.tool_calls_limit is None
+        with pytest.raises(ToolAgentError, match="tool_calls_limit"):
+            agent.tool_calls_limit = -1
 
     def test_limits_forwarded(self) -> None:
         agent = make_planact_agent([], tool_calls_limit=3, regeneration_limit=2)
@@ -109,7 +128,10 @@ class TestPlanActConstruction:
             PlanActAgent(name="tests", description=".", llm_engine=FakeLLMEngine([]), **removed)
 
     def test_to_dict_carries_the_knobs_and_no_fail_fast(self) -> None:
-        d = make_planact_agent([], statement_concurrency_limit=2, replanning_limit=3).to_dict()
+        d = make_planact_agent(
+            [], tool_calls_limit=4, statement_concurrency_limit=2, replanning_limit=3,
+        ).to_dict()
+        assert d["tool_calls_limit"] == 4
         assert d["statement_concurrency_limit"] == 2
         assert d["replanning_limit"] == 3
         assert "fail_fast" not in d
@@ -290,7 +312,32 @@ class TestPlanActBatching:
         task = agent.act(agent.think(new_task(agent)))
         assert task.complete and task.generated_response == 3 and task.pending == []
 
-    def test_tool_calls_in_one_batch_overlap_in_time(self) -> None:
+    def test_async_tool_calls_in_one_batch_overlap_in_time(self) -> None:
+        barrier = threading.Barrier(2, timeout=5)
+
+        def meet(tag: str) -> str:
+            barrier.wait()
+            return tag
+
+        agent = make_planact_agent(
+            ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
+        )
+        agent.register_tool(meet)
+        assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == ["x", "y"]
+
+    def test_limit_one_never_overlaps(self) -> None:
+        barrier = threading.Barrier(2, timeout=0.3)
+
+        def meet(tag: str) -> str:
+            barrier.wait()
+            return tag
+
+        agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
+        agent.register_tool(meet)
+        with pytest.raises(Exception):
+            asyncio.run(agent.async_invoke({"prompt": "run"}))
+
+    def test_sync_act_overlaps_a_batch_when_the_limit_allows(self) -> None:
         barrier = threading.Barrier(2, timeout=5)
 
         def meet(tag: str) -> str:
@@ -303,7 +350,7 @@ class TestPlanActBatching:
         agent.register_tool(meet)
         assert agent.invoke({"prompt": "run"}).result == ["x", "y"]
 
-    def test_limit_one_never_overlaps(self) -> None:
+    def test_sync_limit_one_never_overlaps(self) -> None:
         barrier = threading.Barrier(2, timeout=0.3)
 
         def meet(tag: str) -> str:
@@ -646,7 +693,7 @@ class TestPlanActFailureAndRepair:
             asyncio.run(agent.async_invoke({"prompt": "run"}))
         assert isinstance(info.value.__cause__, ToolInvocationError)
 
-    def test_act_is_async_act_under_run_coro_sync(self) -> None:
+    def test_sync_and_async_act_reach_the_same_outcome(self) -> None:
         plan = "a = add(1, 1)\nb = add(a, 1)\nreturn b"
         sync_agent = make_planact_agent([plan])
         sync_task = sync_agent.think(new_task(sync_agent))
@@ -658,6 +705,121 @@ class TestPlanActFailureAndRepair:
             assert sync_task.complete == async_task.complete
             assert sync_task.context["a"].value == async_task.context["a"].value
         assert sync_task.generated_response == async_task.generated_response == 3
+
+    def test_sync_act_runs_natively_on_the_callers_thread(self) -> None:
+        seen: list[int] = []
+
+        def where() -> int:
+            seen.append(threading.get_ident())
+            return 1
+
+        agent = make_planact_agent(["w = where()\nreturn w"])
+        agent.register_tool(where)
+        assert agent.invoke({"prompt": "run"}).result == 1
+        assert seen == [threading.get_ident()]
+
+    def test_a_batch_of_several_runs_on_distinct_worker_threads(self) -> None:
+        seen: list[int] = []
+        barrier = threading.Barrier(2, timeout=5)
+
+        def where(tag: str) -> str:
+            barrier.wait()  # both workers must be alive at once
+            seen.append(threading.get_ident())
+            return tag
+
+        agent = make_planact_agent(
+            ["a = where('x')\nb = where('y')\nreturn [a, b]"], statement_concurrency_limit=2,
+        )
+        agent.register_tool(where)
+        task = agent.think(new_task(agent))
+        assert [len(b) for b in task.pending] == [2, 1]
+        task = agent.act(task)
+
+        assert len(set(seen)) == 2 and threading.get_ident() not in seen
+        assert [s.target for s in task.completed] == ["a", "b"]
+
+    def test_sync_batch_results_stay_in_batch_order(self) -> None:
+        agent = make_planact_agent(
+            ["a = add(1, 1)\nb = add(2, 2)\nc = add(3, 3)"], statement_concurrency_limit=3,
+        )
+        task = agent.act(agent.think(new_task(agent)))
+        assert [s.target for s in task.completed] == ["a", "b", "c"]
+
+    def test_a_sync_tool_and_an_async_tool_in_one_batch_both_run(self) -> None:
+        async def slow_add(x: int, y: int) -> int:
+            return x + y
+
+        agent = make_planact_agent(
+            ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
+        )
+        agent.register_tool(slow_add)
+        task = agent.think(new_task(agent))
+        assert [len(b) for b in task.pending] == [2, 1]
+        task = agent.act(task)
+
+        assert (task.context["a"].value, task.context["b"].value) == (3, 7)
+        again = make_planact_agent(
+            ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
+        )
+        again.register_tool(slow_add)
+        assert again.invoke({"prompt": "run"}).result == [3, 7]
+
+    def test_a_batch_of_one_runs_inline_even_with_a_high_limit(self) -> None:
+        seen: list[int] = []
+
+        def where() -> int:
+            seen.append(threading.get_ident())
+            return 1
+
+        agent = make_planact_agent(["w = where()\nreturn w"], statement_concurrency_limit=4)
+        agent.register_tool(where)
+        agent.invoke({"prompt": "run"})
+        assert seen == [threading.get_ident()]
+
+    def test_sync_and_async_runs_of_the_same_plan_agree(self) -> None:
+        plan = "a = add(1, 1)\nb = fail_tool()\nc = add(2, 2)\nreturn 0"
+        views = []
+        for run_invoke in (
+            lambda agent: agent.invoke({"prompt": "run"}),
+            lambda agent: asyncio.run(agent.async_invoke({"prompt": "run"})),
+        ):
+            agent = make_planact_agent(
+                [plan, "return 7"], statement_concurrency_limit=3, replanning_limit=1, record_enabled=True,
+            )
+            result = run_invoke(agent)
+            record = agent.get_conversation().records[-1]
+            views.append((
+                result.result, [s.source for s in record.statements],
+                [s.source for s in record.failed_statements], record.repair_rounds_used,
+            ))
+        assert views[0] == views[1]
+        assert views[0][0] == 7 and views[0][2] == ["b = fail_tool()"]
+
+    def test_every_statement_of_a_batch_runs_after_a_failure(self) -> None:
+        plan = "a = fail_tool()\nb = add(1, 1)\nc = add(2, 2)"
+        outcomes = []
+        for run_act in (
+            lambda agent, task: agent.act(task),
+            lambda agent, task: asyncio.run(agent.async_act(task)),
+        ):
+            agent = make_planact_agent([plan], statement_concurrency_limit=None, replanning_limit=1)
+            task = agent.think(new_task(agent))
+            assert [len(b) for b in task.pending] == [3]
+            task = run_act(agent, task)
+            assert [s.target for s in task.failed_statements] == ["a"]
+            assert [s.target for s in task.completed] == ["b", "c"]
+            assert (task.context["b"].value, task.context["c"].value) == (2, 4)
+            outcomes.append((
+                [s.source for s in task.completed], [s.source for s in task.failed_statements],
+                task.repair_rounds_used, task.pending,
+            ))
+        assert outcomes[0] == outcomes[1]
+
+    def test_sync_failure_raises_chained_without_wrapping_the_loop(self) -> None:
+        agent = make_planact_agent(["a = fail_tool()"])
+        with pytest.raises(ToolAgentError) as info:
+            agent.invoke({"prompt": "run"})
+        assert isinstance(info.value.__cause__, ToolInvocationError)
 
     def test_act_returns_the_task_it_was_given(self) -> None:
         agent = make_planact_agent(["return 1"])

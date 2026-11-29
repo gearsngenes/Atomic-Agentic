@@ -3,11 +3,13 @@ ReActAgent: one Python statement per round.
 
 Each round the model writes a statement in a fenced ``python`` block; only the
 first statement is used (later ones are dropped and logged, never
-regenerated). The agent validates it, runs it, and shows the outcome next
-round through the runtime-context block; the run ends only when the model
-writes ``return``. A cousin of ``PlanActAgent`` (one generated plan, many
-statements): it shares that family's statement core (``utils/statements.py``:
-compile, check, run, cost and render) collapsed to one statement per round.
+regenerated). The agent vets it, runs it, commits it and shows the outcome next
+round (the statements completed so far, and the last statement's failure if it
+failed); the run ends when a ``return`` runs. A cousin of ``PlanActAgent`` (one
+generated plan, many statements) that shares the statement core
+(``utils/statements.py``) and ``ToolAgent``'s ``_reject_draft`` and ``_commit``,
+collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
+commits, then recovers or concludes.
 
 Statement forms: a bare ``call(...)``, ``x = <expression>``, ``return`` and
 ``return <expression>``. An expression may contain calls (a registered tool,
@@ -19,18 +21,27 @@ are rejected.
 
 A statement's calls are steps that run in order within the round, innermost
 first and left to right; every call runs, nothing short-circuits. Hoisted
-results live in a per-statement scratch namespace and never reach the context;
-a bare call's non-``None`` result is auto-named ``__rN__``. A failure stops the
+results live in a per-statement scratch namespace and never reach the context.
+A bare call's value is discarded (assign it to keep it). A failure stops the
 statement: the steps already run keep their results in the recorded failed
 statement, the rest stay not run.
 
-``tool_calls_limit`` counts actions: a statement costs ``max(1, tool steps)``
-(a failed call counts), and a ``return`` is exempt from the minimum, so an
-agent at its limit can still finish. Failures cost a regeneration before a
-statement runs (parse, reference, binding and budget errors, inside
-``think()``) and a recorded failed statement after (a call, resolution or
-evaluation error); ``fail_fast=False`` shows it next round, ``True`` records it
-and then raises at the failure site.
+Budget: ``statements_limit`` (default ``20``; ``None`` is unbounded) counts
+rounds. A statement that ran or failed costs one round; a regeneration is free.
+The last available statement must be a ``return`` (any ``return``, calls inside
+it allowed): anything else on the last round is rejected and regenerated, up to
+``regeneration_limit``, then raised. With ``statements_limit=None`` there is no
+forced return and no exhaustion check.
+
+Failure: a draft that does not parse, check or fit the last-round rule costs a
+regeneration before anything runs. A statement that fails at run time is
+recorded and shown to the model next round; with no round left the run raises a
+``ToolAgentError`` chained from the failed step's error (so the only way to run
+out of rounds without an answer is the last ``return`` failing).
+
+Sync and async: ``act`` runs the statement natively on the caller's thread
+(``run_statement``); ``async_act`` awaits ``async_run_statement``. Nothing else
+differs.
 """
 
 from __future__ import annotations
@@ -42,11 +53,7 @@ from typing import Any, Callable, Mapping, Optional
 from .toolagent import ToolAgent
 from ..a2a import A2AClientHub
 from ..constants.prompts import DEFAULT_PRE_INVOKE, REACTOR_PROMPT
-from ..exceptions import (
-    BlackboardParseError,
-    ToolAgentError,
-    ToolInvocationError,
-)
+from ..exceptions import BlackboardParseError, ToolAgentError
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
@@ -57,8 +64,8 @@ from ..utils.statements import (
     async_run_statement,
     check_statements,
     compile_statements,
-    planned_cost,
     render_statement_failure,
+    render_statements,
     run_statement,
 )
 
@@ -68,11 +75,20 @@ logger = logging.getLogger(__name__)
 class ReActAgent(ToolAgent):
     """
     Iterative agent that runs one Python statement per round (see the module
-    docstring for the grammar and the budget rule).
+    docstring for the grammar, the rounds budget and the failure rules).
+
+    ``statements_limit`` is this family's budget (``None`` or an int >= 1,
+    mutable); ``regeneration_limit`` bounds how often one round's invalid draft
+    may be regenerated. Tool registration, ``instructions``, shared rendering,
+    ``_reject_draft`` and ``_commit`` are inherited from ``ToolAgent``.
     """
 
     _TASK_CLS = ReActTask
     TOOL_INSTRUCTIONS = REACTOR_PROMPT
+    _REJECTION_NOTICE = (
+        "Your statement could not be used:\n\n{issues}\n\n"
+        "Write a corrected statement."
+    )
 
     def __init__(
         self,
@@ -90,25 +106,21 @@ class ReActAgent(ToolAgent):
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
-        tool_calls_limit: Optional[int] = 25,
+        statements_limit: Optional[int] = 20,
         regeneration_limit: int = 5,
-        fail_fast: bool = False,
     ) -> None:
         """
         Everything forwards to ``ToolAgent.__init__`` (one statement runs per
-        round, so there is no concurrency knob). ``tool_calls_limit`` defaults
-        to ``25`` (the only run-level stop, since ``regeneration_limit``
-        restarts each round) and ``fail_fast`` to ``False`` (redirecting on
-        failure is this family's point).
+        round, so there is no concurrency knob); ``statements_limit`` is
+        validated through its setter. There is no ``fail_fast``,
+        ``tool_calls_limit`` or ``replanning_limit``.
         """
         super().__init__(
             name=name,
             description=description,
             llm_engine=llm_engine,
             record_enabled=record_enabled,
-            tool_calls_limit=tool_calls_limit,
             regeneration_limit=regeneration_limit,
-            fail_fast=fail_fast,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,
@@ -120,26 +132,54 @@ class ReActAgent(ToolAgent):
             instructions=instructions,
         )
 
+        self.statements_limit = statements_limit
+
     # ------------------------------------------------------------------ #
-    # Rendering
+    # Mutable knob
+    # ------------------------------------------------------------------ #
+    @property
+    def statements_limit(self) -> Optional[int]:
+        """Rounds one invoke may spend: a statement that ran or failed costs
+        one, a regeneration is free. ``None`` is unbounded (no forced return,
+        no exhaustion check). Mutable."""
+        return self._statements_limit
+
+    @statements_limit.setter
+    def statements_limit(self, value: Optional[int]) -> None:
+        if value is not None and (type(value) is not int or value < 1):
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: statements_limit "
+                f"must be None or an int >= 1; got {value!r}."
+            )
+        self._statements_limit = value
+
+    def to_dict(self) -> dict[str, Any]:
+        """Extends ``ToolAgent.to_dict()`` with ``statements_limit``."""
+        d = super().to_dict()
+        d["statements_limit"] = self._statements_limit
+        return d
+
+    # ------------------------------------------------------------------ #
+    # Render hooks
     # ------------------------------------------------------------------ #
     def _render_steps(self, task: ReActTask) -> str:
-        """
-        The statements log: every completed statement as the model wrote it
-        and, only when the last one failed, its failure note. ``""`` on round
-        1. Values are not rendered here; they are in the runtime-context block.
-        """
-        if not task.completed and not task.failure_note:
+        """Round one has no steps block; later rounds show the completed
+        statements' sources and, after a failure, that failure. Values are in
+        the runtime-context block, not here."""
+        if not task.completed and not task.round_failures:
             return ""
         completed = "\n".join(statement.source for statement in task.completed)
         steps = f"# STATEMENTS COMPLETED SO FAR:\n{completed or '(nothing completed yet)'}"
-        if task.failure_note:
-            steps += f"\n\n# YOUR LAST STATEMENT FAILED:\n{task.failure_note}"
+        if task.round_failures:
+            steps += (
+                "\n\n# YOUR LAST STATEMENT FAILED:\n"
+                f"{render_statement_failure(task.round_failures[0])}"
+            )
         return steps
 
     def _render_directive(self, task: ReActTask) -> str:
         """The next-statement request (failure wording after a failure), then
-        the live remaining-actions line when a limit is set."""
+        the live statements-remaining line when a limit is set."""
         base = (
             "Write the NEXT single statement for the current task, or write "
             "`return` with the answer if the task is complete."
@@ -147,34 +187,83 @@ class ReActAgent(ToolAgent):
         directive = (
             "Your last statement failed -- see YOUR LAST STATEMENT FAILED above "
             f"for why. Adjust your approach. {base}"
-            if task.failure_note
+            if task.round_failures
             else base
         )
-        limit = self.tool_calls_limit
-        if limit is not None:
-            remaining = max(limit - task.tool_calls_used, 0)
-            line = f"Actions remaining: {remaining} of {limit}."
-            if remaining == 0:
-                line += " Only a return with no call in it is allowed now."
-            directive += f"\n\n{line}"
+        remaining = self._statements_remaining(task)
+        if remaining is not None:
+            directive += f"\n\nStatements remaining: {remaining} of {self._statements_limit}."
+            if remaining == 1:
+                directive += " This is your last statement: it must be a `return`."
         return directive
 
     # ------------------------------------------------------------------ #
-    # Generation (think())
+    # Think: draft one statement
     # ------------------------------------------------------------------ #
-    def _process_generation_output(self, raw_text: str, task: ReActTask) -> Statement | str:
+    def think(self, task: ReActTask) -> ReActTask:
         """
-        Validate callback for the retry loop. Returns the compiled
-        ``Statement``, or a feedback string for regeneration.
+        Produce this round's validated statement without running it.
 
-        1. Compile the first statement (``compile_statements(limit=1)``).
-        2. Enforce the action budget against the statement's planned cost.
-        3. Check references and call bindings (``check_statements``).
+        1. Draft, vet and regenerate until a statement is accepted.
+        2. Clear ``round_failures`` (after acceptance: rendering reads it).
+        3. Clear ``task_messages`` for the next round.
         """
+        task.statement = self._next_statement(task)  # STATE: the accepted statement
+        task.round_failures = []  # STATE: after acceptance, because rendering reads it
+        task.task_messages.clear()  # STATE: the next round builds its own frame
+        return task
+
+    async def async_think(self, task: ReActTask) -> ReActTask:
+        """Async mirror of ``think``."""
+        task.statement = await self._anext_statement(task)  # STATE: the accepted statement
+        task.round_failures = []  # STATE: after acceptance, because rendering reads it
+        task.task_messages.clear()  # STATE: the next round builds its own frame
+        return task
+
+    def _next_statement(self, task: ReActTask) -> Statement:
+        """Draft, vet, regenerate on rejection, return the accepted statement."""
+        rejections = 0
+        while True:
+            messages = self.render_task(task)
+            engine_result = self._llm_engine.invoke({"messages": messages})
+            task.llm_records.append(LLMRecord(
+                messages=list(task.task_messages), llm_result=engine_result,
+            ))
+
+            outcome = self._vet(engine_result.result, task)
+            if isinstance(outcome, Statement):
+                return outcome
+            self._reject_draft(task, engine_result.result, outcome, rejections)
+            rejections += 1
+
+    async def _anext_statement(self, task: ReActTask) -> Statement:
+        """Async mirror of ``_next_statement``."""
+        rejections = 0
+        while True:
+            messages = self.render_task(task)
+            engine_result = await self._llm_engine.async_invoke({"messages": messages})
+            task.llm_records.append(LLMRecord(
+                messages=list(task.task_messages), llm_result=engine_result,
+            ))
+
+            outcome = self._vet(engine_result.result, task)
+            if isinstance(outcome, Statement):
+                return outcome
+            self._reject_draft(task, engine_result.result, outcome, rejections)
+            rejections += 1
+
+    def _statements_remaining(self, task: ReActTask) -> Optional[int]:
+        """Rounds left, or ``None`` when ``statements_limit`` is ``None``."""
+        if self._statements_limit is None:
+            return None
+        return max(self._statements_limit - task.statements_used, 0)
+
+    def _vet(self, raw_text: str, task: ReActTask) -> Statement | str:
+        """Compile and check one statement: it, or issue text on rejection."""
+        # RULE: a parse error rejects the draft
         try:
             statements, dropped = compile_statements(
-                raw_text, limit=1,
-                start_ordinal=len(task.completed) + len(task.failed_statements),
+                raw_text, limit=1, start_ordinal=task.statements_used,
             )
         except BlackboardParseError as e:
             return str(e)
@@ -184,134 +273,21 @@ class ReActAgent(ToolAgent):
                 f"ReActAgent.{self.name}: ignored {dropped} statement(s) after the first"
             )
 
-        limit = self._tool_calls_limit
-        if limit is not None:
-            cost = planned_cost(statement)
-            remaining = max(limit - task.tool_calls_used, 0)
-            if cost > remaining:
-                if remaining == 0:
-                    return (
-                        "no actions remain in the budget; the only statement "
-                        "allowed now is a return with no call in it."
-                    )
-                return (
-                    f"this statement needs {cost} action(s) but {remaining} "
-                    "remain; split it into smaller statements, or finish with "
-                    "a return that has no call in it."
-                )
+        # RULE: the last available statement must be a return
+        if self._statements_remaining(task) == 1 and statement.kind != "return":
+            return "this is your last statement: write `return` with your answer."
 
-        readonly_names = frozenset(n for n, v in task.context.items() if v.readonly)
+        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
+        # RULE: unknown names, bad bindings and readonly writes reject the draft
         issues = check_statements(
-            [statement], self._toolbox, frozenset(task.context), readonly_names, None,
+            [statement], self._toolbox, frozenset(task.context), readonly, None,
         )
         if issues:
             return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-
         return statement
 
-    def _feedback_messages(self, raw_output: str, feedback: str) -> list[dict[str, str]]:
-        """The assistant/user pair that asks for a corrected statement."""
-        return [
-            {"role": "assistant", "content": raw_output},
-            {"role": "user", "content": (
-                f"Your statement could not be used:\n\n{feedback}\n\n"
-                "Write a corrected statement."
-            )},
-        ]
-
-    def _run_step_retry_loop(self, *, task: ReActTask) -> Statement:
-        """
-        Render, call the engine, record the attempt, validate via
-        ``_process_generation_output``, and retry with injected feedback until
-        success or the regeneration budget (``self._regeneration_limit``,
-        counted per generation; ``task.regenerations_used`` keeps the run
-        total) is exhausted.
-        """
-        additional_messages: list[dict[str, str]] = []
-        rejections = 0
-
-        while True:
-            messages = self.render_task(task, additional_messages=additional_messages)
-            engine_result = self._llm_engine.invoke({"messages": messages})
-            raw_output: str = engine_result.result
-            logger.debug(f"ReActAgent.{self.name}: generated statement:\n{raw_output}")
-
-            task.llm_records.append(LLMRecord(
-                messages=list(task.task_messages),
-                llm_result=engine_result,
-            ))
-
-            result = self._process_generation_output(raw_output, task)
-            if isinstance(result, str):
-                logger.debug(
-                    f"ReActAgent.{self.name}: statement rejected ({rejections + 1}):\n"
-                    f"{raw_output.strip()}\n-> {result}"
-                )
-                if rejections >= self._regeneration_limit:
-                    raise ToolAgentError(
-                        f"{type(self).__name__}.{self.name}: regeneration budget "
-                        f"exhausted after {rejections + 1} attempt(s). "
-                        f"Last feedback: {result}"
-                    )
-                additional_messages = self._feedback_messages(raw_output, result)
-                rejections += 1
-                task.regenerations_used += 1
-                continue
-
-            return result
-
-    async def _arun_step_retry_loop(self, *, task: ReActTask) -> Statement:
-        """Async mirror of ``_run_step_retry_loop``: ``async_invoke`` for the
-        engine call, otherwise identical."""
-        additional_messages: list[dict[str, str]] = []
-        rejections = 0
-
-        while True:
-            messages = self.render_task(task, additional_messages=additional_messages)
-            engine_result = await self._llm_engine.async_invoke({"messages": messages})
-            raw_output: str = engine_result.result
-            logger.debug(f"ReActAgent.{self.name}: generated statement:\n{raw_output}")
-
-            task.llm_records.append(LLMRecord(
-                messages=list(task.task_messages),
-                llm_result=engine_result,
-            ))
-
-            result = self._process_generation_output(raw_output, task)
-            if isinstance(result, str):
-                logger.debug(
-                    f"ReActAgent.{self.name}: statement rejected ({rejections + 1}):\n"
-                    f"{raw_output.strip()}\n-> {result}"
-                )
-                if rejections >= self._regeneration_limit:
-                    raise ToolAgentError(
-                        f"{type(self).__name__}.{self.name}: regeneration budget "
-                        f"exhausted after {rejections + 1} attempt(s). "
-                        f"Last feedback: {result}"
-                    )
-                additional_messages = self._feedback_messages(raw_output, result)
-                rejections += 1
-                task.regenerations_used += 1
-                continue
-
-            return result
-
-    def think(self, task: ReActTask) -> ReActTask:
-        """Generate and validate this round's statement without running it;
-        stashes it on the task for ``act()``."""
-        task.statement = self._run_step_retry_loop(task=task)
-        task.task_messages.clear()
-        return task
-
-    async def async_think(self, task: ReActTask) -> ReActTask:
-        """Async mirror of ``think``."""
-        task.statement = await self._arun_step_retry_loop(task=task)
-        task.task_messages.clear()
-        return task
-
     def prepare(self, task: ReActTask) -> ReActTask:
-        """No-op: validation already happened in ``think()``; arguments are
-        resolved at execution."""
+        """No-op: arguments are resolved inside ``run_statement``."""
         return task
 
     async def async_prepare(self, task: ReActTask) -> ReActTask:
@@ -319,66 +295,58 @@ class ReActAgent(ToolAgent):
         return self.prepare(task)
 
     # ------------------------------------------------------------------ #
-    # Execute (act())
+    # Act: run the statement
     # ------------------------------------------------------------------ #
-    def _commit_statement(self, task: ReActTask, statement: Statement) -> None:
-        """
-        Commit one executed statement (sync and async share it).
-
-        1. A failed statement joins ``failed_statements``; ``fail_fast``
-           raises (a ``ToolInvocationError`` as is, anything else wrapped);
-           otherwise ``failure_note`` is built from it.
-        2. A done statement joins ``completed`` and clears the note; its
-           target (or ``__rN__`` for a bare call with a non-``None`` value) is
-           written to the context.
-        3. A ``return`` sets the response and completes the task.
-        """
-        task.statement = None
-
-        if statement.status == "failed":
-            task.failed_statements.append(statement)
-            step = next(s for s in statement.steps if s.status == "failed")
-            logger.info(f"ReActAgent.{self.name}: FAILED {statement.source}  # {step.error!r}")
-            if self._fail_fast:
-                if isinstance(step.error, ToolInvocationError):
-                    raise step.error
-                raise ToolAgentError(
-                    f"{type(self).__name__}.{self.name}: statement failed at "
-                    f"{step.text!r}: {step.error}"
-                ) from step.error
-            task.failure_note = render_statement_failure(statement)
-            return
-
-        value = statement.value
-        target = statement.target
-        if target is None and statement.kind == "call" and value is not None:
-            target = f"__r{len(task.completed)}__"
-        task.completed.append(statement)
-        task.failure_note = ""
-        if target is not None:
-            self._write_context(task, {target: value}, create=True)
-        logger.info(
-            f"ReActAgent.{self.name}: ran {statement.source}"
-            f"{'' if target is None else f'  -> {value!r:.80}'}"
-        )
-        if statement.kind == "return":
-            task.generated_response = value
-            task.complete = True
-
     def act(self, task: ReActTask) -> ReActTask:
-        """Run this round's statement against the context snapshot and
-        commit it."""
+        """
+        Run this round's statement, commit it, then recover or conclude.
+
+        1. Run it against a snapshot of the context.
+        2. Clear ``task.statement``.
+        3. Commit the result (a batch of one); a failure recovers, a ``return``
+           concludes, anything else leaves the loop to think again.
+        """
         statement = run_statement(task.statement, self._namespace(task), self._dispatch_tools)
-        self._commit_statement(task, statement)
+        task.statement = None  # STATE
+
+        failed = self._commit(task, [statement])
+        if failed:
+            self._recover(task, failed)
+        elif statement.kind == "return":
+            self._conclude(task, statement)
         return task
 
     async def async_act(self, task: ReActTask) -> ReActTask:
-        """Async mirror of ``act``: ``async_invoke`` for the dispatch."""
+        """Same as ``act``, awaiting ``async_run_statement``."""
         statement = await async_run_statement(
             task.statement, self._namespace(task), self._dispatch_tools,
         )
-        self._commit_statement(task, statement)
+        task.statement = None  # STATE
+
+        failed = self._commit(task, [statement])
+        if failed:
+            self._recover(task, failed)
+        elif statement.kind == "return":
+            self._conclude(task, statement)
         return task
+
+    def _recover(self, task: ReActTask, failed: list[Statement]) -> None:
+        """The statement failed: show it next round, or raise if no round is left."""
+        task.round_failures = list(failed)  # STATE
+        # RULE: no rounds left -> raise, chained from the failed step's error
+        if self._statements_remaining(task) == 0:
+            error = next(s for s in failed[0].steps if s.status == "failed").error
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: statement failed and no "
+                f"statements remain (statements_limit={self._statements_limit}): "
+                f"{render_statements(failed)}"
+            ) from error
+        # NEXT: think plans again and shows round_failures
+
+    def _conclude(self, task: ReActTask, statement: Statement) -> None:
+        """A ``return`` ran: its value is the response."""
+        task.generated_response = statement.value  # STATE
+        task.complete = True  # STATE
 
     # ------------------------------------------------------------------ #
     # Record construction

@@ -10,8 +10,9 @@ the failure as a mistake to recover from blindly.
 
 Unlike 01 (deterministic math, no failures), 02 (delegating to two LLM
 sub-agents), and 03 (cross-turn memory), this example is the first to
-exercise `fail_fast=False`'s actual reason for existing: a tool call that
-fails for a real, in-context business reason, which the model must read
+exercise how a failure is handled: a failed call goes back to the model, and
+the statements budget decides when the run ends. Here the call fails for a
+real, in-context business reason, which the model must read
 (`YOUR LAST STATEMENT FAILED`) and route around -- never a model mistake, and
 never something a fixed upfront plan could have anticipated, since which
 service is actually broken and whether a fix is even allowed right now
@@ -126,12 +127,10 @@ responder = ReActAgent(
     description="Investigates and remediates service incidents, escalating when it can't fix something directly.",
     llm_engine=llm_engine,
     # A failed restart here is real, recoverable information -- not a
-    # mistake -- so a tolerated failure must redirect the next call
-    # (escalate) rather than abort the whole run. This is this family's
-    # own default; set explicitly since it's the entire point of this
-    # example.
-    fail_fast=False,
-    tool_calls_limit=8,
+    # mistake -- so the failure goes back to the model and redirects the
+    # next statement (escalate) rather than aborting the run. The run only
+    # stops when the statements budget is spent.
+    statements_limit=8,
     record_enabled=True,
 )
 responder.register_tools([check_service_health, check_dependencies, restart_service, page_oncall])

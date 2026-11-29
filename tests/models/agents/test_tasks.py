@@ -99,27 +99,15 @@ class TestToolAgentTask:
         assert not hasattr(task, "constant_values")
         assert task.regenerations_used == 0
         assert task.round_failures == []
-        assert task.repair_rounds_used == 0
-        assert task.tool_calls_used == 0
 
-    def test_tool_calls_used_is_derived_not_stored(self) -> None:
-        # No stored counter field -- tool_calls_used is a @property computed
-        # from completed/failed_statements via actions_used.
-        assert "tool_calls_used" not in ToolAgentTask.__dataclass_fields__
-        assert isinstance(ToolAgentTask.__dict__["tool_calls_used"], property)
-
-    def test_tool_calls_used_counts_actions_over_both_lists(self) -> None:
+    def test_family_counters_are_not_on_the_base(self) -> None:
+        # repair_rounds_used lives on PlanActTask, tool_calls_used on PlanActTask,
+        # statements_used on ReActTask.
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
-        composed = _statement(
-            "assign", "x",
-            Step(kind="tool", tool="inner", name="_SUB_0"), Step(kind="tool", tool="add"),
-        )
-        task.completed.append(composed)                                   # 2 tool steps
-        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))  # call-free: 1
-        task.completed.append(_statement("return", None, Step(kind="eval", args=())))  # return: 0
-        task.failed_statements.append(_statement("call", None, status="failed"))  # a failed call counts: 1
 
-        assert task.tool_calls_used == 4
+        assert not hasattr(task, "repair_rounds_used")
+        assert not hasattr(task, "tool_calls_used")
+        assert not hasattr(task, "statements_used")
 
     def test_no_blackboard_fields(self) -> None:
         # The pre-toolstatement-unification blackboard model (running_
@@ -171,6 +159,7 @@ class TestPlanActTask:
         assert task.regenerations_used == 0
         assert task.round_failures == []
         assert task.repair_rounds_used == 0
+        assert "repair_rounds_used" in PlanActTask.__dataclass_fields__
         assert task.tool_calls_used == 0
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
@@ -212,7 +201,7 @@ class TestPlanActTask:
         assert second.round_failures == []
 
     def test_tool_calls_used_counts_calls_only(self) -> None:
-        # Own override: calls_used, not the ReAct actions rule.
+        # The defining property: calls_used over completed and failed.
         assert isinstance(PlanActTask.__dict__["tool_calls_used"], property)
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
         composed = _statement(
@@ -226,12 +215,6 @@ class TestPlanActTask:
 
         assert task.tool_calls_used == 3
 
-    def test_react_task_keeps_the_actions_rule(self) -> None:
-        task = ReActTask(turns=[], inputs={}, user_prompt="hi")
-        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))
-
-        assert task.tool_calls_used == 1
-
 
 class TestReActTask:
     def test_inherits_tool_agent_task_fields(self) -> None:
@@ -243,7 +226,22 @@ class TestReActTask:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
         assert task.statement is None
-        assert task.failure_note == ""
+        assert not hasattr(task, "failure_note")
+        assert not hasattr(task, "tool_calls_used")
+        assert not hasattr(task, "repair_rounds_used")
+        assert task.statements_used == 0
+
+    def test_statements_used_is_derived_not_stored(self) -> None:
+        assert "statements_used" not in ReActTask.__dataclass_fields__
+        assert isinstance(ReActTask.__dict__["statements_used"], property)
+
+    def test_statements_used_counts_completed_and_failed(self) -> None:
+        task = ReActTask(turns=[], inputs={}, user_prompt="hi")
+        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))
+        task.completed.append(_statement("call", None))
+        task.failed_statements.append(_statement("call", None, status="failed"))
+
+        assert task.statements_used == 3
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
 

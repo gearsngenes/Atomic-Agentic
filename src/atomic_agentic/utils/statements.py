@@ -1,7 +1,7 @@
 """
 The statement core shared by ``PlanActAgent`` and ``ReActAgent``: compile the
-model's text into ``Statement``s, validate them, run one statement, cost
-them, order them into concurrent batches, and render them for the model.
+model's text into ``Statement``s, validate them, run one statement, count
+their calls, order them into concurrent batches, and render them for the model.
 
 A statement is the unit of execution and concurrency. Its steps (hoisted calls
 first, its own step last) run in order against a snapshot of the context plus
@@ -39,8 +39,6 @@ __all__ = [
     "check_statements",
     "run_statement",
     "async_run_statement",
-    "planned_cost",
-    "actions_used",
     "planned_calls",
     "calls_used",
     "plan_batches",
@@ -81,8 +79,8 @@ def check_statements(
     existing ``validate_references`` and ``check_call_bindings`` over the
     steps, in order), then, when ``remaining_budget`` is not ``None``, that
     the plan's total ``planned_calls`` fits it. Only ``PlanActAgent`` passes a
-    budget; ``ReActAgent`` passes ``None`` and checks the cost itself with
-    ``planned_cost``. Returns the issue list, ``[]`` when clean.
+    budget; ``ReActAgent`` passes ``None`` (its budget is rounds, enforced by
+    its own ``_vet``). Returns the issue list, ``[]`` when clean.
     """
     issues = (
         validate_references(statements, frozenset(toolbox), context_names, readonly_names)
@@ -166,29 +164,6 @@ async def async_run_statement(
 # --------------------------------------------------------------------------- #
 # Cost
 # --------------------------------------------------------------------------- #
-def _cost(statement: Statement, tool_steps: int) -> int:
-    """A statement costs its tool steps, at least one; a ``return`` is exempt
-    from the minimum so an agent at its limit can still finish."""
-    return tool_steps if statement.kind == "return" else max(1, tool_steps)
-
-
-def planned_cost(statement: Statement) -> int:
-    """Actions ``statement`` spends if every step runs (the budget pre-check)."""
-    return _cost(statement, sum(1 for step in statement.steps if step.kind == "tool"))
-
-
-def actions_used(statements: Iterable[Statement]) -> int:
-    """Actions already spent: the same rule over the tool steps that ran or
-    failed (a failed call counts); a statement that never started costs 0."""
-    return sum(
-        _cost(statement, sum(
-            1 for step in statement.steps if step.kind == "tool" and step.status != "not_run"
-        ))
-        for statement in statements
-        if statement.status != "not_run"
-    )
-
-
 def planned_calls(statement: Statement) -> int:
     """Tool calls the statement makes if every step runs: its steps of kind "tool"."""
     return sum(1 for step in statement.steps if step.kind == "tool")

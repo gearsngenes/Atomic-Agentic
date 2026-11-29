@@ -120,9 +120,8 @@ def make_react_agent(
     responses: list[Any],
     *,
     record_enabled: bool = False,
-    tool_calls_limit: int | None = 3,
+    statements_limit: int | None = 20,
     regeneration_limit: int = 5,
-    fail_fast: bool = False,
     post_invoke: Any = None,
     response_to_post: Any = (),
     instructions: Any = None,
@@ -133,9 +132,8 @@ def make_react_agent(
         description="ReAct agent under test.",
         llm_engine=FakeLLMEngine(responses),
         record_enabled=record_enabled,
-        tool_calls_limit=tool_calls_limit,
+        statements_limit=statements_limit,
         regeneration_limit=regeneration_limit,
-        fail_fast=fail_fast,
         post_invoke=post_invoke,
         response_to_post=response_to_post,
         instructions=instructions,
@@ -302,6 +300,7 @@ class StubToolAgent(ToolAgent):
     frame hooks; a test may reassign them between renders."""
 
     _TASK_CLS = ToolAgentTask
+    _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 
     def __init__(
         self,

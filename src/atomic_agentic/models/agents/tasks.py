@@ -171,18 +171,14 @@ class ToolAgentTask(AgentTask):
         Cumulative regeneration attempts consumed across every generation
         call this run -- irreducible; a rejected/regenerated draft leaves
         no artifact anywhere else to derive this from (contrast
-        ``tool_calls_used``, fully derivable from the statements).
+        ``PlanActTask.tool_calls_used``, fully derivable from the statements).
 
     round_failures : list[Statement]
         The latest round's failed statements: set by ``ToolAgent._commit``/
-        ``_recover`` on a failure, cleared by the family after an accepted plan
-        and kept through an invalid-draft regeneration. Non-empty means "this
-        is a repair round".
-
-    repair_rounds_used : int
-        Framework-granted repair rounds so far this invoke; never counts the
-        free initial plan. Checked against the family's repair budget before
-        another is granted. ``ReActAgent`` ignores it until Pass B.
+        ``_recover`` on a failure, cleared by the family after an accepted
+        draft and kept through an invalid-draft regeneration. Non-empty means
+        "the last round failed" (a repair round for ``PlanActAgent``, a
+        redirected round for ``ReActAgent``).
 
     Result bindings and referenceable prior results live in ``task.context``
     (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
@@ -192,25 +188,14 @@ class ToolAgentTask(AgentTask):
     failed_statements: list[Statement] = field(default_factory=list)
     regenerations_used: int = 0
     round_failures: list[Statement] = field(default_factory=list)
-    repair_rounds_used: int = 0
-
-    @property
-    def tool_calls_used(self) -> int:
-        """
-        Actions spent this run, derived, not stored: ``actions_used`` over
-        ``completed`` and ``failed_statements`` (the ReAct rule, kept until
-        Pass B). A statement costs ``max(1, tool steps that ran or failed)``,
-        and a ``return`` is exempt from the minimum.
-        """
-        from ...utils.statements import actions_used
-        return actions_used([*self.completed, *self.failed_statements])
 
 
 @dataclass(slots=True)
 class PlanActTask(ToolAgentTask):
     """
-    PlanActAgent-flavored task, a ``ToolAgentTask`` subclass. Everything but
-    ``pending`` and the calls-only ``tool_calls_used`` is inherited.
+    PlanActAgent-flavored task, a ``ToolAgentTask`` subclass. Adds the
+    scheduled ``pending`` batches, the repair counter and the calls-only
+    ``tool_calls_used``.
 
     No __post_init__ -- matches AgentTask's own family-wide convention of
     zero constructor-time validation (an in-flight, internal-only object,
@@ -222,8 +207,14 @@ class PlanActTask(ToolAgentTask):
         The scheduled batches of the accepted plan that have not run yet, in
         run order (``pending[0]`` runs next). A failure clears it; a repair
         plan refills it.
+
+    repair_rounds_used : int
+        Framework-granted repair rounds so far this invoke; never counts the
+        free initial plan. Checked against ``replanning_limit`` before another
+        is granted.
     """
     pending: list[list[Statement]] = field(default_factory=list)
+    repair_rounds_used: int = 0
 
     @property
     def tool_calls_used(self) -> int:
@@ -241,13 +232,14 @@ class ReActTask(ToolAgentTask):
     """
     ReActAgent-flavored task: one Python statement generated, validated and
     run per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
-    ``completed``/``failed_statements``/``tool_calls_used`` are inherited from
-    ``ToolAgentTask``; only the fields below are ``ReActAgent``-specific.
+    ``completed``/``failed_statements``/``round_failures`` are inherited from
+    ``ToolAgentTask``; only the field and property below are
+    ``ReActAgent``-specific.
     Result bindings live in ``task.context`` (written through
     ``Agent._write_context``).
 
     No fixed-size preallocated board and no observability-decay window --
-    every round renders the sources of ``completed`` (plus the last failure)
+    every round renders the sources of ``completed`` (plus ``round_failures``)
     as the steps block, and the bound values through the context block. No
     ``__post_init__`` -- an in-flight, internal-only object, not a real
     construction-time boundary.
@@ -260,14 +252,15 @@ class ReActTask(ToolAgentTask):
         ``completed`` or ``failed_statements`` and clears it. ``None``
         between rounds.
 
-    failure_note : str
-        The model-facing description of the last failed statement (the
-        statement, the failing sub-step and the sub-steps that already ran);
-        ``""`` when the last statement succeeded, so a non-empty note means
-        the last statement failed.
+    statements_used : int
+        Rounds spent, derived: ``len(completed) + len(failed_statements)``. A
+        statement that ran or failed costs one round; a regeneration is free.
     """
     statement: Optional[Statement] = None
-    failure_note: str = ""
+
+    @property
+    def statements_used(self) -> int:
+        return len(self.completed) + len(self.failed_statements)
 
 
 @dataclass(slots=True)

@@ -27,7 +27,7 @@ orchestrator = ReActAgent(
     description="Orchestrates math + console tools to solve multi-step arithmetic tasks.",
     llm_engine=llm_engine,
     records_window=20,    # send-window (turns) to the model
-    tool_calls_limit=15,  # max actions per run (a statement costs max(1, its calls); return is free)
+    statements_limit=15,  # max statements (rounds) per run; the last one must be a return
     record_enabled=True,
     
 )

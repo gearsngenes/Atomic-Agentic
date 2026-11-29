@@ -1,4 +1,4 @@
-"""The statement core: compile, check, run, cost, batches, renderers.
+"""The statement core: compile, check, run, call counts, batches, renderers.
 
 Uses a scripted tool set (plain ``Tool``s over small functions); no model calls.
 """
@@ -15,14 +15,12 @@ from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import (
-    actions_used,
     async_run_statement,
     calls_used,
     check_statements,
     compile_statements,
     plan_batches,
     planned_calls,
-    planned_cost,
     render_statement_failure,
     render_statements,
     run_statement,
@@ -248,26 +246,6 @@ def test_async_run_matches_sync():
 # ----------------------------------------------------------------------- #
 # cost
 # ----------------------------------------------------------------------- #
-def test_planned_cost_rules():
-    assert planned_cost(one("x = add(mul(2, 3), 4)")) == 2
-    assert planned_cost(one("x = add(1, 2) + mul(3, 4)")) == 2
-    assert planned_cost(one("y = a + 1")) == 1
-    assert planned_cost(one("return a + 1")) == 0
-    assert planned_cost(one("return 5")) == 0
-    assert planned_cost(one("return add(1, 2)")) == 1
-    assert planned_cost(one("log('x')")) == 1
-
-
-def test_actions_used_counts_ran_and_failed_but_not_unrun():
-    failed = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
-    assert actions_used([failed]) == 2
-    planned = one("x = add(1, 2)")
-    assert actions_used([planned]) == 0
-    done = run_statement(one("y = a + 1"), {"a": 1}, TOOLS)
-    assert actions_used([failed, done]) == 3
-    assert actions_used([run_statement(one("return base + 1"), {"base": 1}, TOOLS)]) == 0
-
-
 def test_planned_calls_counts_tool_steps_only():
     assert planned_calls(one("x = add(mul(2, 3), 4)")) == 2
     assert planned_calls(one("y = a + 1")) == 0

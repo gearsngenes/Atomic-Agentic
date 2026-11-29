@@ -126,7 +126,7 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # teaches the execution facts the model can use (statements that do not depend
 # on each other may run at the same time; calls inside one statement run in
 # order; a bare call keeps its place), the cost rule (utils/statements.py
-# planned_cost: every call one action, a statement costs max(1, its calls), a
+# planned_calls: every call one action, a statement costs max(1, its calls), a
 # call-free return free, the whole plan must fit the limit), the runtime-context
 # rules, the STRICT RULES (what utils/script.py rejects), and the repair round
 # (agents/planact.py _render_steps: WORK COMPLETED SO FAR / THIS ROUND, later
@@ -261,7 +261,7 @@ Never write a failure note or another round yourself.
 # Teaches ReActAgent's grammar (utils/script.py: parse_first_statement; bare
 # identifiers are ordinary names): one statement per round (only the first is
 # used), calls composable anywhere in an expression, every call run in order
-# with no short-circuiting. Budget (utils/statements.py planned_cost): every
+# with no short-circuiting. Budget (ReActAgent.statements_limit; this wording is stale until Pass C): every
 # call -- registered tool, allowed builtin or method -- costs one action, a
 # statement costs max(1, its calls), and a return with no call is free.
 # Also teaches the per-round inputs (RUNTIME CONTEXT, the STEPS frame, the

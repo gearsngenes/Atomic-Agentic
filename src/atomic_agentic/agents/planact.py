@@ -3,7 +3,7 @@ PlanActAgent: one generated plan, scheduled into batches and run a batch at a ti
 
 The model writes a whole plan in one reply (a single fenced ``python`` block).
 The agent compiles it to ``Statement``s on the shared statement core
-(``utils/statements.py``: compile, check, run, cost, render), vets the whole
+(``utils/statements.py``: compile, check, run, count, render), vets the whole
 plan, and schedules it with ``plan_batches``. The grammar is ReAct's:
 ``<tool>(...)``, ``<var> = <expr>``, a bare call, ``return`` and
 ``return <expr>``; calls nest and run innermost first; there are no
@@ -32,12 +32,23 @@ Cost: ``tool_calls_limit`` counts tool calls only. A plain assignment or a bare
 return spends nothing; a failed call counts. The limit is checked against the
 whole plan at generation. An invalid plan is regenerated as its own exchange
 under ``regeneration_limit``.
+
+Sync and async: ``act`` runs a batch of one statement inline on the caller's
+thread through ``run_statement``; a larger batch (only possible when
+``statement_concurrency_limit`` > 1) runs on a ``ThreadPoolExecutor`` with one
+worker per statement. ``async_act`` runs the batch under ``asyncio.gather``.
+Statements of a batch are independent by construction, and every statement of
+the batch runs even after another one failed, so both modes reach the same
+outcome. Worker threads do not carry thread-local state or ContextVars, and
+tools must be thread-safe, as on the async path. A bare call's value is
+discarded; assign it to keep it.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
 from ..mcp.mcp_client_hub import MCPClientHub
@@ -52,13 +63,13 @@ from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
 from ..models.results.agents import PlanActAgentResult
 from ..exceptions import BlackboardParseError, ToolAgentError
-from ..utils.core import run_coro_sync
 from ..utils.statements import (
     async_run_statement,
     check_statements,
     compile_statements,
     plan_batches,
     render_statements,
+    run_statement,
 )
 
 
@@ -72,10 +83,10 @@ class PlanActAgent(ToolAgent):
     There is no voluntary continuation: a second round starts only when a
     statement fails. A failure grants up to ``replanning_limit`` repair rounds
     (always an ``int`` >= 0, default ``0``; the free initial plan never counts)
-    and raises once that budget is spent. ``fail_fast`` does not exist on this
-    class. ``regeneration_limit`` bounds how often one round's invalid draft
-    may be regenerated, and ``tool_calls_limit`` (default ``None``, no cap) the
-    tool calls across the run.
+    and raises once that budget is spent. ``regeneration_limit`` bounds how
+    often one round's invalid draft may be regenerated, and
+    ``tool_calls_limit`` (default ``None``, no cap) the tool calls across the
+    run.
 
     Values live in ``task.context``: a plan may reference any context variable
     by name (conversation, runtime and input-bound values, a prior turn's
@@ -83,16 +94,23 @@ class PlanActAgent(ToolAgent):
     statement of this invoke bound). A writable name is updated in place, and
     only declared destinations persist (see ``Agent.record``).
 
-    Tool registration, ``instructions``, shared rendering and the shared knobs
-    are inherited from ``ToolAgent``; this class owns the plan lifecycle (its
-    ``_vet``, ``_commit``, ``_recover`` and ``_conclude`` steps move to the base
-    when ReAct adopts them) and the ``replanning_limit`` and
-    ``statement_concurrency_limit`` knobs.
+    Tool registration, ``instructions``, shared rendering, ``_reject_draft``
+    and ``_commit`` are inherited from ``ToolAgent``; this class owns the plan
+    lifecycle (its ``_vet``, ``_recover`` and ``_conclude`` steps) and the
+    ``tool_calls_limit``, ``replanning_limit`` and
+    ``statement_concurrency_limit`` knobs. ``statement_concurrency_limit`` caps
+    a batch in both modes: the sync ``act`` runs a multi-statement batch on
+    worker threads (no thread-local state or ContextVars carried over; tools
+    must be thread-safe), the async ``async_act`` under ``gather``.
     """
 
     _TASK_CLS = PlanActTask
     result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
     TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
+    _REJECTION_NOTICE = (
+        "Your plan could not be used:\n\n{issues}\n\n"
+        "Produce a corrected plan."
+    )
 
     def __init__(
         self,
@@ -117,9 +135,10 @@ class PlanActAgent(ToolAgent):
     ) -> None:
         """
         ``super().__init__`` reaches ``ToolAgent`` (tool registry init,
-        ``instructions``, regeneration_limit/tool_calls_limit validation+
-        storage, construction-time tools registration all happen there) -- this
+        ``instructions``, regeneration_limit validation+storage,
+        construction-time tools registration all happen there) -- this
         ``__init__`` only handles what's genuinely local to this class:
+        ``tool_calls_limit`` (``None`` or an int >= 0, no cap by default),
         ``statement_concurrency_limit`` and ``replanning_limit`` (the planning
         prompt is the class attribute ``TOOL_INSTRUCTIONS``).
         ``statement_concurrency_limit`` is how many independent statements may
@@ -132,7 +151,6 @@ class PlanActAgent(ToolAgent):
             description=description,
             llm_engine=llm_engine,
             record_enabled=record_enabled,
-            tool_calls_limit=tool_calls_limit,
             regeneration_limit=regeneration_limit,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
@@ -145,12 +163,26 @@ class PlanActAgent(ToolAgent):
             instructions=instructions,
         )
 
+        self.tool_calls_limit = tool_calls_limit
         self.replanning_limit = replanning_limit
         self.statement_concurrency_limit = statement_concurrency_limit
 
     # ------------------------------------------------------------------ #
     # Construction-time / mutable knobs
     # ------------------------------------------------------------------ #
+    @property
+    def tool_calls_limit(self) -> Optional[int]:
+        """Cap on the tool calls spent per invoke() run (the whole plan is
+        checked against what remains at generation). ``None`` means unlimited.
+        Mutable."""
+        return self._tool_calls_limit
+
+    @tool_calls_limit.setter
+    def tool_calls_limit(self, value: Optional[int]) -> None:
+        if value is not None and (type(value) is not int or value < 0):
+            raise ToolAgentError("tool_calls_limit must be None or an int >= 0.")
+        self._tool_calls_limit = value
+
     @property
     def replanning_limit(self) -> int:
         """Max number of framework-granted repair rounds after the free
@@ -160,7 +192,7 @@ class PlanActAgent(ToolAgent):
         case, now that continuation is never voluntary. Minimum ``0`` --
         a real, legal value meaning "one-shot only, zero tolerance for
         failure," not an edge case to special-case around. Mutable, like
-        ``tool_calls_limit`` on ``ToolAgent``."""
+        ``tool_calls_limit``."""
         return self._replanning_limit
 
     @replanning_limit.setter
@@ -188,11 +220,10 @@ class PlanActAgent(ToolAgent):
         self._statement_concurrency_limit = value
 
     def to_dict(self) -> dict[str, Any]:
-        """Extends ``ToolAgent.to_dict()`` (minus ``fail_fast``, which this
-        class does not use) with ``statement_concurrency_limit`` and
-        ``replanning_limit``."""
+        """Extends ``ToolAgent.to_dict()`` with ``tool_calls_limit``,
+        ``statement_concurrency_limit`` and ``replanning_limit``."""
         d = super().to_dict()
-        d.pop("fail_fast", None)
+        d["tool_calls_limit"] = self._tool_calls_limit
         d["statement_concurrency_limit"] = self._statement_concurrency_limit
         d["replanning_limit"] = self._replanning_limit
         return d
@@ -312,27 +343,6 @@ class PlanActAgent(ToolAgent):
             self._reject_draft(task, engine_result.result, outcome, rejections)
             rejections += 1
 
-    def _reject_draft(
-        self, task: PlanActTask, raw_output: str, issues: str, rejections: int,
-    ) -> None:
-        """Count a rejected draft and queue the feedback pair for the retry."""
-        # RULE: the regeneration budget is spent -> raise
-        if rejections >= self._regeneration_limit:
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: regeneration budget "
-                f"exhausted after {rejections + 1} attempt(s). "
-                f"Last feedback: {issues}"
-            )
-        task.regenerations_used += 1  # STATE
-        # STATE: the pair joins the frame; the next render sends it
-        task.task_messages.extend([
-            {"role": "assistant", "content": raw_output},
-            {"role": "user", "content": (
-                f"Your plan could not be used:\n\n{issues}\n\n"
-                "Produce a corrected plan."
-            )},
-        ])
-
     def _vet(self, raw_text: str, task: PlanActTask) -> list[Statement] | str:
         """Compile and check a plan: its statements, or numbered issue text on rejection."""
         # RULE: a parse error rejects the draft
@@ -367,18 +377,41 @@ class PlanActAgent(ToolAgent):
     # Act: run one batch
     # ------------------------------------------------------------------ #
     def act(self, task: PlanActTask) -> PlanActTask:
-        """Sync mirror of ``async_act``."""
-        return run_coro_sync(self.async_act(task))
-
-    async def async_act(self, task: PlanActTask) -> PlanActTask:
         """
         Run the next batch, commit it, then recover or conclude.
 
         1. Nothing pending (an empty or drained plan): finish with ``None``.
-        2. Pop the next batch and run it concurrently against one snapshot of
-           the context.
+        2. Pop the next batch and run it against one snapshot of the context:
+           a batch of one inline on the caller's thread, a larger batch on a
+           thread pool (one worker per statement, results in batch order);
+           every statement of the batch runs even after a failure.
         3. Commit the results; a failure recovers, a clean batch concludes.
         """
+        if not task.pending:
+            self._finish(task)
+            return task
+
+        batch = task.pending.pop(0)  # STATE
+        namespace = self._namespace(task)
+        tools = self._dispatch_tools
+        # RULE: every statement of the batch runs even if one fails (a step's
+        # Exception is already a failed step); results stay in batch order
+        if len(batch) == 1:
+            results = [run_statement(batch[0], namespace, tools)]
+        else:
+            # NOTE: one worker per statement, so the pool is never smaller than the batch
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                results = list(pool.map(lambda s: run_statement(s, namespace, tools), batch))
+
+        failed = self._commit(task, results)
+        if failed:
+            self._recover(task, failed)
+        else:
+            self._conclude(task, results)
+        return task
+
+    async def async_act(self, task: PlanActTask) -> PlanActTask:
+        """Same as ``act``, but the batch runs concurrently under ``gather``."""
         if not task.pending:
             self._finish(task)
             return task
@@ -396,22 +429,6 @@ class PlanActAgent(ToolAgent):
         else:
             self._conclude(task, results)
         return task
-
-    def _commit(self, task: PlanActTask, results: Sequence[Statement]) -> list[Statement]:
-        """File the executed statements, bind their targets, return the failed ones."""
-        failed: list[Statement] = []
-        bound: dict[str, Any] = {}
-        for statement in results:
-            if statement.status == "failed":
-                failed.append(statement)
-                task.failed_statements.append(statement)  # STATE
-                continue
-            task.completed.append(statement)  # STATE
-            if statement.target is not None:
-                bound[statement.target] = statement.value
-        # STATE: one write binds every success, even when others failed
-        self._write_context(task, bound, create=True)
-        return failed
 
     def _recover(self, task: PlanActTask, failed: list[Statement]) -> None:
         """A batch failed: drop the rest of the plan, then raise or grant a repair round."""

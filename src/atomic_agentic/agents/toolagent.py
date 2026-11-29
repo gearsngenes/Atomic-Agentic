@@ -2,8 +2,9 @@
 ToolAgent: shared ancestor for every tool-registering Agent family.
 
 Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: tool registration (keyed by tool name, ``register_tool``/``register_tools``),
-the optional user-defined ``instructions``, the execution knobs common to every
-grammar (``tool_calls_limit``, ``regeneration_limit``, ``fail_fast``), the
+the optional user-defined ``instructions``, the one execution knob common to
+every grammar (``regeneration_limit``; each family owns its own budget), the
+two lifecycle helpers both families use (``_reject_draft``, ``_commit``), the
 Python-grammar hooks both families share (the builtins preamble, tool-name and
 context-name checks, the dispatch-tool lookup), and the context-native task
 frame. There are no
@@ -20,10 +21,9 @@ family supplies only the two string hooks (``_render_steps``,
 hooks stay ``@abstractmethod``, since each family's generation, resolution and
 dispatch logic genuinely differs.
 
-``fail_fast`` is validated and stored here, but what a failure does is each
-family's own: it raises at once instead of handing the failure to the model
-(``PlanActAgent`` does not use it). The retry loops and the failure policy stay
-in the subclasses.
+Failure policy and the draft loops stay in the subclasses: each family owns its
+budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
+``ReActAgent``), its ``_vet`` and its ``_recover``/``_conclude``.
 """
 
 from __future__ import annotations
@@ -38,9 +38,10 @@ from typing import (
     Mapping,
     Optional,
 )
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from .base import Agent
+from ..models.agents.blackboard_models import Statement
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
 from ..models.agents.tasks import AgentTask, ToolAgentTask
@@ -86,9 +87,10 @@ class ToolAgent(Agent, ABC):
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
       a ``USER-DEFINED INSTRUCTIONS`` frame, only when instructions are set.
-    - Execution knobs: ``tool_calls_limit`` (a cap on actions for ReAct, on
-      tool calls for PlanAct), ``regeneration_limit`` and ``fail_fast``
-      (``PlanActAgent`` does not use it).
+    - ``regeneration_limit``, the only shared knob, and the two shared
+      lifecycle helpers: ``_reject_draft`` (count a rejected draft, queue the
+      family's ``_REJECTION_NOTICE`` as feedback, raise once the budget is
+      spent) and ``_commit`` (file executed statements, bind their targets).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
       names), then a check that no context name is one a statement could not
@@ -103,7 +105,7 @@ class ToolAgent(Agent, ABC):
       ``BUILTINS_PREAMBLE``), then the framed user instructions.
     - ``to_dict()`` diagnostics for the above.
 
-    What it does not own: any lifecycle hook body, any retry loop, or
+    What it does not own: any ``think``/``act`` body, any draft loop, or
     record/result construction -- every concrete family owns all of that
     itself.
 
@@ -131,6 +133,10 @@ class ToolAgent(Agent, ABC):
     #: A concrete family must set it; there is no default, so an omission
     #: surfaces as an ``AttributeError`` when the system message is rendered.
     TOOL_INSTRUCTIONS: ClassVar[str]
+    #: What the model is told when a draft is rejected; each family sets it.
+    #: ``{issues}`` is filled by ``_reject_draft``. Pass C moves the strings to
+    #: constants.
+    _REJECTION_NOTICE: ClassVar[str]
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
 
     _TOOL_COLLISION_POLICIES: ClassVar[tuple[str, ...]] = ("raise", "skip", "replace")
@@ -151,9 +157,7 @@ class ToolAgent(Agent, ABC):
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
-        tool_calls_limit: Optional[int] = None,
         regeneration_limit: int = 5,
-        fail_fast: bool = False,
     ) -> None:
         """
         Parameters
@@ -180,24 +184,14 @@ class ToolAgent(Agent, ABC):
             records_window
             Forwarded to ``Agent.__init__`` unchanged (``record_enabled``
             defaults to ``True``).
-        tool_calls_limit : int | None
-            Cap on the actions (ReAct) or tool calls (PlanAct) spent per
-            invoke run. ReAct: a statement costs ``max(1, tool steps)`` (a
-            ``return`` is exempt from the minimum, so an agent at its limit can
-            still finish). ``None`` means unlimited. Must be ``>= 0`` if set.
         regeneration_limit : int
             Bounded-attempts ceiling for regenerating one generation's
             malformed/invalid draft before raising. Always a plain ``int``,
             never ``None``. Defaults to ``5``.
-        fail_fast : bool
-            ``True``: the first statement failure raises at the failure site.
-            ``False`` (default): the family hands the failure to the model to
-            repair, and raises only once its budget is spent. Read-only.
-            ``PlanActAgent`` does not use it.
 
         A removed parameter (``constants``, ``constant_aliases``,
         ``constant_descriptions``, ``tool_instructions``,
-        ``tool_concurrency_limit``) is rejected by Python with ``TypeError``.
+        ``tool_concurrency_limit``, ``tool_calls_limit``, ``fail_fast``) is rejected by Python with ``TypeError``.
         """
         # Set before super().__init__(): _extra_parameter_sources reads it there.
         self._instructions: Optional[AtomicInvokable] = (
@@ -232,15 +226,6 @@ class ToolAgent(Agent, ABC):
             )
         self._regeneration_limit = regeneration_limit
 
-        if not isinstance(fail_fast, bool):
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: fail_fast must be a bool."
-            )
-        self._fail_fast = fail_fast
-
-        self._tool_calls_limit: Optional[int] = None
-        self.tool_calls_limit = tool_calls_limit
-
         if tools is not None:
             self.register_tools(tools)
 
@@ -248,33 +233,11 @@ class ToolAgent(Agent, ABC):
     # ToolAgent Properties
     # ------------------------------------------------------------------ #
     @property
-    def tool_calls_limit(self) -> Optional[int]:
-        """Cap on the actions (ReAct) or tool calls (PlanAct) spent per
-        invoke() run (ReAct: a statement costs ``max(1, tool steps)``; a
-        ``return`` is exempt from the minimum). None means unlimited."""
-        return self._tool_calls_limit
-
-    @tool_calls_limit.setter
-    def tool_calls_limit(self, value: Optional[int]) -> None:
-        if value is None:
-            self._tool_calls_limit = None
-            return
-        if type(value) is not int or value < 0:
-            raise ToolAgentError("tool_calls_limit must be None or an int >= 0.")
-        self._tool_calls_limit = value
-
-    @property
     def regeneration_limit(self) -> int:
         """Bounded-attempts ceiling for regenerating one generation's
         malformed/invalid draft before raising -- always a plain ``int``,
         never ``None``. Read-only."""
         return self._regeneration_limit
-
-    @property
-    def fail_fast(self) -> bool:
-        """``True``: the first statement failure raises at the failure site.
-        ``False``: the family hands it to the model to repair. Read-only."""
-        return self._fail_fast
 
     @property
     def instructions(self) -> Optional[AtomicInvokable]:
@@ -362,6 +325,55 @@ class ToolAgent(Agent, ABC):
     def _namespace(task: ToolAgentTask) -> dict[str, Any]:
         """The context's current values, the snapshot a statement runs against."""
         return {name: variable.value for name, variable in task.context.items()}
+
+    def _reject_draft(
+        self, task: ToolAgentTask, raw_output: str, issues: str, rejections: int,
+    ) -> None:
+        """
+        Count a rejected draft and queue the feedback pair for the retry.
+
+        1. RULE: ``rejections`` has reached ``regeneration_limit`` -> raise.
+        2. STATE: ``task.regenerations_used`` += 1.
+        3. STATE: the assistant draft and the family's ``_REJECTION_NOTICE``
+           (with ``issues`` filled in) join ``task.task_messages``; the next
+           render sends them.
+        """
+        # RULE: the regeneration budget is spent -> raise
+        if rejections >= self._regeneration_limit:
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: regeneration budget "
+                f"exhausted after {rejections + 1} attempt(s). "
+                f"Last feedback: {issues}"
+            )
+        task.regenerations_used += 1  # STATE
+        # STATE: the pair joins the frame; the next render sends it
+        task.task_messages.extend([
+            {"role": "assistant", "content": raw_output},
+            {"role": "user", "content": self._REJECTION_NOTICE.format(issues=issues)},
+        ])
+
+    def _commit(self, task: ToolAgentTask, results: Sequence[Statement]) -> list[Statement]:
+        """
+        File the executed statements, bind their targets, return the failed ones.
+
+        A failed statement joins ``failed_statements``; a done one joins
+        ``completed`` and, when it has a target, is collected for one
+        ``_write_context`` that binds every success even when others failed. A
+        bare call has no target, so its value is discarded.
+        """
+        failed: list[Statement] = []
+        bound: dict[str, Any] = {}
+        for statement in results:
+            if statement.status == "failed":
+                failed.append(statement)
+                task.failed_statements.append(statement)  # STATE
+                continue
+            task.completed.append(statement)  # STATE
+            if statement.target is not None:
+                bound[statement.target] = statement.value
+        # STATE: one write binds every success, even when others failed
+        self._write_context(task, bound, create=True)
+        return failed
 
     # ------------------------------------------------------------------ #
     # Tool registration
@@ -742,9 +754,7 @@ class ToolAgent(Agent, ABC):
         """
         d = super().to_dict()
         d.update({
-            "tool_calls_limit": self.tool_calls_limit,
             "regeneration_limit": self.regeneration_limit,
-            "fail_fast": self.fail_fast,
             "instructions": (
                 None if self._instructions is None else self._instructions.to_dict()
             ),
