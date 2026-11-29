@@ -488,6 +488,20 @@ class TestPlanActGenerationRetry:
         with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
             agent.invoke({"prompt": "run"})
 
+    def test_exhausted_error_shows_the_failures_of_a_repair_round(self) -> None:
+        agent = make_planact_agent(
+            ["a = fail_tool()", "x = nope(1)", "x = nope(2)"],
+            replanning_limit=1, regeneration_limit=1,
+        )
+        with pytest.raises(ToolAgentError, match="Failures this round:\\na = fail_tool\\(\\)  # FAILED"):
+            agent.invoke({"prompt": "run"})
+
+    def test_exhausted_error_in_round_one_has_no_failure_section(self) -> None:
+        agent = make_planact_agent(["x = nope(1)"] * 3, regeneration_limit=1)
+        with pytest.raises(ToolAgentError) as excinfo:
+            agent.invoke({"prompt": "run"})
+        assert "Failures this round" not in str(excinfo.value)
+
     def test_async_regeneration(self) -> None:
         agent = make_planact_agent(["x = nope(1)", "return 3"])
         assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == 3
@@ -858,12 +872,12 @@ class TestPlanActBudget:
     def test_round_one_directive_states_the_limit(self) -> None:
         agent = make_planact_agent(["a = add(1, 1)\nreturn a"], tool_calls_limit=3)
         agent.invoke({"prompt": "run"})
-        assert last_user(agent, 0).rstrip().endswith("You may spend at most 3 actions in total.")
+        assert last_user(agent, 0).rstrip().endswith("You may spend at most 3 tool calls in total.")
 
     def test_no_limit_means_no_budget_line(self) -> None:
         agent = make_planact_agent(["return 1"])
         agent.invoke({"prompt": "run"})
-        assert "actions" not in last_user(agent, 0).lower().split("write a plan")[1]
+        assert "tool calls" not in last_user(agent, 0).lower().split("write a plan")[1]
 
     def test_repair_directive_states_the_remainder(self) -> None:
         agent = make_planact_agent(
@@ -871,21 +885,21 @@ class TestPlanActBudget:
             replanning_limit=1, tool_calls_limit=5,
         )
         agent.invoke({"prompt": "run"})
-        assert last_user(agent, 1).rstrip().endswith("Actions remaining: 3 of 5.")
+        assert last_user(agent, 1).rstrip().endswith("Tool calls remaining: 3 of 5.")
 
     def test_repair_remainder_never_goes_below_zero(self) -> None:
         agent = make_planact_agent(
             ["a = fail_tool()", "return 1"], replanning_limit=1, tool_calls_limit=1,
         )
         agent.invoke({"prompt": "run"})
-        assert "Actions remaining: 0 of 1." in last_user(agent, 1)
+        assert "Tool calls remaining: 0 of 1." in last_user(agent, 1)
 
     def test_a_repair_plan_must_fit_what_remains(self) -> None:
         agent = make_planact_agent(
             ["a = fail_tool()", "b = add(1, 1)", "return 1"], replanning_limit=1, tool_calls_limit=1,
         )
         agent.invoke({"prompt": "run"})
-        assert "costs 1 action(s), exceeding the remaining budget of 0" in last_user(agent, 2)
+        assert "makes 1 tool call(s), exceeding the 0 remaining" in last_user(agent, 2)
 
     def test_budget_overrun_is_checked_against_the_whole_plan(self) -> None:
         agent = make_planact_agent(
@@ -893,7 +907,7 @@ class TestPlanActBudget:
             tool_calls_limit=1,
         )
         assert agent.invoke({"prompt": "run"}).result == 2
-        assert "costs 2 action(s)" in last_user(agent, 1)
+        assert "makes 2 tool call(s)" in last_user(agent, 1)
 
     def test_a_return_with_no_call_fits_a_zero_budget(self) -> None:
         agent = make_planact_agent(["return 5"], tool_calls_limit=0)
@@ -909,7 +923,7 @@ class TestPlanActBudget:
             ["x = add(multiply(2, 3), 4)", "return 1"], tool_calls_limit=1,
         )
         agent.invoke({"prompt": "run"})
-        assert "costs 2 action(s)" in last_user(agent, 1)
+        assert "makes 2 tool call(s)" in last_user(agent, 1)
 
     def test_calls_used_counts_a_failed_call(self) -> None:
         agent = make_planact_agent(["a = fail_tool()", "return 1"], replanning_limit=1, tool_calls_limit=2)
@@ -926,7 +940,7 @@ class TestPlanActBudget:
             replanning_limit=1, tool_calls_limit=3,
         )
         assert agent.invoke({"prompt": "run"}).result == 3
-        assert "costs 2 action(s), exceeding the remaining budget of 1" in last_user(agent, 2)
+        assert "makes 2 tool call(s), exceeding the 1 remaining" in last_user(agent, 2)
 
 
 # --------------------------------------------------------------------------- #
@@ -1032,7 +1046,7 @@ class TestPlanActVet:
         agent = make_planact_agent([], tool_calls_limit=1)
         task = new_task(agent)
         by_calls = agent._vet("a = add(1, 2)\nb = add(a, 1)", task)
-        assert isinstance(by_calls, str) and "costs 2" in by_calls
+        assert isinstance(by_calls, str) and "makes 2 tool call(s)" in by_calls
         assert [s.ordinal for s in agent._vet("a = 1\nb = 2", task)] == [0, 1]
 
     def test_the_budget_is_what_remains_after_the_calls_already_used(self) -> None:
@@ -1040,7 +1054,7 @@ class TestPlanActVet:
         task = new_task(agent)
         task.failed_statements.extend(run(agent, "x = fail_tool()"))
         outcome = agent._vet("a = add(1, 2)\nb = add(a, 1)", task)
-        assert isinstance(outcome, str) and "remaining budget of 1" in outcome
+        assert isinstance(outcome, str) and "exceeding the 1 remaining" in outcome
 
     def test_no_limit_means_no_budget_check(self) -> None:
         agent = make_planact_agent([])

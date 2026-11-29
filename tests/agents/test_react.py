@@ -493,7 +493,7 @@ class TestReActVetAndBudget:
         agent = make_react_agent([])
         agent.get_conversation().remember("limit", 10, readonly=True)
         outcome = agent._vet("limit = add(1, 1)", new_task(agent))
-        assert isinstance(outcome, str) and "read-only" in outcome
+        assert isinstance(outcome, str) and "readonly variable" in outcome
 
 
 # --------------------------------------------------------------------------- #
@@ -529,6 +529,17 @@ class TestReActExecutionFailure:
 
         assert "YOUR LAST STATEMENT FAILED" in prompt_text(agent, 1)
         assert "YOUR LAST STATEMENT FAILED" in prompt_text(agent, 2)
+
+    def test_exhausted_regeneration_after_a_failure_shows_the_failure(self) -> None:
+        agent = make_react_agent(["fail_tool()", "return missing"], regeneration_limit=0)
+        with pytest.raises(ToolAgentError, match="Failures this round:\\nfail_tool\\(\\)  # FAILED"):
+            agent.invoke({"prompt": "run"})
+
+    def test_exhausted_regeneration_without_a_failure_has_no_failure_section(self) -> None:
+        agent = make_react_agent(["return missing"], regeneration_limit=0)
+        with pytest.raises(ToolAgentError) as excinfo:
+            agent.invoke({"prompt": "run"})
+        assert "Failures this round" not in str(excinfo.value)
 
     def test_a_failed_statement_does_not_bind_its_target(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "return 1"])
@@ -802,7 +813,7 @@ class TestReActContextBinding:
         agent.get_conversation().remember("limit", 10, readonly=True)
 
         agent.invoke({"prompt": "run"})
-        assert "read-only" in agent._llm_engine.calls[1][-1]["content"]
+        assert "readonly variable" in agent._llm_engine.calls[1][-1]["content"]
 
     def test_context_name_that_is_a_tool_id_is_rejected_at_task_creation(self) -> None:
         agent = make_react_agent(["return 1"])

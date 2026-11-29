@@ -18,6 +18,12 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..constants.agents import ATTR_CALL_ALIAS
+from ..constants.prompts import (
+    FAILED_STATEMENT_NOTE,
+    FAILED_SUBSTEP_NOTE,
+    RAN_SUBSTEP_ITEM,
+    RAN_SUBSTEPS_NOTE,
+)
 from ..models.agents.blackboard_models import Statement
 from .agents import (
     check_call_bindings,
@@ -90,8 +96,8 @@ def check_statements(
         total = sum(planned_calls(statement) for statement in statements)
         if total > remaining_budget:
             issues.append(
-                f"the plan costs {total} action(s), exceeding the remaining "
-                f"budget of {remaining_budget}."
+                f"the plan makes {total} tool call(s), exceeding the "
+                f"{remaining_budget} remaining."
             )
     return issues
 
@@ -249,25 +255,23 @@ def render_statement_failure(statement: Statement) -> str:
     single-step statement, otherwise the source, the failing sub-step and the
     sub-steps that already ran with their values."""
     failed = next(step for step in statement.steps if step.status == "failed")
+    error = repr(failed.error)
     if len(statement.steps) == 1:
-        return f"{statement.source}  # FAILED: {failed.error!r}"
-    note = f"{statement.source}\n# sub-step `{failed.text}` failed: {failed.error!r}"
+        return FAILED_STATEMENT_NOTE.format(source=statement.source, error=error)
+    note = FAILED_SUBSTEP_NOTE.format(source=statement.source, step=failed.text, error=error)
     ran = [step for step in statement.steps if step.status == "ran"]
     if ran:
-        done = ", ".join(f"`{step.text}` -> {step.value!r:.80}" for step in ran)
-        note += f"\n# sub-steps that already ran: {done}"
+        done = ", ".join(
+            RAN_SUBSTEP_ITEM.format(step=step.text, value=repr(step.value)[:80]) for step in ran
+        )
+        note += RAN_SUBSTEPS_NOTE.format(done=done)
     return note
 
 
 def render_statements(statements: Iterable[Statement]) -> str:
     """One block per statement, in order: its source when done, the failure
-    note when failed, its source plus ``# NOT RUN`` when it never ran."""
-    blocks: list[str] = []
-    for statement in statements:
-        if statement.status == "done":
-            blocks.append(statement.source)
-        elif statement.status == "failed":
-            blocks.append(render_statement_failure(statement))
-        else:
-            blocks.append(f"{statement.source}\n# NOT RUN")
-    return "\n".join(blocks)
+    note otherwise (callers pass only done and failed statements)."""
+    return "\n".join(
+        statement.source if statement.status == "done" else render_statement_failure(statement)
+        for statement in statements
+    )

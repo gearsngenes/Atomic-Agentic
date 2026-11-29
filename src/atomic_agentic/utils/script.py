@@ -163,7 +163,7 @@ def _build_call_step(
         method_name = call_node.func.attr
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(method_name):
             raise BlackboardParseError(
-                f"dunder attribute access is not permitted: "
+                f"dunder (double-underscore) attribute access is not permitted: "
                 f"{ast.unparse(call_node.func)!r}."
             )
         if not any(method_name in methods for methods in ALLOWED_ATTR_METHODS.values()):
@@ -234,10 +234,8 @@ def _reject_await(node: ast.expr) -> None:
     sites rather than risking drift between two independent raises.
     """
     raise BlackboardParseError(
-        "'await' is not supported: "
-        f"{ast.unparse(node)!r} -- write the call as an ordinary "
-        "statement; execution order is inferred automatically from data "
-        "dependencies."
+        "'await' is not available: "
+        f"{ast.unparse(node)!r} -- write the call as an ordinary statement."
     )
 
 
@@ -390,8 +388,8 @@ def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> S
     # distinct node type and never satisfies this, rejecting it for free.
     if not isinstance(stmt, ast.Assign):
         raise BlackboardParseError(
-            "expected an assignment, a bare tool call, or a return "
-            f"statement; got {type(stmt).__name__}."
+            "expected an assignment (`x = ...`), a bare call, or a `return`; "
+            f"got {type(stmt).__name__}."
         )
 
     if len(stmt.targets) != 1:
@@ -407,15 +405,13 @@ def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> S
     identifier = target.id
     if identifier.startswith(SUB_NAME_PREFIX):
         raise BlackboardParseError(
-            f"identifier {identifier!r} uses the reserved hoisted-name prefix "
-            f"{SUB_NAME_PREFIX!r}."
+            f"identifier {identifier!r} is reserved: names starting with "
+            f"{SUB_NAME_PREFIX!r} are used internally; choose another name."
         )
     if identifier.startswith(TASK_RESULT_PREFIX):
         raise BlackboardParseError(
-            f"identifier {identifier!r} uses the reserved task-result-"
-            f"addressing prefix {TASK_RESULT_PREFIX!r}; task_result_N names "
-            "are fixed, read-only references to prior invocations and "
-            "cannot be assigned to."
+            f"identifier {identifier!r} is reserved: `task_result_N` names are "
+            "earlier runs' results and are read-only; choose another name."
         )
 
     rhs = stmt.value
@@ -488,7 +484,9 @@ def parse_first_statement(
     ):
         body.pop(0)
     if not body:
-        raise BlackboardParseError("no statement found in the reply.")
+        raise BlackboardParseError(
+            "no statement found in the reply; reply with one ```python block."
+        )
 
     first, dropped = body[0], len(body) - 1
     for node in ast.walk(first):
@@ -614,9 +612,8 @@ def parse_generation(raw_text: str, *, start_ordinal: int = 0) -> list[Statement
 
         if isinstance(node, ast.If):
             errors.append(
-                f"line {node.lineno}: conditional statements are not permitted "
-                "in this grammar -- compute both branches' own work directly, "
-                "or restructure without a conditional."
+                f"line {node.lineno}: conditional statements are not available -- "
+                "write straight-line statements and compute what you need directly."
             )
             continue
 
@@ -673,7 +670,7 @@ def validate_references(
     from one (directly or via ``get``/``pop``/``setdefault``), is also
     rejected. Comprehensive, not fail-fast: every unresolvable reference
     across the whole sequence is collected and returned, never just the
-    first. The plan's action budget is checked separately, by
+    first. The plan's tool-call budget is checked separately, by
     ``utils.statements.check_statements``.
 
     Returns ``[]`` if every reference resolves.
@@ -711,31 +708,32 @@ def validate_references(
                     # into a legal object expression (`sometool.attr()`).
                     issues.append(
                         f"statement producing {label} references {ref!r}, a "
-                        "registered tool id, as a value -- a tool cannot be used "
-                        "as an argument or as the object of an attribute/method "
-                        "call; call it directly instead."
+                        "registered tool, as a value -- a tool can only be called, "
+                        "never passed or used as an object; call it directly instead."
                     )
                 elif ref not in bound and ref not in context_names:
                     issues.append(
-                        f"statement producing {label} references undefined name {ref!r}."
+                        f"statement producing {label} references undefined name {ref!r}; "
+                        "only names assigned earlier or listed in RUNTIME CONTEXT exist."
                     )
 
             if step.tool == ATTR_CALL_ALIAS and step.args[1] in MUTATING_ATTR_METHODS:
                 for ref in sorted(protected & set(extract_identifiers(step.args[0]))):
                     issues.append(
                         f"statement producing {label} calls mutating method "
-                        f"{step.args[1]!r} on {ref!r}, a read-only context variable "
+                        f"{step.args[1]!r} on {ref!r}, a readonly variable "
                         "(or a name bound to one); copy it first, e.g. list(x)."
                     )
 
             if bound_name is not None:
                 if bound_name in readonly_names:
                     issues.append(
-                        f"statement assigns to {bound_name!r}, a read-only context variable."
+                        f"statement assigns to {bound_name!r}, a readonly variable."
                     )
                 elif bound_name in known_tools:
                     issues.append(
-                        f"statement assigns to {bound_name!r}, a registered tool id."
+                        f"statement assigns to {bound_name!r}, a registered tool; "
+                        "choose another name."
                     )
                 # An assignment, or a get/pop/setdefault, from a protected name
                 # may hand back the very same object, so the new name is

@@ -142,18 +142,17 @@ def reject_unsupported_forms(node: ast.expr) -> None:
             or any(isinstance(n, ast.Call) for n in ast.walk(candidate.orelse))
         ):
             raise BlackboardParseError(
-                "conditional expression branches must not contain tool "
-                "calls (wastes budget evaluating the untaken branch): "
-                f"{ast.unparse(candidate)!r} -- restructure as separate "
+                "a conditional expression's branches may not contain calls "
+                "(every call runs, so the untaken branch would still run): "
+                f"{ast.unparse(candidate)!r} -- compute the calls in separate "
                 "statements."
             )
 
         if isinstance(candidate, ast.Await):
             raise BlackboardParseError(
-                "'await' is not supported: "
-                f"{ast.unparse(candidate)!r} -- write the call as an "
-                "ordinary statement; execution order is inferred "
-                "automatically from data dependencies."
+                "'await' is not available: "
+                f"{ast.unparse(candidate)!r} -- write the call as an ordinary "
+                "statement."
             )
 
         label = UNSUPPORTED_EXPR_LABELS.get(type(candidate))
@@ -166,7 +165,8 @@ def reject_unsupported_forms(node: ast.expr) -> None:
 
         if isinstance(candidate, ast.Attribute) and DUNDER_ATTRIBUTE_PATTERN.fullmatch(candidate.attr):
             raise BlackboardParseError(
-                f"dunder attribute access is not permitted: {ast.unparse(candidate)!r}."
+                f"dunder (double-underscore) attribute access is not permitted: "
+                f"{ast.unparse(candidate)!r}."
             )
 
 

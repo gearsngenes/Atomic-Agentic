@@ -21,7 +21,7 @@ CONTEXT_PREAMBLE = (
 )
 
 TOOLS_PREAMBLE = (
-    "These registered tools are the only actions available to you; anything not "
+    "These registered tools are the only tools you can call; anything not "
     "listed here does not exist. Call each by its exact name, binding arguments "
     "from its signature and docstring."
 )
@@ -59,6 +59,54 @@ BUILTINS_PREAMBLE = _BUILTINS_PREAMBLE_TEMPLATE.replace(
 the tool list: the permitted Python builtins (exactly ``ALLOWED_PY_BUILTINS``) and
 the permitted methods, one line per receiver type (exactly
 ``ALLOWED_ATTR_METHODS``, ``bool`` omitted because it shares ``int``'s set)."""
+
+# =============================================================================
+# Round messages
+# =============================================================================
+# Used by:
+# - agents/planact.py, agents/react.py: the rejection notices, directives and
+#   STEPS headings of a round.
+# - utils/statements.py: the failure-note lines (render_statement_failure).
+# Templates are filled with str.format named fields.
+
+# Rejection notices (the {issues} feedback after a rejected draft)
+PLAN_REJECTION_NOTICE = "Your plan could not be used:\n\n{issues}\n\nProduce a corrected plan."
+STATEMENT_REJECTION_NOTICE = (
+    "Your statement could not be used:\n\n{issues}\n\nWrite a corrected statement."
+)
+
+# Directives (the closing user message of a round)
+PLAN_DIRECTIVE = "Write a plan to accomplish this task now."
+PLAN_LIMIT_LINE = "You may spend at most {limit} tool calls in total."
+PLAN_REPAIR_DIRECTIVE = (
+    "Continue planning the rest of this task, fixing what failed above. Use the "
+    "existing work done to guide you on what the next steps should be."
+)
+PLAN_REPAIR_REMAINING = " Tool calls remaining: {remaining} of {limit}."
+STATEMENT_DIRECTIVE = (
+    "Write the NEXT single statement for the current task, or write `return` "
+    "with the answer if the task is complete."
+)
+STATEMENT_RETRY_DIRECTIVE = (
+    "Your last statement failed -- see YOUR LAST STATEMENT FAILED above for why. "
+    "Adjust your approach. {directive}"
+)
+STATEMENTS_REMAINING_LINE = "Statements remaining: {remaining} of {limit}."
+LAST_STATEMENT_NOTICE = " This is your last statement: it must be a `return`."
+LAST_STATEMENT_ISSUE = "this is your last statement: write `return` with your answer."
+
+# STEPS block headings
+PLAN_COMPLETED_HEADING = "# WORK COMPLETED SO FAR:"
+PLAN_ROUND_HEADING = "# THIS ROUND:"
+STATEMENT_COMPLETED_HEADING = "# STATEMENTS COMPLETED SO FAR:"
+STATEMENT_FAILED_HEADING = "# YOUR LAST STATEMENT FAILED:"
+NOTHING_COMPLETED = "(nothing completed yet)"
+
+# Failure-note lines (utils/statements.py render_statement_failure)
+FAILED_STATEMENT_NOTE = "{source}  # FAILED: {error}"
+FAILED_SUBSTEP_NOTE = "{source}\n# sub-step `{step}` failed: {error}"
+RAN_SUBSTEPS_NOTE = "\n# sub-steps that already ran: {done}"
+RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 
 # =============================================================================
 # Thinking prose
@@ -106,6 +154,8 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # Used by:
 # - agents/planact.py, agents/react.py: the two tool-agent families'
 #   ``TOOL_INSTRUCTIONS`` (plain strings, used verbatim).
+# - agents/toolagent.py: _render_system_message (frames them as TOOL-CALLING
+#   INSTRUCTIONS).
 #
 # They define the LLM-facing side of the parser/runtime contract in
 # constants/agents.py. Both are static text with no fields: the tool list, the
@@ -122,16 +172,19 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # Teaches PlanActAgent's grammar (utils/script.py; the same statement forms as
 # ReAct's, whole plan in one reply): ``<tool>(...)``, ``<var> = <expr>``, a bare
 # call, ``return`` / ``return <expr>``; nested calls run innermost first; bare
-# identifiers are ordinary names; a bare quoted string is an inert note. Also
+# identifiers are ordinary names; a bare quoted string is an inert note; a bare
+# call's value is discarded; a name is the value itself; the plan ends with
+# ``return <expr>`` or ``return None`` (no ``return`` is the same). Also
 # teaches the execution facts the model can use (statements that do not depend
 # on each other may run at the same time; calls inside one statement run in
-# order; a bare call keeps its place), the cost rule (utils/statements.py
-# planned_calls: every call one action, a statement costs max(1, its calls), a
-# call-free return free, the whole plan must fit the limit), the runtime-context
-# rules, the STRICT RULES (what utils/script.py rejects), and the repair round
-# (agents/planact.py _render_steps: WORK COMPLETED SO FAR / THIS ROUND, later
-# statements marked NOT RUN). The limit numbers come from the per-round
-# directive (_render_directive), not from here. The text is static (no
+# order; a bare call is not a barrier), the cost rule (utils/statements.py
+# planned_calls: tool calls only, each tool, builtin or method call counts one,
+# call-free statements and ``return`` cost 0, a failed call still counts, the
+# whole plan must fit the limit), the runtime-context rules, the STRICT RULES
+# (what utils/script.py rejects), and the repair round (agents/planact.py
+# _render_steps: WORK COMPLETED SO FAR / THIS ROUND; a statement that never ran
+# is not shown; without a repair budget a failure ends the run). The limit
+# numbers come from the per-round directive (_render_directive), not from here. The text is static (no
 # fields): ToolAgent._render_system_message frames it as TOOL-CALLING
 # INSTRUCTIONS, then adds the AVAILABLE TOOLS frame (this module's
 # TOOLS_PREAMBLE and BUILTINS_PREAMBLE around the registered tool list). The
@@ -159,14 +212,23 @@ its value hidden, and the value shows in the history as
 
 # OUTPUT FORMAT
 Each statement is one of:
-- `<tool>(...)`: a bare call, when no result is needed
+- `<tool>(...)`: a bare call, when no result is needed; its value is
+  discarded (assign it to keep it)
 - `<var> = <expr>` (`<var>` a bare name)
 - `return` (returns `None`) or `return <expr>`
+
+End the plan with `return <expr>` giving the final response the task expects,
+or `return None` when none is expected; leaving out `return` means the same
+as `return None`.
 
 An `<expr>` is a Python expression whose calls may be tools, builtins and
 methods (see STRICT RULES). Calls nest and run innermost first. Every call in
 a statement runs and counts: nothing is short-circuited, so all operands of
 `and`/`or` run. Arithmetic, comparisons, f-strings and literals need no call.
+
+A name is the value itself, never a wrapper: after
+`tea = get_price(item='tea')`, `tea` is the price; `tea.value` and
+`tea.result` do not exist.
 
 # STRICT RULES
 Check these before replying.
@@ -184,26 +246,25 @@ Check these before replying.
    readonly name or one assigned from it: copy it first, e.g. `list(x)`.
 5. Use declared names, and names already bound earlier in the plan, instead of
    hand-writing an equivalent value (`3.14159` is never `PI`) or calling again.
-6. At most one `return`, and it is the last statement. A plan with no `return`
-   returns `None`.
+6. The `return` is the last statement; anything after it is ignored. A plan
+   with no `return` returns `None`.
 7. A bare quoted string is an inert reasoning note; write as many as help.
 
 # EXECUTION
 Independent statements may run at the same time, so never rely on their
 relative order; a statement that needs another's result must read the name
-the other assigns. Calls inside one statement run in order. A bare call keeps
-its place: everything before it finishes first, and later statements start
-after it.
+the other assigns. Calls inside one statement run in order. A bare call is
+not a barrier: later statements may run alongside it.
 
 # BUDGET
-One call is one action, whether a tool, a builtin or a method; the
-expression around the calls is free. A statement costs one action per call
-in it, at least one (`y = a + 1` costs one; `x = a + len(b)` costs one;
-`x = len(a) + len(b)` and `x = f(g(y))` cost two); only a `return` with no
-call is free. A failed call still counts. When a limit is set, the task's
-closing instruction states it (and, in a repair round, the actions
+Only tool calls count: a call to a tool, a builtin or a method is one tool
+call, and the expression around the calls is free. A statement costs one per
+call in it (`x = a + len(b)` costs one; `x = len(a) + len(b)` and `x = f(g(y))` cost
+two); a statement with no call, a `return` included, is free (`y = a + 1`
+costs nothing). A failed call still counts. When a limit is set, the task's
+closing instruction states it (and, in a repair round, the tool calls
 remaining); the WHOLE plan must fit it, so plan only the calls the task
-needs. A plan that costs more is rejected.
+needs. A plan with more tool calls is rejected.
 
 # EXAMPLE
 Limit 3. Task: "Give the prices of tea and coffee and their difference."
@@ -213,27 +274,27 @@ tea = get_price(item='tea')
 coffee = get_price(item=normalize(' Coffee '))
 return f"tea {tea}, coffee {coffee}, gap {tea - coffee}"
 ```
-Cost: 1 + 2 + 0 = 3.
+Tool calls: 1 + 2 + 0 = 3.
 
 With a readonly `draft` and a writable `notes` in context, this updates
-`notes` (cost 1):
+`notes` (1 tool call) and expects no final response:
 ```python
 notes = summarize(text=draft)
+return None
 ```
 
 # ON FAILURE
-If a plan is rejected before anything runs, you see it again with the
-reasons: write one complete corrected plan. If a statement fails when run,
-a bounded repair round may follow. It arrives as an assistant message framed
-as STEPS, whose content reads:
+If a plan is rejected before anything runs, your plan comes back followed by a
+message "Your plan could not be used: <reasons>": write one complete
+corrected plan. If a statement fails when run,
+a bounded repair round may follow; without one the run ends. A repair round
+arrives as an assistant message framed as STEPS, whose content reads:
 
 # WORK COMPLETED SO FAR:
 batter = make_batter()
 
 # THIS ROUND:
 cake = bake_cake(batter=batter, minutes=250)  # FAILED: ToolInvocationError('Tool.bake_cake: invocation failed: minutes out of range')
-frost(cake=cake)
-# NOT RUN
 
 Completed work is done and its names are bound in RUNTIME CONTEXT. THIS ROUND
 may hold several failed statements (independent ones can fail together). A
@@ -242,9 +303,9 @@ than one step (a nested call, or a call inside a larger expression), its
 note instead reads: the source, then
 `# sub-step `<call>` failed: <error>`, then
 `# sub-steps that already ran: `<call>` -> <value>`; those values were
-computed and are not repeated work to redo blindly. `# NOT RUN` marks
-statements never attempted, not failed. The new plan must fit the actions
-remaining.
+computed and are not repeated work to redo blindly. A statement that never
+ran is not shown; it is part of what is left. The new plan must fit the tool
+calls remaining.
 
 Write one complete new plan for only what is left, never a patch. Never
 repeat a completed statement or resend the identical failed call: read the
@@ -261,18 +322,20 @@ Never write a failure note or another round yourself.
 # Teaches ReActAgent's grammar (utils/script.py: parse_first_statement; bare
 # identifiers are ordinary names): one statement per round (only the first is
 # used), calls composable anywhere in an expression, every call run in order
-# with no short-circuiting. Budget (ReActAgent.statements_limit; this wording is stale until Pass C): every
-# call -- registered tool, allowed builtin or method -- costs one action, a
-# statement costs max(1, its calls), and a return with no call is free.
+# with no short-circuiting, a bare call's value discarded, a name the value
+# itself. Budget (ReActAgent.statements_limit): rounds. One statement is one
+# round, a failed statement still spends it, a rejected draft is free, nesting
+# calls saves rounds, and the last remaining statement must be a ``return``
+# (calls inside it allowed; no limit means no forced return).
 # Also teaches the per-round inputs (RUNTIME CONTEXT, the STEPS frame, the
-# closing instruction's "Actions remaining: R of L" line), how to choose the next
-# statement (including not repeating a statement that already ran unless the
+# closing instruction's "Statements remaining: R of L" line and last-statement
+# notice), how to choose the next statement (including not repeating a statement that already ran unless the
 # task calls for it), and the failure notes. PlanAct's ONESHOT_PLANNER_PROMPT
 # keeps the one-shot plan grammar. The text is static (no fields):
 # ToolAgent._render_system_message frames it as TOOL-CALLING INSTRUCTIONS, then
 # adds the AVAILABLE TOOLS frame (TOOLS_PREAMBLE, the tool list,
 # BUILTINS_PREAMBLE). The per-round state (STEPS frame, failure note, the
-# rejected-reply exchange, actions-remaining line) is rendered by ReActAgent,
+# rejected-reply exchange, statements-remaining line) is rendered by ReActAgent,
 # not here.
 REACTOR_PROMPT: str = """\
 # OBJECTIVE
@@ -282,7 +345,8 @@ moves the task forward; once what you hold fully answers it, you `return`
 the final result. The statement runs, its outcome comes back to you, and
 you repeat until you return. Use only the tools and builtins in AVAILABLE
 TOOLS and the variables in RUNTIME CONTEXT. Each round's closing instruction
-states how many actions remain, when a limit is set.
+states how many statements remain, when a limit is set; the last one must be
+a `return`.
 
 # WHAT YOU SEE EACH ROUND
 - The task, with its RUNTIME CONTEXT: the current value of every variable,
@@ -294,8 +358,9 @@ states how many actions remain, when a limit is set.
 - STEPS (an assistant message): the statements of yours that already ran, in
   order, without values (the values are in RUNTIME CONTEXT). After a failure,
   a note on the last statement follows (see ON FAILURE).
-- The round's closing instruction: `Actions remaining: R of L` (when a limit
-  is set), with failure wording after a failed statement.
+- The round's closing instruction: `Statements remaining: R of L.` (when a
+  limit is set), with failure wording after a failed statement. On your last
+  statement it adds: "This is your last statement: it must be a `return`."
 
 A reply that cannot be used comes back as its own exchange after the
 closing instruction: your reply, then a message saying why (see ON
@@ -308,8 +373,8 @@ Decide from those three inputs.
 - Part of it needs a fresh result: call exactly what produces it.
 - It revises an earlier run: reuse its `task_result_i` (that run's final
   result), and add calls only for what changed.
-Nothing extra, nothing speculative: a call earns its place only if a later
-statement or the `return` uses its result.
+Nothing extra, nothing speculative: a call earns its place only if the task
+needs its effect, or a later statement or the `return` uses its result.
 
 Do not recompute or re-call what is already bound; use its name. A
 statement already in STEPS ran: do not write it again unless the task calls
@@ -329,9 +394,7 @@ Reply with a single ```python block holding one statement. Only the first
 statement is used. `#` comment lines inside the block are inert notes.
 
 The statement is one of:
-- `<tool>(...)`: an unassigned call's non-`None` result is saved under an
-  automatic name shown in RUNTIME CONTEXT; assign it yourself to choose the
-  name
+- `<tool>(...)`: a bare call; its value is discarded (assign it to keep it)
 - `<var> = <expr>`
 - `return` (returns `None`) or `return <expr>`
 
@@ -340,18 +403,21 @@ registered tools, allowed builtins (`len`, `round`, ...) and methods
 (`t.lower()`) -- except what NOT AVAILABLE lists. Every call in the
 statement runs, innermost first and left to right; nothing is skipped or
 short-circuited. Use operators and literals for arithmetic and string
-building; every call spends budget, so call only for what an operator
-cannot do.
+building; call only for what an operator cannot do.
+
+A name is the value itself, never a wrapper: after
+`loan = find_loan(member='Ana')`, read `loan['due_day']`, never `loan.value`
+or `loan.result`.
 
 # BUDGET
-One call is one action, whether a registered tool, a builtin or a method;
-the expression around the calls is free. A statement costs one action per
-call in it, at least one (`y = a + 1` costs one; `len(a) + len(b)` costs
-two); only a `return` with no call is free. Nesting calls saves rounds, not
-actions. Keep the actions remaining in view: a statement that needs more
-than remain is rejected, and at zero only a `return` with no call is
-allowed. If the task cannot be finished within what remains, `return` the
-best answer you hold.
+Your budget is rounds. One statement is one round, however many calls it
+holds; the calls themselves cost nothing. A statement that fails still spends
+its round; a rejected draft is free. Nesting calls saves rounds. Keep the
+statements remaining in view: the last remaining statement must be a
+`return` (calls inside it are fine), and any other statement there is
+rejected. If the task cannot be finished by then, `return` the best answer
+you hold. With no limit set there is no `Statements remaining` line and no
+forced return.
 
 # NOT AVAILABLE
 - `and`, `or`, conditional expressions (`a if b else c`)
@@ -362,30 +428,32 @@ best answer you hold.
 
 # EXAMPLE
 Task: "Where is Ana's loaned book shelved, and how many days late is it?"
-Closing instruction: `Actions remaining: 5 of 5`
+Closing instruction: `Statements remaining: 3 of 3.`
 ```python
 loan = find_loan(member='Ana')
 ```
-That cost 1. RUNTIME CONTEXT now shows `loan` (dict): {'book': ' dune',
-'due_day': 14} and `today` (int): 17. Closing instruction: `Actions remaining: 4
-of 5`. The title needs cleaning before the lookup and nothing depends on
-seeing the cleaned title, so one statement does both:
+RUNTIME CONTEXT now shows `loan` (dict): {'book': ' dune', 'due_day': 14} and
+`today` (int): 17. Closing instruction: `Statements remaining: 2 of 3.` The
+title needs cleaning before the lookup and nothing depends on seeing the
+cleaned title, so one nested statement does both:
 ```python
 shelf = shelf_of(book=clean_title(loan['book']))
 ```
-That cost 2 (two calls). RUNTIME CONTEXT shows `shelf` (str): 'B4'. Closing
-instruction: `Actions remaining: 2 of 5`. Nothing is left to call:
+RUNTIME CONTEXT shows `shelf` (str): 'B4'. Closing instruction:
+`Statements remaining: 1 of 3.` and the last-statement notice. Nothing is left
+to call:
 ```python
 return f"{shelf}, {today - loan['due_day']} days late"
 ```
-A `return` with no call costs 0.
 
 # ON FAILURE
 A rejected reply (invalid statement, unknown name or tool, arguments that do
-not fit, something NOT AVAILABLE, a budget overrun) comes back as its own
-exchange: your reply, then a message "Your statement could not be used:
-<reasons>". Write one corrected statement. A statement that ran and failed
-appears in the STEPS frame, and a failed call still spent its action. The STEPS message's content reads:
+not fit, something NOT AVAILABLE, a last statement that is not a `return`)
+comes back as its own exchange: your reply, then a message "Your statement
+could not be used: <reasons>". Write one corrected statement. A statement
+that ran and failed appears in the STEPS frame; it still spent its round, and
+when no round is left the run ends. Its target is NOT bound. The STEPS
+message's content reads:
 
 # STATEMENTS COMPLETED SO FAR:
 batter = make_batter()
@@ -407,6 +475,27 @@ __all__ = [
     "TOOLS_PREAMBLE",
     "INSTRUCTIONS_PRECEDENCE",
     "BUILTINS_PREAMBLE",
+    # Round messages
+    "PLAN_REJECTION_NOTICE",
+    "STATEMENT_REJECTION_NOTICE",
+    "PLAN_DIRECTIVE",
+    "PLAN_LIMIT_LINE",
+    "PLAN_REPAIR_DIRECTIVE",
+    "PLAN_REPAIR_REMAINING",
+    "STATEMENT_DIRECTIVE",
+    "STATEMENT_RETRY_DIRECTIVE",
+    "STATEMENTS_REMAINING_LINE",
+    "LAST_STATEMENT_NOTICE",
+    "LAST_STATEMENT_ISSUE",
+    "PLAN_COMPLETED_HEADING",
+    "PLAN_ROUND_HEADING",
+    "STATEMENT_COMPLETED_HEADING",
+    "STATEMENT_FAILED_HEADING",
+    "NOTHING_COMPLETED",
+    "FAILED_STATEMENT_NOTE",
+    "FAILED_SUBSTEP_NOTE",
+    "RAN_SUBSTEPS_NOTE",
+    "RAN_SUBSTEP_ITEM",
     # Thinking prose
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",

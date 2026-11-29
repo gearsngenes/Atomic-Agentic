@@ -146,7 +146,7 @@ def test_check_readonly_target_binding_and_budget():
     assert check("PI = add(1, 2)", context={"PI"}, readonly={"PI"})
     assert check("x = add(1, 2, 3)")
     over = check("a = add(1, 2)\nb = add(a, 3)", budget=1)
-    assert len(over) == 1 and "costs 2 action(s)" in over[0]
+    assert len(over) == 1 and "makes 2 tool call(s)" in over[0]
     assert check("a = add(1, 2)\nb = add(a, 3)", budget=2) == []
     assert check("a = add(1, 2)\nreturn a", budget=1) == []
 
@@ -270,7 +270,7 @@ def test_check_statements_budget_counts_planned_calls():
     assert check_statements(sts, {}, names, frozenset(), 0) == []
     calls = plan("a = add(1, 2)\nb = add(a, 3)")
     over = check_statements(calls, TOOLBOX, frozenset(), frozenset(), 1)
-    assert len(over) == 1 and "costs 2" in over[0]
+    assert len(over) == 1 and "makes 2 tool call(s)" in over[0]
     assert check_statements(calls, TOOLBOX, frozenset(), frozenset(), None) == []
 
 
@@ -378,12 +378,10 @@ def test_failure_note_single_and_multi_step():
     assert "# sub-steps that already ran: `mul(2, 3)` -> 6" in note
 
 
-def test_render_statements_done_failed_and_not_run():
+def test_render_statements_done_and_failed():
     done = run_statement(one("a = add(1, 2)"), {}, TOOLS)
     failed = run_statement(one("b = boom(1)"), {}, TOOLS)
-    not_run = one("c = add(a, 1)")
-    text = render_statements([done, failed, not_run])
-    lines = text.split("\n")
+    lines = render_statements([done, failed]).split("\n")
     assert lines[0] == "a = add(1, 2)"
     assert lines[1].startswith("b = boom(1)  # FAILED")
-    assert lines[2:] == ["c = add(a, 1)", "# NOT RUN"]
+    assert len(lines) == 2

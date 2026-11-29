@@ -66,6 +66,7 @@ from ..models.results.agents import ToolAgentResult
 from ..utils.agents import build_usage_report
 from ..utils.rendering import frame_content
 from ..utils.script import check_script_tool_name, script_context_clashes
+from ..utils.statements import render_statements
 from .tools import attr_call_tool, builtin_call_tool
 
 
@@ -344,6 +345,11 @@ class ToolAgent(Agent, ABC):
                 f"{type(self).__name__}.{self.name}: regeneration budget "
                 f"exhausted after {rejections + 1} attempt(s). "
                 f"Last feedback: {issues}"
+                + (
+                    f"\n\nFailures this round:\n{render_statements(task.round_failures)}"
+                    if task.round_failures
+                    else ""
+                )
             )
         task.regenerations_used += 1  # STATE
         # STATE: the pair joins the frame; the next render sends it

@@ -55,7 +55,18 @@ from ..mcp.mcp_client_hub import MCPClientHub
 from ..a2a.a2a_client_hub import A2AClientHub
 
 from .toolagent import ToolAgent
-from ..constants.prompts import DEFAULT_PRE_INVOKE, ONESHOT_PLANNER_PROMPT
+from ..constants.prompts import (
+    DEFAULT_PRE_INVOKE,
+    NOTHING_COMPLETED,
+    ONESHOT_PLANNER_PROMPT,
+    PLAN_COMPLETED_HEADING,
+    PLAN_DIRECTIVE,
+    PLAN_LIMIT_LINE,
+    PLAN_REJECTION_NOTICE,
+    PLAN_REPAIR_DIRECTIVE,
+    PLAN_REPAIR_REMAINING,
+    PLAN_ROUND_HEADING,
+)
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..models.agents.blackboard_models import Statement
@@ -107,10 +118,7 @@ class PlanActAgent(ToolAgent):
     _TASK_CLS = PlanActTask
     result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
     TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
-    _REJECTION_NOTICE = (
-        "Your plan could not be used:\n\n{issues}\n\n"
-        "Produce a corrected plan."
-    )
+    _REJECTION_NOTICE = PLAN_REJECTION_NOTICE
 
     def __init__(
         self,
@@ -258,27 +266,23 @@ class PlanActAgent(ToolAgent):
         statements and this round's failures."""
         if not task.round_failures:
             return ""
-        completed = render_statements(task.completed) or "(nothing completed yet)"
+        completed = render_statements(task.completed) or NOTHING_COMPLETED
         failures = render_statements(task.round_failures)
-        return f"# WORK COMPLETED SO FAR:\n{completed}\n\n# THIS ROUND:\n{failures}"
+        return f"{PLAN_COMPLETED_HEADING}\n{completed}\n\n{PLAN_ROUND_HEADING}\n{failures}"
 
     def _render_directive(self, task: PlanActTask) -> str:
         """Round one asks for a plan (with the limit when set); a repair round
         asks for the rest (with the remaining count when a limit is set)."""
         limit = self.tool_calls_limit
         if not task.round_failures:
-            directive = "Write a plan to accomplish this task now."
+            directive = PLAN_DIRECTIVE
             if limit is not None:
-                directive += f"\n\nYou may spend at most {limit} actions in total."
+                directive += "\n\n" + PLAN_LIMIT_LINE.format(limit=limit)
             return directive
-        directive = (
-            "Continue planning the rest of this task, fixing what failed "
-            "above. Use the existing work done to guide you on what the "
-            "next steps should be."
-        )
+        directive = PLAN_REPAIR_DIRECTIVE
         if limit is not None:
             remaining = max(limit - task.tool_calls_used, 0)
-            directive += f" Actions remaining: {remaining} of {limit}."
+            directive += PLAN_REPAIR_REMAINING.format(remaining=remaining, limit=limit)
         return directive
 
     # ------------------------------------------------------------------ #

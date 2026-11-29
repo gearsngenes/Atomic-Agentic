@@ -52,7 +52,19 @@ from typing import Any, Callable, Mapping, Optional
 
 from .toolagent import ToolAgent
 from ..a2a import A2AClientHub
-from ..constants.prompts import DEFAULT_PRE_INVOKE, REACTOR_PROMPT
+from ..constants.prompts import (
+    DEFAULT_PRE_INVOKE,
+    LAST_STATEMENT_ISSUE,
+    LAST_STATEMENT_NOTICE,
+    NOTHING_COMPLETED,
+    REACTOR_PROMPT,
+    STATEMENT_COMPLETED_HEADING,
+    STATEMENT_DIRECTIVE,
+    STATEMENT_FAILED_HEADING,
+    STATEMENT_REJECTION_NOTICE,
+    STATEMENT_RETRY_DIRECTIVE,
+    STATEMENTS_REMAINING_LINE,
+)
 from ..exceptions import BlackboardParseError, ToolAgentError
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
@@ -85,10 +97,7 @@ class ReActAgent(ToolAgent):
 
     _TASK_CLS = ReActTask
     TOOL_INSTRUCTIONS = REACTOR_PROMPT
-    _REJECTION_NOTICE = (
-        "Your statement could not be used:\n\n{issues}\n\n"
-        "Write a corrected statement."
-    )
+    _REJECTION_NOTICE = STATEMENT_REJECTION_NOTICE
 
     def __init__(
         self,
@@ -169,10 +178,10 @@ class ReActAgent(ToolAgent):
         if not task.completed and not task.round_failures:
             return ""
         completed = "\n".join(statement.source for statement in task.completed)
-        steps = f"# STATEMENTS COMPLETED SO FAR:\n{completed or '(nothing completed yet)'}"
+        steps = f"{STATEMENT_COMPLETED_HEADING}\n{completed or NOTHING_COMPLETED}"
         if task.round_failures:
             steps += (
-                "\n\n# YOUR LAST STATEMENT FAILED:\n"
+                f"\n\n{STATEMENT_FAILED_HEADING}\n"
                 f"{render_statement_failure(task.round_failures[0])}"
             )
         return steps
@@ -180,21 +189,18 @@ class ReActAgent(ToolAgent):
     def _render_directive(self, task: ReActTask) -> str:
         """The next-statement request (failure wording after a failure), then
         the live statements-remaining line when a limit is set."""
-        base = (
-            "Write the NEXT single statement for the current task, or write "
-            "`return` with the answer if the task is complete."
-        )
         directive = (
-            "Your last statement failed -- see YOUR LAST STATEMENT FAILED above "
-            f"for why. Adjust your approach. {base}"
+            STATEMENT_RETRY_DIRECTIVE.format(directive=STATEMENT_DIRECTIVE)
             if task.round_failures
-            else base
+            else STATEMENT_DIRECTIVE
         )
         remaining = self._statements_remaining(task)
         if remaining is not None:
-            directive += f"\n\nStatements remaining: {remaining} of {self._statements_limit}."
+            directive += "\n\n" + STATEMENTS_REMAINING_LINE.format(
+                remaining=remaining, limit=self._statements_limit
+            )
             if remaining == 1:
-                directive += " This is your last statement: it must be a `return`."
+                directive += LAST_STATEMENT_NOTICE
         return directive
 
     # ------------------------------------------------------------------ #
@@ -275,7 +281,7 @@ class ReActAgent(ToolAgent):
 
         # RULE: the last available statement must be a return
         if self._statements_remaining(task) == 1 and statement.kind != "return":
-            return "this is your last statement: write `return` with your answer."
+            return LAST_STATEMENT_ISSUE
 
         readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings and readonly writes reject the draft

@@ -434,7 +434,7 @@ class TestParseGeneration:
             parse_generation(text)
 
         message = str(excinfo.value)
-        assert "'await' is not supported" in message
+        assert "'await' is not available" in message
         assert "keyword argument repeated" not in message
 
     def test_walrus_rejected(self) -> None:
@@ -534,12 +534,12 @@ class TestValidateReferences:
     def test_assigning_to_a_readonly_context_name_is_rejected(self) -> None:
         issues = _issues([_stmt("assign", "PI", _eval(_const(1)))], context={"PI"}, readonly={"PI"})
 
-        assert len(issues) == 1 and "read-only context variable" in issues[0]
+        assert len(issues) == 1 and "readonly variable" in issues[0]
 
     def test_assigning_to_a_tool_id_is_rejected(self) -> None:
         issues = _issues([_stmt("assign", "add", _eval(_const(1)))], tools={"add"})
 
-        assert len(issues) == 1 and "registered tool id" in issues[0]
+        assert len(issues) == 1 and "registered tool" in issues[0]
 
     def test_assigning_to_a_writable_context_name_is_allowed(self) -> None:
         assert _issues([_stmt("assign", "notes", _eval(_const(1)))], context={"notes"}) == []
