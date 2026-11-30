@@ -7,7 +7,7 @@ import pytest
 from atomic_agentic.agents.tools import builtin_call_tool
 from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
-from atomic_agentic.models.agents.blackboard_models import Statement, Step
+from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import extract_identifiers
 from atomic_agentic.utils.script import (

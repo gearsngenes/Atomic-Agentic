@@ -18,7 +18,7 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
 )
 from ..exceptions import BlackboardParseError, ToolRegistrationError
-from ..models.agents.blackboard_models import Statement, Step
+from ..models.agents.statement_models import Statement, Step
 from .agents import (
     evaluate_expr,
     extract_identifiers,
@@ -212,7 +212,7 @@ def _build_call_step(
     )
     # An allowed builtin dispatches through PY_BUILTIN_ALIAS with its name
     # spliced in as the leading argument. A registered tool cannot share a
-    # name with an allowed builtin (ToolAgent._validate_tool_name), so there
+    # name with an allowed builtin (check_script_tool_name), so there
     # is no precedence rule to apply.
     if tool_name in ALLOWED_PY_BUILTINS:
         return Step(
@@ -509,7 +509,11 @@ def dispatch_inputs(
     """Bind a resolved ``(positional, keyword)`` pair into the input dict of
     the tool that runs ``step``. A builtin or method step packs the real
     call's own arguments as one tuple and one dict, so a real argument named
-    like the dispatcher's own parameter cannot collide."""
+    like the dispatcher's own parameter cannot collide.
+
+    ``_args_kwargs_to_dict`` is private to ``AtomicInvokable`` on purpose: it is
+    the binding ``__call__`` uses, and the framework reuses it so a statement's
+    call binds exactly like a hand-written one."""
     if step.tool == PY_BUILTIN_ALIAS:
         return tool._args_kwargs_to_dict(positional[0], tuple(positional[1:]), keyword)
     if step.tool == ATTR_CALL_ALIAS:

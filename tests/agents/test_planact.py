@@ -19,7 +19,7 @@ import pytest
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
-from atomic_agentic.models.agents.blackboard_models import Statement
+from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
 from atomic_agentic.utils.statements import compile_statements, run_statement

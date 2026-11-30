@@ -69,7 +69,7 @@ from ..constants.prompts import (
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
-from ..models.agents.blackboard_models import Statement
+from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
 from ..models.results.agents import PlanActAgentResult

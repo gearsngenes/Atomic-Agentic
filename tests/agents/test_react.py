@@ -19,7 +19,7 @@ import pytest
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.prompts import REACTOR_PROMPT
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
-from atomic_agentic.models.agents.blackboard_models import Statement
+from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.results.agents import ToolAgentResult
 
 from .conftest import FakeLLMEngine, make_react_agent

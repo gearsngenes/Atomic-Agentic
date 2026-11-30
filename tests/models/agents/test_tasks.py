@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from atomic_agentic.models.agents.blackboard_models import Statement, Step
+from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.tasks import (
     AgentTask,
     ToolAgentTask,

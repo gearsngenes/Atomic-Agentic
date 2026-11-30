@@ -59,25 +59,24 @@ def call_python_builtin(name: str, args: tuple, kwargs: dict) -> Any:
     return fn(*args, **kwargs)
 
 
-# Never registered into any agent's toolbox -- resolved directly by
-# PlanActAgent.prepare()/_gather_batch_results() via the PY_BUILTIN_ALIAS
-# sentinel, never through get_tool(). Nothing references this Tool by a
-# full_name string, only by direct object reference from agents/planact.py.
+# Never registered into any agent's toolbox: ToolAgent._dispatch_tools adds it
+# under the PY_BUILTIN_ALIAS sentinel, which a builtin-call step names as its
+# tool, so run_statement resolves it by that key. Nothing references this Tool
+# by a full_name string.
 builtin_call_tool = Tool(
     function=call_python_builtin,
     name=PY_BUILTIN_ALIAS,
     description=(
-        "Internal PlanActAgent dispatcher for approved Python builtin calls. "
-        "Never registered into any agent's toolbox -- resolved directly by "
-        "PlanActAgent.prepare()/_gather_batch_results() via the "
-        "PY_BUILTIN_ALIAS sentinel, never through get_tool()."
+        "Internal dispatcher for approved Python builtin calls (PlanActAgent "
+        "and ReActAgent). Never registered into any agent's toolbox -- "
+        "ToolAgent._dispatch_tools adds it under the PY_BUILTIN_ALIAS sentinel."
     ),
 )
 
 
 def _call_attr_method(obj: Any, method_name: str, args: tuple, kwargs: dict) -> Any:
     """
-    Dispatch body for PlanActAgent's attribute/method-call steps
+    Dispatch body for the attribute/method-call steps
     (``obj.method(...)``).
 
     ``args``/``kwargs`` are the real target method's own positional/keyword
@@ -110,17 +109,15 @@ def _call_attr_method(obj: Any, method_name: str, args: tuple, kwargs: dict) -> 
     return getattr(cls, method_name)(obj, *args, **kwargs)
 
 
-# Never registered into any agent's toolbox -- resolved directly by
-# PlanActAgent.prepare()/_gather_batch_results() via the ATTR_CALL_ALIAS
-# sentinel, never through get_tool(). Same treatment as builtin_call_tool.
+# Never registered into any agent's toolbox: ToolAgent._dispatch_tools adds it
+# under the ATTR_CALL_ALIAS sentinel. Same treatment as builtin_call_tool.
 attr_call_tool = Tool(
     function=_call_attr_method,
     name=ATTR_CALL_ALIAS,
     description=(
-        "Internal PlanActAgent dispatcher for attribute/method calls on a "
-        "value the plan already holds. Never registered into any agent's "
-        "toolbox -- resolved directly by PlanActAgent.prepare()/"
-        "_gather_batch_results() via the ATTR_CALL_ALIAS sentinel, never "
-        "through get_tool()."
+        "Internal dispatcher for attribute/method calls on a value the "
+        "statement already holds (PlanActAgent and ReActAgent). Never "
+        "registered into any agent's toolbox -- ToolAgent._dispatch_tools "
+        "adds it under the ATTR_CALL_ALIAS sentinel."
     ),
 )

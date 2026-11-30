@@ -92,7 +92,7 @@ RUNTIME_PARAM: ParamSpec = ParamSpec(
 # PlanActAgent code-statement reserved literals
 # =============================================================================
 # Used by:
-# - models/agents/blackboard_models.py: Step.text rendering
+# - models/agents/statement_models.py: Step.text rendering
 # - utils/script.py: parse_statement hoisting/assignment/return/
 #   task-result-reference logic
 # - agents/toolagent.py: ToolAgent.render_turn cross-invocation result
@@ -109,11 +109,9 @@ TASK_RESULT_PREFIX = "task_result_"
 
 PY_BUILTIN_ALIAS = "py_builtin"
 """Reserved Step.tool sentinel for a Python builtin call -- a name no real
-registered tool name may ever equal (see agents/toolagent.py's ToolAgent._validate_tool_name,
-extended by agents/planact.py's PlanActAgent._validate_tool_name).
-Unlike
-those two sentinels, a PY_BUILTIN_ALIAS slot dispatches through a real Tool
-(agents.tools.builtin_call_tool) instead of skipping dispatch entirely."""
+registered tool name may ever equal (enforced by utils/script.py's
+check_script_tool_name, which agents/toolbox.py's ToolBox applies). A step
+with this tool dispatches through a real Tool (agents.tools.builtin_call_tool)."""
 
 ATTR_CALL_ALIAS = "attr_call"
 """Reserved Step.tool sentinel for an attribute/method call

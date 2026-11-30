@@ -69,7 +69,7 @@ from ..exceptions import BlackboardParseError, ToolAgentError
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
-from ..models.agents.blackboard_models import Statement
+from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, ToolAgentRecord
 from ..models.agents.tasks import ReActTask
 from ..utils.statements import (

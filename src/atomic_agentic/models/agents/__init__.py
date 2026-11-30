@@ -6,7 +6,7 @@ from .records import (
     ThinkingAgentRecord,
 )
 from .conversations import Conversation
-from .blackboard_models import Statement, Step
+from .statement_models import Statement, Step
 from .context import ContextVariable
 from .tasks import (
     AgentTask,

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ...constants.core import NO_VAL
-from .blackboard_models import Statement
+from .statement_models import Statement
 from .context import ContextVariable
 from .records import AgentRecord, LLMRecord
 

@@ -1,14 +1,13 @@
 """
 ToolAgent: shared ancestor for every tool-registering Agent family.
 
-Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: tool registration (keyed by tool name, ``register_tool``/``register_tools``),
-the optional user-defined ``instructions``, the one execution knob common to
+Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: the tool
+registry (a ``ToolBox``, keyed by tool name), the optional user-defined ``instructions``, the one execution knob common to
 every grammar (``regeneration_limit``; each family owns its own budget), the
 two lifecycle helpers both families use (``_reject_draft``, ``_commit``), the
 Python-grammar hooks both families share (the builtins preamble, tool-name and
 context-name checks, the dispatch-tool lookup), and the context-native task
-frame. There are no
-registered constants: a value the model may reference lives in
+frame. There are no registered constants: a value the model may reference lives in
 ``task.context`` (conversation variables, runtime and input-bound values, and
 the ``task_result_i`` entries ``_seed_task`` adds), shown in the runtime
 context block like any other variable.
@@ -18,8 +17,8 @@ wrapped task block, then -- only when the family has steps to show -- an
 assistant message framed as ``STEPS``, then a closing user directive. The
 family supplies only the two string hooks (``_render_steps``,
 ``_render_directive``); the ``think``/``prepare``/``act`` (+ async mirror)
-hooks stay ``@abstractmethod``, since each family's generation, resolution and
-dispatch logic genuinely differs.
+hooks stay ``@abstractmethod``, since each family's generation and dispatch
+logic genuinely differs.
 
 Failure policy and the draft loops stay in the subclasses: each family owns its
 budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
@@ -41,14 +40,13 @@ from typing import (
 from collections.abc import Iterable, Sequence
 
 from .base import Agent
-from ..models.agents.blackboard_models import Statement
+from ..models.agents.statement_models import Statement
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
 from ..models.agents.tasks import AgentTask, ToolAgentTask
 from ..exceptions import (
     AgentInvocationError,
     ToolAgentError,
-    ToolRegistrationError,
 )
 from ..constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS, TASK_RESULT_PREFIX
 from ..constants.prompts import (
@@ -59,15 +57,15 @@ from ..constants.prompts import (
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
-from ..adapters import to_tool, to_tools
 from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
 from ..utils.agents import build_usage_report
 from ..utils.rendering import frame_content
-from ..utils.script import check_script_tool_name, script_context_clashes
+from ..utils.script import script_context_clashes
 from ..utils.statements import render_statements
 from .tools import attr_call_tool, builtin_call_tool
+from .toolbox import ToolBox
 
 
 class ToolAgent(Agent, ABC):
@@ -78,12 +76,12 @@ class ToolAgent(Agent, ABC):
 
     What this class owns:
 
-    - Tool registration (``register_tool``/``register_tools``, keyed by the
-      tool's ``name``, never the dotted ``full_name``) and the read accessors
-      (``list_tools``/``has_tool``/``get_tool``/``remove_tool``/
-      ``clear_tools``/``actions_context``), plus a ``_validate_tool_name``
-      check that rejects names a statement could never reach (parser
-      sentinels, allowed Python builtins, Python keywords).
+    - The tool registry: a ``ToolBox`` (``agents/toolbox.py``) seeded from
+      ``tools`` at construction, with the public ``register_tool``/
+      ``register_tools``/``list_tools``/``has_tool``/``get_tool``/
+      ``remove_tool``/``clear_tools``/``tools_context`` delegating to it. Tools
+      are keyed by ``name``, never the dotted ``full_name``; the box rejects
+      names a statement could never reach.
     - ``instructions`` (construction-time only, read-only property returning
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
@@ -102,7 +100,7 @@ class ToolAgent(Agent, ABC):
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``AVAILABLE TOOLS``
-      (``_render_actions()``: ``TOOLS_PREAMBLE``, the tool list, then
+      (``_render_tools()``: ``TOOLS_PREAMBLE``, the tool list, then
       ``BUILTINS_PREAMBLE``), then the framed user instructions.
     - ``to_dict()`` diagnostics for the above.
 
@@ -110,21 +108,18 @@ class ToolAgent(Agent, ABC):
     record/result construction -- every concrete family owns all of that
     itself.
 
-    Phase contract (what each hook may do):
+    Round contract (what each hook does):
 
-    - ``think``: every model call (including validation/regeneration
-      retries); ends with staged work for ``prepare``; no tool effects.
-    - ``prepare``: resolution only -- bind the staged statements' arguments
-      against ``task.context[name].value``; no model call, no tool I/O.
-      A family that dispatches exactly one call per round and can resolve it
-      at generation time (``ReActAgent``) resolves inside ``think``'s
-      regeneration loop instead, so a resolution failure is regeneration
-      feedback; its ``prepare`` is a documented no-op.
-    - ``act``: effects -- dispatch tools, bind results into ``task.context``
-      via ``Agent._write_context(task, {...}, create=True)``, and set
-      ``task.generated_response`` and ``task.complete``.
-    - Every new ``result_name``/assignment binding is written to
-      ``task.context``; nothing is stored twice.
+    - ``think``: every model call of the round, including validation and
+      regeneration retries; ends with the staged statements; no tool effects.
+    - ``prepare``: a no-op in both families (arguments resolve inside
+      ``run_statement``, so a resolution failure is a failed step).
+    - ``act``: run the staged statements through the statement core, commit
+      them (``_commit``), then recover (``_recover``) or conclude
+      (``_conclude``), which sets ``task.generated_response`` and
+      ``task.complete`` on a ``return``.
+    - Every assignment target is written to ``task.context``; nothing is
+      stored twice.
     - Build-once: a phase's messages are built on its first ``render_task``
       call and reused by its retries; the family clears ``task.task_messages``
       at the end of each round (a forgotten clear shows a stale frame).
@@ -134,13 +129,10 @@ class ToolAgent(Agent, ABC):
     #: A concrete family must set it; there is no default, so an omission
     #: surfaces as an ``AttributeError`` when the system message is rendered.
     TOOL_INSTRUCTIONS: ClassVar[str]
-    #: What the model is told when a draft is rejected; each family sets it.
-    #: ``{issues}`` is filled by ``_reject_draft``. Pass C moves the strings to
-    #: constants.
+    #: What the model is told when a draft is rejected; each family sets it
+    #: from ``constants/prompts.py``. ``{issues}`` is filled by ``_reject_draft``.
     _REJECTION_NOTICE: ClassVar[str]
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
-
-    _TOOL_COLLISION_POLICIES: ClassVar[tuple[str, ...]] = ("raise", "skip", "replace")
 
     def __init__(
         self,
@@ -189,10 +181,6 @@ class ToolAgent(Agent, ABC):
             Bounded-attempts ceiling for regenerating one generation's
             malformed/invalid draft before raising. Always a plain ``int``,
             never ``None``. Defaults to ``5``.
-
-        A removed parameter (``constants``, ``constant_aliases``,
-        ``constant_descriptions``, ``tool_instructions``,
-        ``tool_concurrency_limit``, ``tool_calls_limit``, ``fail_fast``) is rejected by Python with ``TypeError``.
         """
         # Set before super().__init__(): _extra_parameter_sources reads it there.
         self._instructions: Optional[AtomicInvokable] = (
@@ -218,7 +206,7 @@ class ToolAgent(Agent, ABC):
             records_window=records_window,
         )
 
-        self._toolbox: dict[str, AtomicInvokable] = {}
+        self._toolbox = ToolBox(tools)  # a duplicate name in the seed batch raises
 
         if type(regeneration_limit) is not int or regeneration_limit < 0:
             raise ToolAgentError(
@@ -226,9 +214,6 @@ class ToolAgent(Agent, ABC):
                 f"be an int >= 0; got {regeneration_limit!r}."
             )
         self._regeneration_limit = regeneration_limit
-
-        if tools is not None:
-            self.register_tools(tools)
 
     # ------------------------------------------------------------------ #
     # ToolAgent Properties
@@ -294,28 +279,6 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Shared helpers
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _normalize_collision_policy(name_collision_policy: str, allowed: tuple[str, ...]) -> str:
-        """Takes an explicit ``allowed`` set; tool call sites pass
-        ``self._TOOL_COLLISION_POLICIES``."""
-        policy = name_collision_policy.lower().strip()
-        if policy not in allowed:
-            raise ToolRegistrationError(
-                f"name_collision_policy must be one of: "
-                f"{', '.join(repr(p) for p in allowed)}."
-            )
-        return policy
-
-    def _validate_tool_name(self, name: str) -> None:
-        """
-        Validate a tool's name -- the toolbox key -- before it is ever added
-        (called from ``register_tool``/``register_tools`` for every
-        candidate). Rejects a name a statement could never reach: a parser
-        sentinel, an allowed Python builtin (it always resolves first) or a
-        Python keyword.
-        """
-        check_script_tool_name(name)
-
     @property
     def _dispatch_tools(self) -> dict[str, AtomicInvokable]:
         """The tools a statement step can dispatch to: the registered toolbox plus
@@ -382,7 +345,7 @@ class ToolAgent(Agent, ABC):
         return failed
 
     # ------------------------------------------------------------------ #
-    # Tool registration
+    # Tool registry (delegates to the ToolBox)
     # ------------------------------------------------------------------ #
     def register_tool(
         self,
@@ -392,24 +355,11 @@ class ToolAgent(Agent, ABC):
         *,
         name_collision_policy: Literal["raise", "skip", "replace"] = "raise",
     ) -> bool:
-        """
-        Register exactly one tool, stored under its own ``name`` -- never the
-        dotted ``full_name``. An ``AtomicInvokable`` given no ``name`` or
-        ``description`` is stored as-is (an agent is not wrapped); otherwise
-        ``to_tool(tool, name, description)`` builds the tool. This is how a
-        single MCP/A2A tool is registered: pass the hub and ``name`` selects
-        the remote tool or skill (``to_tool``'s hub rules). The result goes
-        through ``register_tools``, which owns validation and the collision
-        policy.
-
-        Returns whether the tool was newly registered (``False`` only when
-        ``name_collision_policy="skip"`` hits an existing name).
-        """
-        if name is None and description is None and isinstance(tool, AtomicInvokable):
-            converted = tool
-        else:
-            converted = to_tool(tool, name, description)
-        return self.register_tools([converted], name_collision_policy=name_collision_policy)
+        """Register one tool under its own ``name`` (see ``ToolBox.register_tool``);
+        returns whether it was newly registered."""
+        return self._toolbox.register_tool(
+            tool, name, description, name_collision_policy=name_collision_policy
+        )
 
     def register_tools(
         self,
@@ -417,82 +367,13 @@ class ToolAgent(Agent, ABC):
         *,
         name_collision_policy: Literal["raise", "skip", "replace"] = "raise",
     ) -> bool:
-        """
-        Register a mixed batch of invokables, callables and hub objects
-        (``MCPClientHub``/``A2AClientHub``) in one pass. Items convert in
-        caller order: an invokable is stored as-is, a callable becomes a
-        ``Tool``, and a hub expands into every tool it exposes, each under its
-        own bare ``name`` (``<hub.name>_<remote name>``, or the raw remote name
-        for an unnamed hub) -- never the dotted ``full_name``. Conversion
-        errors propagate unwrapped. Every candidate's name is validated via
-        ``_validate_tool_name`` and the whole batch is vetted before any
-        toolbox mutation; intra-batch duplicate names always raise regardless
-        of ``name_collision_policy``.
+        """Register a mixed batch (see ``ToolBox.register_tools``); returns
+        ``True`` iff every item was newly registered."""
+        return self._toolbox.register_tools(tools, name_collision_policy=name_collision_policy)
 
-        Returns ``True`` iff every item was newly registered (only ``"skip"``
-        can make this ``False``; ``"raise"``/``"replace"`` are unconditionally
-        ``True`` once the call doesn't raise).
-        """
-        policy = self._normalize_collision_policy(name_collision_policy, self._TOOL_COLLISION_POLICIES)
-
-        # Convert the whole batch (hubs expanded) before touching self._toolbox.
-        converted: list[AtomicInvokable] = []
-        for item in tools:
-            if isinstance(item, AtomicInvokable):
-                converted.append(item)
-            else:
-                converted.extend(to_tools([item]))
-
-        candidates: list[tuple[str, AtomicInvokable]] = []
-        for invokable in converted:
-            self._validate_tool_name(invokable.name)
-            candidates.append((invokable.name, invokable))
-
-        # Intra-batch dedup -- always raises regardless of name_collision_policy.
-        seen: set[str] = set()
-        for tool_name, _ in candidates:
-            if tool_name in seen:
-                raise ToolRegistrationError(
-                    f"{type(self).__name__}.{self.name}: duplicate tool name in "
-                    f"incoming batch: {tool_name!r}."
-                )
-            seen.add(tool_name)
-
-        # Cross-check against the existing toolbox per name_collision_policy.
-        any_skipped = False
-        vetted: list[tuple[str, AtomicInvokable]] = []
-        for tool_name, invokable in candidates:
-            if tool_name in self._toolbox:
-                if policy == "raise":
-                    raise ToolRegistrationError(
-                        f"{type(self).__name__}.{self.name}: tool already registered: "
-                        f"{tool_name!r}."
-                    )
-                if policy == "skip":
-                    any_skipped = True
-                    continue
-            vetted.append((tool_name, invokable))
-
-        for tool_name, invokable in vetted:
-            self._toolbox[tool_name] = invokable
-
-        return not any_skipped
-
-    # ------------------------------------------------------------------ #
-    # Tool accessors
-    # ------------------------------------------------------------------ #
-    def actions_context(self) -> str:
-        """
-        Render every registered tool for prompt injection, one block per
-        tool (its ``signature`` line + a 4-space-indented triple-quoted
-        docstring description, via ``_render_docstring_block``), joined by a
-        ``---`` line. Every rendered name is bare, never dotted.
-        """
-        blocks = [
-            f"{tool.signature}\n{self._render_docstring_block(tool.description)}"
-            for tool in self._toolbox.values()
-        ]
-        return "\n---\n".join(blocks)
+    def tools_context(self) -> str:
+        """Every registered tool rendered for the prompt (``ToolBox.render``)."""
+        return self._toolbox.render()
 
     def list_tools(self) -> dict[str, AtomicInvokable]:
         """Shallow copy of the toolbox, keyed by tool name."""
@@ -510,47 +391,17 @@ class ToolAgent(Agent, ABC):
         ToolAgentError
             If ``tool_id`` is not registered.
         """
-        tool = self._toolbox.get(tool_id)
-        if tool is None:
+        if tool_id not in self._toolbox:
             raise ToolAgentError(f"{type(self).__name__}.{self.name}: unknown tool {tool_id!r}.")
-        return tool
+        return self._toolbox[tool_id]
 
     def remove_tool(self, tool_id: str) -> bool:
-        """Remove the tool stored under ``tool_id``.
-
-        Returns
-        -------
-        bool
-            ``True`` if the tool was present and removed; ``False`` if it was
-            not registered.
-        """
-        return self._toolbox.pop(tool_id, None) is not None
+        """Remove the tool stored under ``tool_id``; ``False`` if it was not registered."""
+        return self._toolbox.remove_tool(tool_id)
 
     def clear_tools(self) -> None:
         """Remove every registered tool."""
-        self._toolbox = {}
-
-    # ------------------------------------------------------------------ #
-    # Docstring rendering
-    # ------------------------------------------------------------------ #
-    @staticmethod
-    def _render_docstring_block(description: str) -> str:
-        """
-        Render ``description`` as a 4-space-indented triple-quoted docstring
-        block, used by ``actions_context``. A
-        single-line description closes on the same line
-        (``    \"\"\"text\"\"\"``); a multi-line description continues indented
-        (blank lines left bare, matching ordinary docstring convention) with
-        the closing triple-quote on its own indented line.
-        """
-        lines = description.splitlines() or [""]
-        if len(lines) == 1:
-            return f'    """{lines[0]}"""'
-
-        continuation = "\n".join(
-            f"    {line}" if line.strip() else line for line in lines[1:]
-        )
-        return f'    """{lines[0]}\n{continuation}\n    """'
+        self._toolbox.clear_tools()
 
     def render_turn(self, turn: AgentRecord, **kwargs: Any) -> list[dict[str, str]]:
         """
@@ -578,13 +429,13 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Rendering
     # ------------------------------------------------------------------ #
-    def _render_actions(self) -> str:
+    def _render_tools(self) -> str:
         """
-        The ``AVAILABLE TOOLS`` body: ``TOOLS_PREAMBLE``, ``actions_context()``
+        The ``AVAILABLE TOOLS`` body: ``TOOLS_PREAMBLE``, ``tools_context()``
         (an empty tool list drops its part), then the permitted Python builtins
         text.
         """
-        parts = (TOOLS_PREAMBLE, self.actions_context(), BUILTINS_PREAMBLE)
+        parts = (TOOLS_PREAMBLE, self.tools_context(), BUILTINS_PREAMBLE)
         return "\n\n".join(part for part in parts if part)
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
@@ -592,7 +443,7 @@ class ToolAgent(Agent, ABC):
         Render the system message as up to three framed sections.
 
         1. ``TOOL-CALLING INSTRUCTIONS``: the family's ``TOOL_INSTRUCTIONS``.
-        2. ``AVAILABLE TOOLS``: ``_render_actions()``.
+        2. ``AVAILABLE TOOLS``: ``_render_tools()``.
         3. With instructions: ``INSTRUCTIONS_PRECEDENCE``, then
            ``task.instructions`` (rendered by ``pre_process``) in its
            ``USER-DEFINED INSTRUCTIONS`` frame.
@@ -602,7 +453,7 @@ class ToolAgent(Agent, ABC):
         """
         sections = [
             frame_content(self.TOOL_INSTRUCTIONS, "TOOL-CALLING INSTRUCTIONS"),
-            frame_content(self._render_actions(), "AVAILABLE TOOLS"),
+            frame_content(self._render_tools(), "AVAILABLE TOOLS"),
         ]
 
         if self._instructions is not None:
@@ -725,11 +576,8 @@ class ToolAgent(Agent, ABC):
 
     @abstractmethod
     def prepare(self, task: AgentTask) -> AgentTask:
-        """Resolution only: bind the staged statements' arguments against
-        ``task.context[name].value``; no model call, no tool I/O.
-        Hard-abstract -- each family's resolve/cascade logic differs enough
-        that no shared body fits. ``ReActAgent`` resolves inside ``think``
-        and implements this as a no-op."""
+        """A no-op in both families: arguments resolve inside
+        ``run_statement``. Left abstract so a future family decides."""
         ...
 
     @abstractmethod

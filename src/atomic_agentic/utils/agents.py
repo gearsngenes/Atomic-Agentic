@@ -17,7 +17,7 @@ from ..constants.agents import (
     UNSUPPORTED_EXPR_LABELS,
 )
 from ..exceptions import BlackboardParseError
-from ..models.agents.blackboard_models import Statement, Step
+from ..models.agents.statement_models import Statement, Step
 from ..models.results.agents import ToolUsageRecord, ToolUsageReport
 
 if TYPE_CHECKING:
@@ -116,12 +116,19 @@ def evaluate_expr(node: ast.expr, namespace: dict[str, Any]) -> Any:
     Raises whatever the evaluation naturally raises (``TypeError``,
     ``ZeroDivisionError``, ``NameError``, ``KeyError``, ...), uncaught --
     callers decide whether to wrap (parse-time constant folding) or let it
-    surface naturally (``resolve_statement_args``).
+    surface naturally (``resolve_statement_args``). An ``AttributeError`` gets
+    a note naming the types of the values the expression refers to, so the
+    model can see what each name actually holds.
     """
     expr_wrapper = ast.Expression(body=node)
     ast.fix_missing_locations(expr_wrapper)
-    code = compile(expr_wrapper, filename="<blackboard-slot-v2>", mode="eval")
-    return eval(code, {"__builtins__": {}}, namespace)
+    code = compile(expr_wrapper, filename="<expression>", mode="eval")
+    try:
+        return eval(code, {"__builtins__": {}}, namespace)
+    except AttributeError as e:
+        held = sorted({n.id for n in ast.walk(node) if isinstance(n, ast.Name) and n.id in namespace})
+        types = ", ".join(f"{name} is {type(namespace[name]).__name__}" for name in held)
+        raise AttributeError(f"{e} ({types})" if types else str(e)) from e
 
 
 def reject_unsupported_forms(node: ast.expr) -> None:
@@ -282,6 +289,7 @@ def check_call_bindings(
             ):
                 continue
             try:
+                # framework-internal: the same positional/keyword binding as AtomicInvokable.__call__
                 toolbox[step.tool]._args_kwargs_to_dict(
                     *([None] * len(step.args)), **{key: None for key in step.kwargs}
                 )

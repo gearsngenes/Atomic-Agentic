@@ -24,7 +24,7 @@ from ..constants.prompts import (
     RAN_SUBSTEP_ITEM,
     RAN_SUBSTEPS_NOTE,
 )
-from ..models.agents.blackboard_models import Statement
+from ..models.agents.statement_models import Statement
 from .agents import (
     check_call_bindings,
     extract_identifiers,

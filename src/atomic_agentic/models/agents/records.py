@@ -5,7 +5,7 @@ from typing import Any, Dict
 
 from ..results.agents import ToolUsageReport
 from ..results.llm import LLMResult
-from .blackboard_models import Statement
+from .statement_models import Statement
 
 __all__ = [
     "LLMRecord",

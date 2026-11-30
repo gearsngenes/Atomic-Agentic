@@ -17,7 +17,7 @@ from atomic_agentic.models.agents.records import (
     ThinkingAgentRecord,
     ToolAgentRecord,
 )
-from atomic_agentic.models.agents.blackboard_models import Statement, Step
+from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage

@@ -5,11 +5,12 @@ import ast
 import pytest
 
 from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
-from atomic_agentic.models.agents.blackboard_models import Statement, Step
+from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import (
     build_usage_report,
     check_call_bindings,
+    evaluate_expr,
     resolve_statement_args,
     tool_identity,
 )
@@ -170,3 +171,14 @@ class TestResolveStatementArgs:
 
         with pytest.raises(TypeError):
             resolve_statement_args(step, {"kw": {"a": 2}})
+
+
+class TestEvaluateExprAttributeError:
+    def test_attribute_error_names_the_types_of_the_referenced_values(self) -> None:
+        node = ast.parse("answer.value + 1", mode="eval").body
+
+        with pytest.raises(AttributeError, match=r"no attribute 'value'.*\(answer is str\)"):
+            evaluate_expr(node, {"answer": "text", "other": 3})
+
+    def test_a_successful_evaluation_is_unchanged(self) -> None:
+        assert evaluate_expr(ast.parse("a + 1", mode="eval").body, {"a": 2}) == 3

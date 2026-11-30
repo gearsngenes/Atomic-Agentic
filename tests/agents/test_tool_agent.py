@@ -492,19 +492,19 @@ class TestToolRegistration:
         agent.register_tool(add)
         assert isinstance(agent.get_tool("add"), AtomicInvokable)
 
-    def test_actions_context_lists_registered_tools(self) -> None:
+    def test_tools_context_lists_registered_tools(self) -> None:
         agent = make_stub_tool_agent()
         agent.register_tool(add)
 
-        context = agent.actions_context()
+        context = agent.tools_context()
 
         assert "add(" in context
 
-    def test_actions_context_renders_the_tools_own_name(self) -> None:
+    def test_tools_context_renders_the_tools_own_name(self) -> None:
         agent = make_stub_tool_agent()
         agent.register_tool(Tool(function=add, name="plus", description="Adds."))
 
-        context = agent.actions_context()
+        context = agent.tools_context()
 
         assert "plus(" in context
         assert "add(" not in context
@@ -641,19 +641,6 @@ class TestA2AHubRegistration:
 # --------------------------------------------------------------------------- #
 # Shared rendering surface (docstring block, system message, task frame)
 # --------------------------------------------------------------------------- #
-class TestDocstringBlockRendering:
-    def test_single_line_description_closes_on_same_line(self) -> None:
-        assert ToolAgent._render_docstring_block("hello") == '    """hello"""'
-
-    def test_multi_line_description_indents_continuation(self) -> None:
-        block = ToolAgent._render_docstring_block("first\nsecond")
-        assert block == '    """first\n    second\n    """'
-
-    def test_blank_continuation_lines_left_bare(self) -> None:
-        block = ToolAgent._render_docstring_block("first\n\nthird")
-        assert block == '    """first\n\n    third\n    """'
-
-
 class TestFamilyToolInstructions:
     @pytest.mark.parametrize("cls", [PlanActAgent, ReActAgent])
     def test_each_family_sets_plain_string_tool_instructions(self, cls: type) -> None:
@@ -664,8 +651,8 @@ class TestFamilyToolInstructions:
         agent = make_stub_tool_agent()
         agent.register_tool(add)
 
-        assert agent._render_actions() == (
-            f"{TOOLS_PREAMBLE}\n\n{agent.actions_context()}\n\n{BUILTINS_PREAMBLE}"
+        assert agent._render_tools() == (
+            f"{TOOLS_PREAMBLE}\n\n{agent.tools_context()}\n\n{BUILTINS_PREAMBLE}"
         )
 
 
@@ -674,8 +661,8 @@ class TestSystemMessageRendering:
         agent = make_stub_tool_agent()
         agent.register_tool(add)
 
-        assert agent._render_actions() == (
-            f"{TOOLS_PREAMBLE}\n\n{agent.actions_context()}\n\n{BUILTINS_PREAMBLE}"
+        assert agent._render_tools() == (
+            f"{TOOLS_PREAMBLE}\n\n{agent.tools_context()}\n\n{BUILTINS_PREAMBLE}"
         )
 
     def test_contract_and_tools_are_framed_in_order(self) -> None:
@@ -685,7 +672,7 @@ class TestSystemMessageRendering:
 
         content = agent._render_system_message(task)[0]["content"]
 
-        tools_body = f"{TOOLS_PREAMBLE}\n\n{agent.actions_context()}\n\n{BUILTINS_PREAMBLE}"
+        tools_body = f"{TOOLS_PREAMBLE}\n\n{agent.tools_context()}\n\n{BUILTINS_PREAMBLE}"
         expected = "\n\n".join(
             [
                 frame_content("You are a stub.", "TOOL-CALLING INSTRUCTIONS"),
@@ -756,7 +743,7 @@ class TestSystemMessageRendering:
         content = agent._render_system_message(task)[0]["content"]
 
         expected = frame_content(
-            f"{TOOLS_PREAMBLE}\n\n{agent.actions_context()}\n\n{BUILTINS_PREAMBLE}",
+            f"{TOOLS_PREAMBLE}\n\n{agent.tools_context()}\n\n{BUILTINS_PREAMBLE}",
             "AVAILABLE TOOLS",
         )
         assert expected in content
