@@ -1152,3 +1152,97 @@ class TestPlanActConclude:
         agent._conclude(task, run(agent, "a = add(1, 2)"))
         assert not task.complete
         assert len(task.pending) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Mutation by reference and the restricted-grammar safety corpus
+# --------------------------------------------------------------------------- #
+class TestMutationAndSafety:
+    def test_method_call_mutates_the_context_variable_in_place(self) -> None:
+        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
+        agent.get_conversation().remember("items", [1, 2, 3])
+
+        result = agent.invoke({"prompt": "mutate"})
+
+        assert result.result == [1, 2, 3, 99]
+        assert agent.get_conversation().context["items"].value == [1, 2, 3, 99]
+
+    def test_mutation_persists_across_a_repair_round(self) -> None:
+        agent = make_planact_agent(
+            [fenced("x = items.append(99)\nb = fail_tool()\nreturn items"), fenced("return items")],
+            replanning_limit=1,
+        )
+        agent.get_conversation().remember("items", [1, 2, 3])
+
+        assert agent.invoke({"prompt": "mutate"}).result == [1, 2, 3, 99]
+
+    def test_mutating_a_copy_of_a_task_result_leaves_it_unchanged(self) -> None:
+        agent = make_planact_agent(
+            [
+                fenced("return [1, 2, 3]"),
+                fenced("c = list(task_result_0)\nx = c.append(99)\nreturn c"),
+                fenced("return task_result_0"),
+            ],
+            record_enabled=True,
+        )
+
+        first = agent.invoke({"prompt": "make a list"})
+        second = agent.invoke({"prompt": "mutate it"})
+        third = agent.invoke({"prompt": "check again"})
+
+        assert (first.result, second.result, third.result) == ([1, 2, 3], [1, 2, 3, 99], [1, 2, 3])
+
+    def test_attribute_call_on_a_context_variable(self) -> None:
+        agent = make_planact_agent([fenced("return mydict.get('a')")])
+        agent.get_conversation().remember("mydict", {"a": 1})
+
+        assert agent.invoke({"prompt": "get a"}).result == 1
+
+    def test_mutator_on_a_readonly_variable_is_rejected_with_feedback(self) -> None:
+        script = fenced("items.append(99)\nreturn items")
+        agent = make_planact_agent([script, script], regeneration_limit=1)
+        agent.get_conversation().remember("items", [1], readonly=True)
+
+        with pytest.raises(ToolAgentError, match="mutating method 'append'"):
+            agent.invoke({"prompt": "go"})
+        assert agent.get_conversation().context["items"].value == [1]
+
+    def test_copying_a_readonly_variable_then_mutating_the_copy_works(self) -> None:
+        agent = make_planact_agent([fenced("c = list(items)\nx = c.append(99)\nreturn c")])
+        agent.get_conversation().remember("items", [1], readonly=True)
+
+        assert agent.invoke({"prompt": "go"}).result == [1, 99]
+        assert agent.get_conversation().context["items"].value == [1]
+
+    def test_loader_escape_script_is_rejected_with_feedback(self) -> None:
+        script = fenced(
+            "l = __loader__()\nm = l.load_module('nt')\nout = m.system('echo hi')\nreturn out"
+        )
+        agent = make_planact_agent([script], regeneration_limit=0)
+
+        with pytest.raises(ToolAgentError, match="not an allowed"):
+            agent.invoke({"prompt": "go"})
+
+    @pytest.mark.parametrize(
+        "script, expected",
+        [
+            ("m = map(s.format, items)\nreturn list(m)", "callable arguments"),
+            ("r = sorted(items, key=s.format)\nreturn r", "callable arguments"),
+            ("t = type(x)\nm = t.mro()\nreturn m", "not an allowed method call"),
+            ("r = s.format(x)\nreturn r", "not an allowed method call"),
+            ('r = f"{x.__class__}"\nreturn r', "dunder"),
+            ("r = getattr(x, 'y')\nreturn r", "not an allowed builtin"),
+            ("r = vars(x)\nreturn r", "not an allowed builtin"),
+            ("r = globals()\nreturn r", "not an allowed builtin"),
+            ("r = x.__class__.__bases__\nreturn r", "dunder"),
+            ("r = open('f')\nreturn r", "not an allowed builtin"),
+        ],
+    )
+    def test_adversarial_corpus_is_rejected(self, script: str, expected: str) -> None:
+        agent = make_planact_agent([fenced(script)], regeneration_limit=0)
+        agent.get_conversation().remember("s", "{0.__globals__}")
+        agent.get_conversation().remember("x", 1)
+        agent.get_conversation().remember("items", [len])
+
+        with pytest.raises(ToolAgentError, match=expected):
+            agent.invoke({"prompt": "go"})

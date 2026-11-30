@@ -1,32 +1,30 @@
-"""06_replanning_demo.py
+"""08_replanning_demo.py
 
-Demonstrates ScriptActAgent's framework-only repair mechanic (the
-`scriptact-repair-rework` pass) live: a task deliberately shaped so the
-model is coerced -- unknowingly, not as a "handle this edge case" test --
-into dispatching a call that raises, forcing a real repair round, then
-recovers on its own using nothing but the failure feedback it's shown.
+Demonstrates PlanActAgent's opt-in repair round live: a task deliberately
+shaped so the model is coerced -- unknowingly, not as a "handle this edge
+case" test -- into making a call that raises, forcing a real repair round,
+then recovers on its own using nothing but the failure feedback it is shown.
 
-The trap: `divide(numerator, denominator)` is an ordinary, unguarded
-`a / b`. The task hands the model three same-shaped rows of exam data to
-average via `divide(total_points, number_of_students)` -- one row just
-happens to have `number_of_students=0` (nobody in that class took the
-quiz). Nothing in the task calls out that row as special, so the most
-natural first plan calls `divide(0, 0)` for it exactly like the other two,
-raising `ZeroDivisionError` on dispatch. Only *after* seeing that failure
-(via the new `# THIS BATCH FAILED:` section `ONESHOT_PLANNER_PROMPT` now
-teaches) does the model have any reason to special-case it -- there is no
-way to dodge the failure on the first attempt without being told the
-answer up front, which would defeat the point.
+The trap: `divide(numerator, denominator)` is an ordinary, unguarded `a / b`.
+The task hands the model three same-shaped rows of exam data to average via
+`divide(total_points, number_of_students)` -- one row just happens to have
+`number_of_students=0` (nobody in that class took the quiz). Nothing in the
+task calls out that row as special, so the most natural first plan calls
+`divide(0, 0)` for it exactly like the other two, raising `ZeroDivisionError`.
 
-After the run, prints `result.repair_rounds_used`/`result.regenerations_used`
-(new this pass -- `ScriptActAgentResult`/`ScriptActAgentRecord` didn't
-surface either counter past the ephemeral task before) alongside the
-reconstructed script and the raised failure itself, so all three ways of
-inspecting what happened -- result, record, live exception -- agree.
+A repair is opt-in (`replanning_limit`, default 0). When the batch fails, the
+agent shows the model a repair round: the statements that already completed
+(their values stay bound) and the failure of this round. The repair plan
+covers only what is left, so the model has no reason to special-case the row
+until it has seen the failure.
+
+After the run, prints `result.repair_rounds_used` / `result.regenerations_used`
+alongside the reconstructed script and the failed statement(s), so the result,
+the record and the raised failure all agree.
 """
 import logging
 
-from atomic_agentic.agents import ScriptActAgent
+from atomic_agentic.agents import PlanActAgent
 
 import sys
 from pathlib import Path
@@ -36,7 +34,7 @@ from shared_engine import llm_engine
 
 logging.basicConfig(level=logging.INFO)
 
-print("Testing ScriptActAgent's framework-triggered repair mechanic")
+print("Testing PlanActAgent's repair round")
 
 
 def divide(numerator: int, denominator: int) -> float:
@@ -47,13 +45,12 @@ def divide(numerator: int, denominator: int) -> float:
 
 
 # ──────────────────────────  SET-UP  ───────────────────────────
-agent = ScriptActAgent(
-    name="Test_ScriptActAgent",
-    description="Testing framework-only repair rounds via a coerced divide-by-zero.",
+agent = PlanActAgent(
+    name="Test_PlanActAgent",
+    description="Testing repair rounds via a coerced divide-by-zero.",
     llm_engine=llm_engine,
     record_enabled=True,
     replanning_limit=2,
-    fail_fast=False,
 )
 agent.register_tool(divide)
 
@@ -61,7 +58,7 @@ agent.register_tool(divide)
 # Class C's row is presented exactly like A and B's -- same shape, same
 # wording -- so nothing hints it needs different handling. Whatever the
 # model does about it happens only in the repair round, driven by the
-# actual ZeroDivisionError it's shown, not a rule it was handed in advance.
+# actual ZeroDivisionError it is shown, not a rule it was handed in advance.
 task_prompt = """
 Three classes took a pop quiz. For each class, compute its average score
 as divide(total_points, number_of_students), then print each result as
@@ -78,7 +75,7 @@ result = agent.invoke({"prompt": task_prompt})
 print("\n=== FINAL AGENT RESULT ===")
 print(result.result)
 
-print("\n=== BUDGET ACCOUNTING (new this pass) ===")
+print("\n=== BUDGET ACCOUNTING ===")
 print(f"regenerations_used: {result.regenerations_used}")
 print(f"repair_rounds_used: {result.repair_rounds_used}")
 
@@ -88,7 +85,9 @@ print(record.render_as_code())
 
 if record.failed_statements:
     print("\n=== WHAT ACTUALLY FAILED (triggered the repair round) ===")
-    for slot in record.failed_statements:
-        print(f"{slot.tool}(args={slot.args!r}) -> {slot.exception!r}")
+    for statement in record.failed_statements:
+        for step in statement.steps:
+            if step.error is not None:
+                print(f"{statement.source}  ->  {step.error!r}")
 else:
     print("\n(No failure recorded -- the model somehow avoided the trap on round 1.)")

@@ -143,22 +143,6 @@ def make_react_agent(
     return agent
 
 
-def make_script_agent(engine: FakeLLMEngine, **overrides: Any) -> PlanActAgent:
-    """name="tests", the shared math tools registered
-    (add/multiply/join_text/fail_tool); any keyword (``record_enabled``,
-    ``replanning_limit``, ``instructions``, ...) overrides or extends the
-    ScriptActAgent defaults."""
-    kwargs: dict[str, Any] = {
-        "name": "tests",
-        "description": "PlanActAgent under test.",
-        "llm_engine": engine,
-    }
-    kwargs.update(overrides)
-    agent = PlanActAgent(**kwargs)
-    register_math_tools(agent)
-    return agent
-
-
 def planact_plan_json(
     *,
     plan: list[dict[str, Any]],

@@ -1,16 +1,14 @@
-"""06_trig_chatbot.py
+"""07_trig_chatbot.py
 
 A fixed, scripted sequence of trig/geometry questions run as separate turns
-against the same record_enabled=True ScriptActAgent -- testing whether it
-correctly reuses an EARLIER turn's result via ScriptActAgent's own
-task_result_i cross-invocation addressing (render_turn/_seed_task),
-rather than v1 ToolAgent's <<__cN__>> placeholder scheme.
+against the same record_enabled=True PlanActAgent -- testing whether it
+correctly reuses an EARLIER turn's result through the task_result_i
+cross-invocation names (render_turn/_seed_task).
 
-ONESHOT_PLANNER_PROMPT's STRICT RULES #3 already instructs the model to
-prefer a pre-existing declared name (a context variable, an earlier
-task_result_i) over hand-writing an equivalent value -- this example is a
-live test of whether that instruction actually gets followed, not just
-stated.
+ONESHOT_PLANNER_PROMPT tells the model to prefer a name that already exists (a
+context variable, an earlier task_result_i) over writing out an equivalent
+value -- this example is a live test of whether that instruction is followed,
+not just stated.
 
 Turn sequence, each deliberately probing a different angle:
 1. Establish task_result_0 via a real tool call (sin(PI/6) = 0.5).
@@ -20,8 +18,8 @@ Turn sequence, each deliberately probing a different angle:
    correct answer here is only reachable by genuinely reusing BOTH prior
    results, not a lucky guess.
 4. Bare-arithmetic use of the PI constant (degree -> radian conversion) --
-   STRICT RULES #1 already permits call-free arithmetic, so this needs no
-   dedicated conversion tool, only PI itself.
+   call-free arithmetic is allowed, so this needs no dedicated conversion
+   tool, only PI itself.
 5. Full-history recall: identify and restate the very first turn's question
    AND answer together -- the hardest reuse case, since it needs both a
    piece of `task_result_i` (the answer) and something never stored as a
@@ -35,7 +33,7 @@ not just the final numeric answer (which a lucky guess could also match).
 import logging
 import math
 
-from atomic_agentic.agents import ScriptActAgent
+from atomic_agentic.agents import PlanActAgent
 
 import sys
 from pathlib import Path
@@ -52,7 +50,7 @@ logging.basicConfig(level=logging.INFO)
 _trig_by_name = {fn.__name__: fn for fn in TRIG_TOOLS}
 CORE_TRIG_TOOLS = [_trig_by_name[name] for name in ("sin", "cos", "tan", "asin", "acos", "atan")]
 
-chatbot = ScriptActAgent(
+chatbot = PlanActAgent(
     name="TrigChatbot",
     description="Answers trig/geometry questions conversationally, reusing prior answers when relevant.",
     llm_engine=llm_engine,

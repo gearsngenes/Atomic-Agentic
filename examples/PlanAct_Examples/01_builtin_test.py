@@ -1,23 +1,19 @@
 """01_builtin_test.py
 
-Basic decomposition test -- originally mirrored PlanAct_Examples/
-01_prebuilt_tools_test.py (registering EXPONENT_TOOLS/BASIC_MATH_TOOLS/
-CONSOLE_TOOLS), renamed and repurposed once Python builtin calls landed
-(Pass 5.5): no tool lists are registered at all now -- only a readonly PI
-context variable.
-The whole three-part math task below is solvable via bare arithmetic
-(power/sqrt via `**`) plus builtins (`print`) alone, testing that the
-builtin-support grammar path genuinely replaces what those tool lists used
-to provide for basic math, not just supplements them.
+Basic decomposition test with no tools registered at all: only a readonly PI
+context variable. The whole three-part math task below is solvable with bare
+arithmetic (power and square root via `**`) plus allowed Python builtins
+(`print`), so this shows that PlanActAgent's builtin-call grammar covers basic
+math without a tool list.
 
-After the run, prints the reconstructed source via
-ScriptActAgentRecord.render_as_code() -- showing exactly what the agent
-executed, not just its final answer.
+After the run, prints the reconstructed source via the record's
+render_as_code(), showing exactly what the agent executed, not just its final
+answer.
 """
 import logging
 import math
 
-from atomic_agentic.agents import ScriptActAgent
+from atomic_agentic.agents import PlanActAgent
 
 import sys
 from pathlib import Path
@@ -27,22 +23,22 @@ from shared_engine import llm_engine
 
 logging.basicConfig(level=logging.INFO)
 
-print("Testing prebuilt tools with ScriptActAgent's one-shot decomposition")
+print("Testing builtin calls with PlanActAgent's one-shot planning")
 
 # ──────────────────────────  SET-UP  ───────────────────────────
-agent = ScriptActAgent(
-    name="Test_ScriptActAgent",
-    description="Testing the prebuilt tool lists with one-shot planning + execution.",
+agent = PlanActAgent(
+    name="Test_PlanActAgent",
+    description="Testing builtin-only planning and execution.",
     llm_engine=llm_engine,
     record_enabled=True,
     replanning_limit=2,
 )
 
-# No tool lists registered -- the task below is solvable via bare
-# arithmetic and Python builtins alone (see module docstring).
+# No tools registered -- the task below is solvable via bare arithmetic and
+# Python builtins alone (see the module docstring).
 
 # pi as a readonly context variable: the model sees it in its context block and
-# can use it by name, but a script cannot reassign it.
+# can use it by name, but a plan cannot reassign it.
 agent.get_conversation().remember(
     "PI", math.pi, "The mathematical constant pi.", readonly=True
 )

@@ -6,7 +6,7 @@ Three planning agents demonstrating delegation:
 - batch_math_planner: solves multiple math problems using math tools
 - super_planner: delegates tasks to the above planners
 
-Updated to use PlanActAgent (ReWOO-style: plan once, then execute).
+PlanActAgent is ReWOO-style: plan once, then execute.
 """
 import logging
 

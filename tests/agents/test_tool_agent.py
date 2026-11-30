@@ -449,6 +449,20 @@ class TestToolRegistration:
             agent.register_tool(Tool(function=add, name=name, description="Adds."))
         assert not agent.has_tool(name)
 
+    @pytest.mark.parametrize("name", ["for", "class", "lambda", "while"])
+    def test_a_python_keyword_name_is_rejected(self, name: str) -> None:
+        agent = make_stub_tool_agent()
+        with pytest.raises(ToolRegistrationError, match="keyword"):
+            agent.register_tool(Tool(function=add, name=name, description="Adds."))
+        assert not agent.has_tool(name)
+
+    def test_a_keyword_name_is_rejected_by_register_tools_and_the_constructor(self) -> None:
+        agent = make_stub_tool_agent()
+        with pytest.raises(ToolRegistrationError, match="keyword"):
+            agent.register_tools([Tool(function=add, name="while", description="Adds.")])
+        with pytest.raises(ToolRegistrationError, match="keyword"):
+            make_stub_tool_agent(tools=[Tool(function=add, name="import", description="Adds.")])
+
     def test_dispatch_tools_is_the_toolbox_plus_the_two_dispatchers(self) -> None:
         agent = make_stub_tool_agent(tools=[add])
 

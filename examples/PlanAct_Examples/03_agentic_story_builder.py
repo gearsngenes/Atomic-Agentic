@@ -1,25 +1,20 @@
 """03_agentic_story_builder.py
 
-Mirrors PlanAct_Examples/03_agentic_story_builder.py, rebuilt on PlanActAgent.
-
 Three BasicAgents (StoryOutliner/StoryWriter/DraftReviewer) are registered
 as tools verbatim -- nothing about them is PlanActAgent-specific. Where this
 pairs interestingly with 02_async_planner_test.py: 02 has five void calls
-with zero data dependency, so only the developer-level
-`tool_concurrency_limit` knob can force ordering there. Here, every step's
-input is literally the previous step's output (writer(outline=...),
+with zero data dependency, so they may overlap (`statement_concurrency_limit`
+above 1 runs independent statements together on the async path). Here, every
+step's input is literally the previous step's output (writer(outline=...),
 reviewer(draft_md=...), writer(revision_notes=...), ...) -- real data
-dependencies, which compile_batches already sequences correctly for free,
-no concurrency knob needed.
+dependencies, which the scheduler sequences for free, no concurrency knob
+needed.
 
-Budget note: unlike PlanAct's JSON "return" step (a counted step),
-PlanActAgent's `return <expr>` is a language terminal, not a tool call --
-it costs 0 against tool_calls_limit. So the budget here is
-`2*loops + 2` (outline + first draft + loops*(review + write)), one less
-than PlanAct's `2*loops + 3`.
+Budget note: `return <expr>` is not a tool call and costs 0 against
+`tool_calls_limit`; the limit counts tool calls only. So the budget here is
+`2*loops + 2` (outline + first draft + loops*(review + write)).
 
-Mirrors PlanAct_Examples/03_agentic_story_builder.py's split exactly: the
-task prompt (`planner_prestep`) states only the idea -- no tool names, no
+The split of text: the task prompt (`planner_prestep`) states only the idea -- no tool names, no
 loop count, no explanation of *why* the calls chain (there's no ordering
 ambiguity to hand-hold here the way there was in 02, since a data
 dependency isn't optional/discoverable, it's just present in the args or
@@ -199,6 +194,6 @@ if __name__ == "__main__":
 
     out_dir = Path("examples/output_markdowns")
     out_dir.mkdir(exist_ok=True)
-    filepath = out_dir / "scriptact_agent_story.md"
+    filepath = out_dir / "planact_story.md"
     filepath.write_text(final_draft_md, encoding="utf-8")
     print(f"\n✓ Story saved to: {filepath.resolve()}")

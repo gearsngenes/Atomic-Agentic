@@ -4,7 +4,7 @@ ReActAgent iteratively orchestrating math + console tools to solve a
 multi-step arithmetic task: one Python statement generated, checked and
 run per round, reacting to each result before deciding the next.
 
-Analogous to PlanAct_Examples/00_plan_test.py, but no upfront plan is ever
+Analogous to PlanAct_Examples/01_builtin_test.py, but no upfront plan is ever
 written -- each round's single best next statement is decided fresh against
 everything completed so far this run.
 """

@@ -3,8 +3,6 @@
 Interactive PlanActAgent with context memory enabled.
 
 Type a task, get an answer, then ask follow-ups that can refer to prior steps.
-
-Updated to use PlanActAgent (formerly PlannerAgent).
 """
 import logging
 

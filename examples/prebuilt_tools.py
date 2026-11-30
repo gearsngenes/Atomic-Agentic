@@ -5,7 +5,7 @@ Prebuilt Tool Collections (example-space reference, not shipped in src/)
 
 Single shared module at `examples/` root, referenced by every subfolder
 that registers math/console tools (`ReAct_Examples/`, `PlanAct_Examples/`,
-`ScriptAct_Examples/`, `Tool_Examples/`) -- one source of truth instead of
+`Tool_Examples/`) -- one source of truth instead of
 a per-folder copy. `PARSER_TOOLS`/`COLLECTION_TOOLS` were dropped outright
 (confirmed unused anywhere in the repo, not just this package) rather than
 carried forward unused.

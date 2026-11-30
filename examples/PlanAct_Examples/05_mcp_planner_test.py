@@ -4,8 +4,6 @@ PlanActAgent planning against a local MCP server.
 
 Expected local MCP server location (URL):
   http://localhost:8000/mcp
-
-Updated to use PlanActAgent (formerly PlannerAgent).
 """
 from atomic_agentic.agents import PlanActAgent
 from atomic_agentic.mcp import MCPClientHub
