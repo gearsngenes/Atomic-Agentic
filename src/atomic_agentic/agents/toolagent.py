@@ -2,7 +2,7 @@
 ToolAgent: shared ancestor for every tool-registering Agent family.
 
 Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: the tool
-registry (a ``ToolBox``, keyed by tool name), the optional user-defined ``instructions``, the one execution knob common to
+registry (a ``ToolBox`` on ``agent.toolbox``), the optional user-defined ``instructions``, the one execution knob common to
 every grammar (``regeneration_limit``; each family owns its own budget), the
 two lifecycle helpers both families use (``_reject_draft``, ``_commit``), the
 Python-grammar hooks both families share (the builtins preamble, tool-name and
@@ -33,7 +33,6 @@ from typing import (
     Any,
     Callable,
     ClassVar,
-    Literal,
     Mapping,
     Optional,
 )
@@ -77,9 +76,9 @@ class ToolAgent(Agent, ABC):
     What this class owns:
 
     - The tool registry: a ``ToolBox`` (``agents/toolbox.py``) seeded from
-      ``tools`` at construction, with the public ``register_tool``/
-      ``register_tools``/``list_tools``/``has_tool``/``get_tool``/
-      ``remove_tool``/``clear_tools``/``tools_context`` delegating to it. Tools
+      ``tools`` at construction and exposed as the read-only ``toolbox``
+      property; every registry call goes through it
+      (``agent.toolbox.register_tool(...)``, ``name in agent.toolbox``). Tools
       are keyed by ``name``, never the dotted ``full_name``; the box rejects
       names a statement could never reach.
     - ``instructions`` (construction-time only, read-only property returning
@@ -170,7 +169,7 @@ class ToolAgent(Agent, ABC):
             invoke in the pre stage. Frozen at construction -- read-only via
             the ``instructions`` property.
         tools : list | None
-            Construction-time convenience: registered via ``register_tools()``
+            Construction-time convenience: seeds the agent's ``toolbox`` (a duplicate name raises)
             if given.
         pre_invoke, post_invoke, inputs_to_context, response_to_context,
             response_to_post, use_runtime_context, record_enabled,
@@ -224,6 +223,12 @@ class ToolAgent(Agent, ABC):
         malformed/invalid draft before raising -- always a plain ``int``,
         never ``None``. Read-only."""
         return self._regeneration_limit
+
+    @property
+    def toolbox(self) -> ToolBox:
+        """The agent's tool registry: register, remove and look up tools here
+        (``agent.toolbox.register_tool(...)``, ``name in agent.toolbox``)."""
+        return self._toolbox
 
     @property
     def instructions(self) -> Optional[AtomicInvokable]:
@@ -344,65 +349,6 @@ class ToolAgent(Agent, ABC):
         self._write_context(task, bound, create=True)
         return failed
 
-    # ------------------------------------------------------------------ #
-    # Tool registry (delegates to the ToolBox)
-    # ------------------------------------------------------------------ #
-    def register_tool(
-        self,
-        tool: AtomicInvokable | Callable | MCPClientHub | A2AClientHub,
-        name: str | None = None,
-        description: str | None = None,
-        *,
-        name_collision_policy: Literal["raise", "skip", "replace"] = "raise",
-    ) -> bool:
-        """Register one tool under its own ``name`` (see ``ToolBox.register_tool``);
-        returns whether it was newly registered."""
-        return self._toolbox.register_tool(
-            tool, name, description, name_collision_policy=name_collision_policy
-        )
-
-    def register_tools(
-        self,
-        tools: list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub],
-        *,
-        name_collision_policy: Literal["raise", "skip", "replace"] = "raise",
-    ) -> bool:
-        """Register a mixed batch (see ``ToolBox.register_tools``); returns
-        ``True`` iff every item was newly registered."""
-        return self._toolbox.register_tools(tools, name_collision_policy=name_collision_policy)
-
-    def tools_context(self) -> str:
-        """Every registered tool rendered for the prompt (``ToolBox.render``)."""
-        return self._toolbox.render()
-
-    def list_tools(self) -> dict[str, AtomicInvokable]:
-        """Shallow copy of the toolbox, keyed by tool name."""
-        return dict(self._toolbox)
-
-    def has_tool(self, tool_id: str) -> bool:
-        """Return ``True`` if ``tool_id`` (a tool name) is registered."""
-        return tool_id in self._toolbox
-
-    def get_tool(self, tool_id: str) -> AtomicInvokable:
-        """Return the registered invokable for ``tool_id``.
-
-        Raises
-        ------
-        ToolAgentError
-            If ``tool_id`` is not registered.
-        """
-        if tool_id not in self._toolbox:
-            raise ToolAgentError(f"{type(self).__name__}.{self.name}: unknown tool {tool_id!r}.")
-        return self._toolbox[tool_id]
-
-    def remove_tool(self, tool_id: str) -> bool:
-        """Remove the tool stored under ``tool_id``; ``False`` if it was not registered."""
-        return self._toolbox.remove_tool(tool_id)
-
-    def clear_tools(self) -> None:
-        """Remove every registered tool."""
-        self._toolbox.clear_tools()
-
     def render_turn(self, turn: AgentRecord, **kwargs: Any) -> list[dict[str, str]]:
         """
         Labels a historic turn with its ``task_result_i`` address so a model
@@ -431,11 +377,11 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     def _render_tools(self) -> str:
         """
-        The ``AVAILABLE TOOLS`` body: ``TOOLS_PREAMBLE``, ``tools_context()``
+        The ``AVAILABLE TOOLS`` body: ``TOOLS_PREAMBLE``, the toolbox's rendering
         (an empty tool list drops its part), then the permitted Python builtins
         text.
         """
-        parts = (TOOLS_PREAMBLE, self.tools_context(), BUILTINS_PREAMBLE)
+        parts = (TOOLS_PREAMBLE, self._toolbox.render(), BUILTINS_PREAMBLE)
         return "\n\n".join(part for part in parts if part)
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:

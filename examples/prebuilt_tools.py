@@ -36,8 +36,8 @@ than this module pre-wrapping everything for that one special case.
 Example
 -------
 >>> from prebuilt_tools import BASIC_MATH_TOOLS, CONSOLE_TOOLS
->>> agent.register_tools(BASIC_MATH_TOOLS)
->>> agent.register_tools(CONSOLE_TOOLS)
+>>> agent.toolbox.register_tools(BASIC_MATH_TOOLS)
+>>> agent.toolbox.register_tools(CONSOLE_TOOLS)
 """
 
 from __future__ import annotations

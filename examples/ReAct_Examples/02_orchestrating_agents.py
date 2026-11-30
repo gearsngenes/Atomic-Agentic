@@ -149,8 +149,8 @@ orchestrator.get_conversation().context_preview_limit = 10
 
 # Register both agents as tools -- each reachable by its own bare name
 # (builder.name / reviewer.name) since no alias is given.
-orchestrator.register_tool(builder)
-orchestrator.register_tool(reviewer)
+orchestrator.toolbox.register_tool(builder)
+orchestrator.toolbox.register_tool(reviewer)
 
 task = (
     "Write a Python joined list of modules that scaffold an agentic AI design with clean OOP and provider-agnostic "

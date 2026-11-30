@@ -139,9 +139,9 @@ class TestPlanActConstruction:
 
     def test_python_grammar_hooks(self) -> None:
         agent = make_planact_agent([])
-        assert agent.has_tool("add") and not agent.has_tool("return")
+        assert "add" in agent.toolbox and not ("return" in agent.toolbox)
         with pytest.raises(Exception):
-            agent.register_tool(lambda: None, name="len")
+            agent.toolbox.register_tool(lambda: None, name="len")
 
 
 # --------------------------------------------------------------------------- #
@@ -294,7 +294,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = add(1, 1)\nnote('mid')\nb = add(2, 2)"], statement_concurrency_limit=None,
         )
-        agent.register_tool(note)
+        agent.toolbox.register_tool(note)
         task = agent.think(new_task(agent))
         assert len(task.pending) == 1 and len(task.pending[0]) == 3
         task = agent.act(task)
@@ -322,7 +322,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
         )
-        agent.register_tool(meet)
+        agent.toolbox.register_tool(meet)
         assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == ["x", "y"]
 
     def test_limit_one_never_overlaps(self) -> None:
@@ -333,7 +333,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
-        agent.register_tool(meet)
+        agent.toolbox.register_tool(meet)
         with pytest.raises(Exception):
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
@@ -347,7 +347,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
         )
-        agent.register_tool(meet)
+        agent.toolbox.register_tool(meet)
         assert agent.invoke({"prompt": "run"}).result == ["x", "y"]
 
     def test_sync_limit_one_never_overlaps(self) -> None:
@@ -358,7 +358,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
-        agent.register_tool(meet)
+        agent.toolbox.register_tool(meet)
         with pytest.raises(Exception):
             agent.invoke({"prompt": "run"})
 
@@ -728,7 +728,7 @@ class TestPlanActFailureAndRepair:
             return 1
 
         agent = make_planact_agent(["w = where()\nreturn w"])
-        agent.register_tool(where)
+        agent.toolbox.register_tool(where)
         assert agent.invoke({"prompt": "run"}).result == 1
         assert seen == [threading.get_ident()]
 
@@ -744,7 +744,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(
             ["a = where('x')\nb = where('y')\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        agent.register_tool(where)
+        agent.toolbox.register_tool(where)
         task = agent.think(new_task(agent))
         assert [len(b) for b in task.pending] == [2, 1]
         task = agent.act(task)
@@ -766,7 +766,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(
             ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        agent.register_tool(slow_add)
+        agent.toolbox.register_tool(slow_add)
         task = agent.think(new_task(agent))
         assert [len(b) for b in task.pending] == [2, 1]
         task = agent.act(task)
@@ -775,7 +775,7 @@ class TestPlanActFailureAndRepair:
         again = make_planact_agent(
             ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        again.register_tool(slow_add)
+        again.toolbox.register_tool(slow_add)
         assert again.invoke({"prompt": "run"}).result == [3, 7]
 
     def test_a_batch_of_one_runs_inline_even_with_a_high_limit(self) -> None:
@@ -786,7 +786,7 @@ class TestPlanActFailureAndRepair:
             return 1
 
         agent = make_planact_agent(["w = where()\nreturn w"], statement_concurrency_limit=4)
-        agent.register_tool(where)
+        agent.toolbox.register_tool(where)
         agent.invoke({"prompt": "run"})
         assert seen == [threading.get_ident()]
 
@@ -860,7 +860,7 @@ class TestPlanActFailureAndRepair:
             raise KeyboardInterrupt
 
         agent = make_planact_agent(["interrupt()"], replanning_limit=1)
-        agent.register_tool(interrupt)
+        agent.toolbox.register_tool(interrupt)
         with pytest.raises(KeyboardInterrupt):
             agent.invoke({"prompt": "run"})
 

@@ -51,7 +51,7 @@ def main() -> None:
         record_enabled=False,
         tool_calls_limit=12,
     )
-    math_agent.register_tools(BASIC_MATH_TOOLS, name_collision_policy="raise")
+    math_agent.toolbox.register_tools(BASIC_MATH_TOOLS, name_collision_policy="raise")
 
     executor = A2AtomicExecutor([math_agent])
     card = executor.to_agent_card(

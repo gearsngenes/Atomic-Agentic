@@ -33,9 +33,9 @@ reactor = ReActAgent(
     regeneration_limit=3,
 )
 
-reactor.register_tools(BASIC_MATH_TOOLS)
-reactor.register_tools(TRIG_TOOLS)
-reactor.register_tools(EXPONENT_TOOLS)
+reactor.toolbox.register_tools(BASIC_MATH_TOOLS)
+reactor.toolbox.register_tools(TRIG_TOOLS)
+reactor.toolbox.register_tools(EXPONENT_TOOLS)
 
 while True:
     query = input("Enter a task (or 'q' / 'exit' to quit): ")

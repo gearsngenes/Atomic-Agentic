@@ -27,7 +27,7 @@ async_tester = PlanActAgent(
 )
 
 # Build the tool under an explicit name, then register it.
-async_tester.register_tool(
+async_tester.toolbox.register_tool(
     to_tool(testDelayPrint, name="DelayPrint", description="delay for 3 seconds.")
 )
 

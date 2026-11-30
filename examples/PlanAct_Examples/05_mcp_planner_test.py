@@ -22,7 +22,7 @@ planner = PlanActAgent(
 )
 
 # Register all tools from MCP server (bulk discover via a hub entry in the list).
-planner.register_tools(
+planner.toolbox.register_tools(
     [MCPClientHub("http://localhost:8000/mcp", "streamable_http")]
 )
 

@@ -57,7 +57,7 @@ chatbot = PlanActAgent(
     record_enabled=True,
     tool_calls_limit=5,
 )
-chatbot.register_tools(CORE_TRIG_TOOLS)
+chatbot.toolbox.register_tools(CORE_TRIG_TOOLS)
 chatbot.get_conversation().remember(
     "PI", math.pi, "The mathematical constant pi.", readonly=True
 )

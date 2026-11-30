@@ -85,7 +85,7 @@ def register_math_tools(agent: PlanActAgent | ReActAgent) -> dict[str, str]:
     """Register add/multiply/join_text/fail_tool and return their tool names --
     each is just the function's own __name__."""
     for tool in (add, multiply, join_text, fail_tool):
-        agent.register_tool(tool)
+        agent.toolbox.register_tool(tool)
     return {"add": "add", "multiply": "multiply", "join_text": "join_text", "fail_tool": "fail_tool"}
 
 

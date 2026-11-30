@@ -652,8 +652,8 @@ class TestToToolDecoratorForm:
     def test_decorated_function_registers_on_tool_agent(self) -> None:
         agent = make_stub_tool_agent()
 
-        assert agent.register_tool(to_tool(add)) is True
-        assert agent.has_tool("add")
+        assert agent.toolbox.register_tool(to_tool(add)) is True
+        assert "add" in agent.toolbox
 
 
 class TestToToolInvalidInputs:

@@ -53,8 +53,8 @@ def main() -> None:
     trivia_hub = A2AClientHub(TRIVIA_URL, TRANSPORT_JSON_RPC, persistent=False)
     math_hub = A2AClientHub(MATH_URL, TRANSPORT_JSON_RPC, persistent=False)
 
-    planner.register_tools([trivia_hub], name_collision_policy="raise")
-    planner.register_tools([math_hub], name_collision_policy="raise")
+    planner.toolbox.register_tools([trivia_hub], name_collision_policy="raise")
+    planner.toolbox.register_tools([math_hub], name_collision_policy="raise")
 
     executor = A2AtomicExecutor([planner])
     card = executor.to_agent_card(
