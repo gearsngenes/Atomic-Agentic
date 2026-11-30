@@ -1,3 +1,34 @@
+"""03_agentic_story_builder.py
+
+Three BasicAgents (StoryOutliner/StoryWriter/DraftReviewer) are registered
+as tools verbatim -- nothing about them is PlanActAgent-specific. Where this
+pairs interestingly with 02_async_planner_test.py: 02 has five void calls
+with zero data dependency, so they may overlap (`statement_concurrency_limit`
+above 1 runs independent statements together on the async path). Here, every
+step's input is literally the previous step's output (writer(outline=...),
+reviewer(draft_md=...), writer(revision_notes=...), ...) -- real data
+dependencies, which the scheduler sequences for free, no concurrency knob
+needed.
+
+Budget note: `return <expr>` is not a tool call and costs 0 against
+`tool_calls_limit`; the limit counts tool calls only. So the budget here is
+`2*loops + 2` (outline + first draft + loops*(review + write)).
+
+The split of text: the task prompt (`planner_prestep`) states only the idea -- no tool names, no
+loop count, no explanation of *why* the calls chain (there's no ordering
+ambiguity to hand-hold here the way there was in 02, since a data
+dependency isn't optional/discoverable, it's just present in the args or
+not). Every process mechanic -- outliner-first, alternate reviewer/writer,
+always return the writer's latest draft, and the loop count itself via
+`{loops}` -- lives in `ORCHESTRATION_INSTRUCTIONS` instead, standing
+orchestration behavior rather than one-off task text repeated on every
+call. `instructions` renders `{loops}` against this invocation's own
+`task.inputs`, never baked into the task prompt.
+
+State: `latest_draft` and `latest_review` are context variables seeded as empty
+strings. The model sees them in its context block, assigns to them from the
+script, and the example prints both after the run.
+"""
 from pathlib import Path
 import logging
 
@@ -10,12 +41,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared_engine import llm_engine
 
 logging.basicConfig(level=logging.INFO)
-
-# Sub-agents (outliner/writer/reviewer) stay on their own fixed engine,
-# separate from `llm_engine` -- switching the provider under test (the
-# PlanActAgent orchestrator below) should never also silently switch what
-# these delegation targets run on.
-sub_agent_llm = OpenAIEngine(model="gpt-4o-mini")
 
 OUTLINER_PROMPT = """
 You are the *Story Outliner*.
@@ -52,37 +77,25 @@ action. Don't force criticism when something works.
 Output: bullet-point critique ONLY (max 8 bullets). No rewriting.
 """.strip()
 
-# Standing orchestration rules, lifted out of the per-invocation task prompt
-# and into the agent's instructions -- the process itself (outliner-first, then
-# alternate reviewer/writer, always return the writer's latest draft) is now
-# reusable agent behavior, not one-off task text repeated on every call.
+# Standing instructions (the agent's `instructions`). The working state lives in
+# two context variables, `latest_draft` and `latest_review`, which the model
+# sees in its context block and updates by assigning to them -- so the prompt
+# can describe a role instead of spelling out variable plumbing.
 ORCHESTRATION_INSTRUCTIONS = """
-You use the provided tools to perform a multi-step story-building process.
-Always call the outliner first, exactly once, before any drafting begins.
-After the outline is ready, call the writer for the first draft using the
-outline. For every subsequent draft, alternate reviewer -> writer: send the
-latest draft to the reviewer, then pass ONLY the reviewer's notes to the
-writer. NEVER pass the outline, story idea, or draft itself to the writer
-again. Always finish by returning the writer's latest draft verbatim -- never
-the outline, reviewer's critique, or a summary of the process.
+You are the *Story Director*, a managing editor who turns a one-sentence idea
+into a polished story by directing three specialists: an outliner, a writer
+and a reviewer.
 
-So in otherwords:
-Step 1:
-outliner (story_idea) -> outline
-
-Step 2:
-writer (outline = outline) -> latest_draft
-
-Step 3:
-reviewer (draft = latest_draft) -> feedback
-writer (revision_notes = feedback) -> latest_draft
-
-Repeat step 3's review/rewrite EXACTLY {loops} TIMES.
-...
-
-Step N:
-return the latest updated_draft as the final answer.
+How you work: outline the idea once, have the writer produce a first draft
+from that outline, then run exactly {loops} review-and-revise cycle(s). Each
+cycle sends the current draft to the reviewer and hands ONLY the reviewer's
+notes to the writer, who remembers its own draft -- never resend the outline,
+the idea or the draft. Keep `latest_review` and `latest_draft` current as you go, and
+finish with a 'return latest_draft' command verbatim -- never the outline, the critique
+or a summary of the process.
 """.strip()
+
+sub_agent_llm = OpenAIEngine(model="gpt-4o-mini")
 
 outliner = BasicAgent(
     name="StoryOutliner",
@@ -91,6 +104,7 @@ outliner = BasicAgent(
     instructions=OUTLINER_PROMPT,
 )
 
+
 def writer_pre(outline: str | None = None, revision_notes: str | None = None) -> str:
     if outline:
         return f"Here is the story outline to use for your first draft: {outline}"
@@ -98,6 +112,7 @@ def writer_pre(outline: str | None = None, revision_notes: str | None = None) ->
         return f"Here are the revision notes to apply to your last draft: {revision_notes}"
     else:
         raise ValueError("Either outline or revision_notes must be provided.")
+
 
 writer = BasicAgent(
     name="StoryWriter",
@@ -108,8 +123,10 @@ writer = BasicAgent(
     pre_invoke=writer_pre,
 )
 
+
 def reviewer_pre(draft: str) -> str:
     return f"Review & edit the below draft:\n```\n{draft}\n```"
+
 
 reviewer = BasicAgent(
     name="DraftReviewer",
@@ -120,41 +137,60 @@ reviewer = BasicAgent(
     pre_invoke=reviewer_pre,
 )
 
+def planner_prestep(story_idea: str) -> str:
+    return (
+        f"Write a story based on the following idea: {story_idea!r}\n"
+        "Return the writer's final draft as output."
+    )
+
 orch = PlanActAgent(
     name="StoryPlanner",
-    description="Plan-once agent that orchestrates outliner/writer/reviewer.",
+    description="One-shot agent that orchestrates outliner/writer/reviewer.",
     llm_engine=llm_engine,
-    record_enabled=False,
-    tool_calls_limit=None,
+    record_enabled=True,
+    replanning_limit=1,
+    pre_invoke=planner_prestep,
     instructions=ORCHESTRATION_INSTRUCTIONS,
 )
 
-# Register agents-as-tools -- each reachable by its own bare agent name
-# (outliner.name/writer.name/reviewer.name) since no alias is given.
-orch.register_tool(outliner)
-orch.register_tool(writer)
-orch.register_tool(reviewer)
+# Working state, seeded empty. Held by the conversation, so the script's
+# assignments to these names update them and the update persists after the
+# call (new names a script creates, like `outline`, stay per-call).
+conv = orch.get_conversation()
+conv.remember("latest_draft", "", "Latest story draft (writer's most recent output)")
+conv.remember("latest_review", "", "Latest critique of the draft (reviewer's most recent output)")
+conv.remember("outline", "", "Story outline that breaks down the idea (outliner's most recent output)")
+
+# Registered under each agent's own bare name -- no id capture needed, the
+# task prompt below refers to them by the exact same names PlanActAgent
+# shows the LLM in its own tool list.
+orch.toolbox.register_tool(outliner)
+orch.toolbox.register_tool(writer)
+orch.toolbox.register_tool(reviewer)
 
 if __name__ == "__main__":
     idea = input("\nStory idea: ").strip()
-    loops_raw = input("How many review/rewrite cycles? ").strip()
+    loops_raw = input("How many review/revision cycles? ").strip()
     loops = int(loops_raw) if loops_raw else 1
     if loops <= 0:
         raise ValueError("loops must be > 0")
 
-    # Enforce a tight tool-call budget for this run:
-    # outliner (1) + initial write (1) + 2 * loops
-    orch.tool_calls_limit = 2 * loops + 2
-
-    task_prompt = (
-        f"TASK: Write a story based on the following idea: {idea!r}\n"
-    )
+    orch.tool_calls_limit = 2 * loops + 2  # outline + first draft + loops * (review + rewrite)
 
     print("\n⇢ Planning + execution …")
-    final_draft_md = orch.invoke({"prompt": task_prompt, "loops": loops}).result
+    final_draft_md = str(orch.invoke({"story_idea": idea, "loops": loops}).result)
 
-    print("\n========== FINAL DRAFT ==========\n")
-    print(final_draft_md)
+    print("\n========== FINAL VALUES ==========\n")
+    print("\n=== LATEST REVIEW (context variable) ===\n")
+    print(conv.context["latest_review"].value)
+    print("\n=== LATEST DRAFT (context variable) ===\n")
+    print(conv.context["latest_draft"].value)
+    print("\n=== STORY OUTLINE (context variable) ===\n")
+    print(conv.context["outline"].value)
+
+    record = conv.records[-1]
+    print("\n=== EXECUTED SCRIPT ===")
+    print(record.render_as_code())
 
     out_dir = Path("examples/output_markdowns")
     out_dir.mkdir(exist_ok=True)

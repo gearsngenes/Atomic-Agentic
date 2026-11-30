@@ -1,158 +1,124 @@
 """
-PlanActAgent: One-Shot output_structure Planner with Concurrent Batch Execution
+PlanActAgent: one generated plan, scheduled into batches and run a batch at a time.
 
-This module provides ``PlanActAgent``, a concrete ``ToolAgent`` subclass
-that implements a **static planning** strategy: the LLM is queried once per
-invoke, via provider-native structured output (``LLMEngine.output_structure``,
-``PLANACT_OUTPUT_SCHEMA``), to produce a complete plan of tool calls, which is
-then compiled into topologically-sorted concurrent batches and executed
-without further LLM interaction.
+The model writes a whole plan in one reply (a single fenced ``python`` block).
+The agent compiles it to ``Statement``s on the shared statement core
+(``utils/statements.py``: compile, check, run, count, render), vets the whole
+plan, and schedules it with ``plan_batches``. The grammar is ReAct's:
+``<tool>(...)``, ``<var> = <expr>``, a bare call, ``return`` and
+``return <expr>``; calls nest and run innermost first; there are no
+conditionals, loops or comprehensions.
 
-Design: uses ``$name``-sigil argument resolution, translated into real
-``ast.expr`` nodes on a shared ``ToolStatement`` (``utils/sigils.py``'s
-``translate_calls``), and ``ToolStatement``-based batch compilation
-(``utils/agents.py``'s ``compile_batches``/``resolve_statement_args``,
-reused directly). Values live in ``task.context``: pre-existing context
-variables are referenced as ``$name``, and each ``result_name`` becomes a
-context variable of the task (persisted only by the usual conversation
-rules). No multi-round continuation of any kind -- a one-shot
-planner decides everything in a single generation, which
-is also why it needs cascade-failure handling (``fail_fast=False``): with no
-continuation round to hand a failure to, independent branches of the same
-plan must be able to keep running on their own when part of it fails.
+Scheduling: statements are packed contiguously in source order into batches of
+statements that may run at once (no read/write overlap; a method call writes
+its receiver). A bare call is an ordinary statement; a ``return`` always runs
+alone. ``statement_concurrency_limit`` caps a batch (``1``, the default, is
+sequential). Arguments are resolved inside ``run_statement`` against a snapshot
+of the context, so a resolution failure is a failed step like a tool failure.
+Each batch is committed as a unit: done statements go to ``completed`` and their
+targets are written once to the context; failed ones go to ``failed_statements``
+with the steps that ran. Hoisted values stay in the statement and the record,
+never the context.
 
-Planning Model
---------------
-A single ``output_structure`` call at the start of each ``invoke()`` produces
-``summary``/``plan``/``return`` (``PLANACT_OUTPUT_SCHEMA`` -- no
-``remaining_work`` field exists in this schema at all, and ``return`` is
-non-nullable: a one-shot plan must always produce a return value,
-structurally guaranteed by the schema itself, not a separate post-hoc
-validation check). Each ``plan`` entry names a registered tool (by its
-name, never the dotted ``full_name``), its arguments (literals or
-``$name`` references/interpolations), and an optional ``result_name`` other
-calls may reference.
+Failure: the batch finishes, nothing new launches, and the rest of the plan is
+dropped (it is neither shown to the model nor recorded). With the repair budget
+spent (``replanning_limit``, default ``0``) the failure is raised as a
+``ToolAgentError`` chained from the first failed step's error. Otherwise a repair
+round shows the model the work completed so far and this round's failures, and
+asks for a new plan for what is left. A plan with no ``return``, or an empty
+plan, finishes as ``None`` once it drains cleanly.
 
-Compilation
------------
-``parse_generation`` (``utils/sigils.py``) normalizes the validated payload
-into a flat list of draft calls; ``translate_calls`` then validates and
-translates those drafts into a flat ``ToolStatement`` sequence (synthesizing
-a trailing ``RETURN_ALIAS`` call from the (always-present) ``return``
-value). ``compile_batches`` groups that sequence into concurrency batches by
-``$name`` dependency, with the ``RETURN_ALIAS`` call always isolated into
-its own final batch.
+Cost: ``tool_calls_limit`` counts tool calls only. A plain assignment or a bare
+return spends nothing; a failed call counts. The limit is checked against the
+whole plan at generation. An invalid plan is regenerated as its own exchange
+under ``regeneration_limit``.
 
-Execution
----------
-Generation and validation happen once, in ``think()``; the plan is checked
-(including a dry bind of every tool call's arguments) before anything runs.
-``prepare()`` resolves each batch's ``$name`` references against
-``task.context`` via ``resolve_statement_args`` as it's reached.
-``act()``/``async_act()`` dispatch each batch concurrently and apply results.
-On a resolution or execution failure: ``fail_fast=True`` raises immediately;
-``fail_fast=False`` (cascade) skips only the calls that transitively depend
-on the failure (``find_cascade_failures``), letting independent branches
-finish -- the overall invocation still fails, but only if the failure
-prevents the plan's own ``return`` call from ever executing.
-
-Contrast
---------
-For adaptive, step-by-step iteration see ``agents/react.py`` (``ReActAgent``).
-For the shared tool registry, execution knobs, and lifecycle
-contract see ``agents/toolagent.py`` (``ToolAgent``).
+Sync and async: ``act`` runs a batch of one statement inline on the caller's
+thread through ``run_statement``; a larger batch (only possible when
+``statement_concurrency_limit`` > 1) runs on a ``ThreadPoolExecutor`` with one
+worker per statement. ``async_act`` runs the batch under ``asyncio.gather``.
+Statements of a batch are independent by construction, and every statement of
+the batch runs even after another one failed, so both modes reach the same
+outcome. Worker threads do not carry thread-local state or ContextVars, and
+tools must be thread-safe, as on the async path. A bare call's value is
+discarded; assign it to keep it.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
+from ..mcp.mcp_client_hub import MCPClientHub
+from ..a2a.a2a_client_hub import A2AClientHub
+
 from .toolagent import ToolAgent
-from ..constants.prompts import DEFAULT_PRE_INVOKE, PLANNER_PROMPT
-from .tools import make_dict, make_sequence
-from ..constants.agents import RETURN_ALIAS, RETURN_VALUE_FIELD, RHS_ASSIGN_ALIAS
-from ..invokables import AtomicInvokable
+from ..constants.prompts import (
+    DEFAULT_PRE_INVOKE,
+    NOTHING_COMPLETED,
+    ONESHOT_PLANNER_PROMPT,
+    PLAN_COMPLETED_HEADING,
+    PLAN_DIRECTIVE,
+    PLAN_LIMIT_LINE,
+    PLAN_REJECTION_NOTICE,
+    PLAN_REPAIR_DIRECTIVE,
+    PLAN_REPAIR_REMAINING,
+    PLAN_ROUND_HEADING,
+)
+from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
-from ..exceptions import ToolAgentError, ToolInvocationError, ToolRegistrationError
-from ..mcp import MCPClientHub
-from ..a2a import A2AClientHub
-from ..models.agents.blackboard_models import ToolStatement
+from ..models.agents.statement_models import Statement
+from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
-from ..models.agents.records import ToolAgentRecord, LLMRecord
-from ..utils.agents import (
-    check_call_bindings,
-    compile_batches,
-    extract_identifiers,
-    is_dispatched,
-    resolve_statement_args,
-)
-from ..utils.core import run_coro_sync
-from ..utils.sigils import (
-    build_planact_schema,
-    find_cascade_failures,
-    parse_generation,
-    render_failed_as_json,
-    translate_calls,
+from ..models.results.agents import PlanActAgentResult
+from ..exceptions import BlackboardParseError, ToolAgentError
+from ..utils.statements import (
+    async_run_statement,
+    check_statements,
+    compile_statements,
+    plan_batches,
+    render_statements,
+    run_statement,
 )
 
-logger = logging.getLogger(__name__)
 
-
-# --------------------------------------------------------------------------- #
-# PlanAct Agent
-# --------------------------------------------------------------------------- #
 class PlanActAgent(ToolAgent):
     """
-    One-shot planner agent: generates an entire plan upfront via
-    ``output_structure``, executes it in concurrent batches, never
-    replans.
+    One-shot-planning tool-invoking agent, a ``ToolAgent`` sibling of
+    ``ReActAgent``: one generated plan of Python-style statements, scheduled
+    into conflict-free batches (see the module docstring for the grammar,
+    scheduling, failure and cost rules).
 
-    **Design**: see the module docstring for the full lineage. Cascade-
-    failure handling (see ``_apply_batch_results`` below) is this class's
-    own distinguishing mechanism.
+    There is no voluntary continuation: a second round starts only when a
+    statement fails. A failure grants up to ``replanning_limit`` repair rounds
+    (always an ``int`` >= 0, default ``0``; the free initial plan never counts)
+    and raises once that budget is spent. ``regeneration_limit`` bounds how
+    often one round's invalid draft may be regenerated, and
+    ``tool_calls_limit`` (default ``None``, no cap) the tool calls across the
+    run.
 
-    Advantages
-    ~~~~~~~~~~
-    - **No replanning**: the whole plan is known upfront; no latency per
-      iteration.
-    - **Concurrency-friendly**: dependency-batch compilation enables maximal
-      parallelism.
-    - **Deterministic**: same inputs produce an identical execution plan
-      every time (modulo the LLM's own generation).
-    - **Schema-guaranteed shape**: ``output_structure`` strict mode makes a
-      malformed-shape generation structurally impossible -- the
-      regeneration-retry loop only ever fires for semantic issues
-      (``translate_calls``), never a parse failure.
+    Values live in ``task.context``: a plan may reference any context variable
+    by name (conversation, runtime and input-bound values, a prior turn's
+    result as the read-only ``task_result_i``, and every name an earlier
+    statement of this invoke bound). A writable name is updated in place, and
+    only declared destinations persist (see ``Agent.record``).
 
-    Limitations
-    ~~~~~~~~~~~
-    - **No adaptivity**: cannot branch based on intermediate results.
-    - **Plan quality**: entirely dependent on the LLM's single planning
-      turn.
-    - **Error recovery**: a failure that reaches the plan's own ``return``
-      call (directly, or by cascading through a dependency) ends the whole
-      invocation -- there's no second round to repair it in.
+    Tool registration, ``instructions``, shared rendering, ``_reject_draft``
+    and ``_commit`` are inherited from ``ToolAgent``; this class owns the plan
+    lifecycle (its ``_vet``, ``_recover`` and ``_conclude`` steps) and the
+    ``tool_calls_limit``, ``replanning_limit`` and
+    ``statement_concurrency_limit`` knobs. ``statement_concurrency_limit`` caps
+    a batch in both modes: the sync ``act`` runs a multi-statement batch on
+    worker threads (no thread-local state or ContextVars carried over; tools
+    must be thread-safe), the async ``async_act`` under ``gather``.
     """
 
-    # A class attribute (active before __init__ runs) -- the two
-    # composite-value-building utility tools this family's schema text
-    # tells the model to use. No return_tool entry -- PlanActAgent never
-    # registers a real return tool (its return value comes from the
-    # synthesized RETURN_ALIAS call instead).
-    _RESERVED_TOOL_NAMES: ClassVar[frozenset[str]] = frozenset(
-        {"make_sequence", "make_dict"}
-    )
-
-    # This family's $name-sigil grammar (utils/sigils.py): context entries
-    # render as "$name", history labels as "$task_result_i".
-    _CONTEXT_NAME_PREFIX: str = "$"
-
     _TASK_CLS = PlanActTask
-    TOOL_INSTRUCTIONS = PLANNER_PROMPT
+    result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
+    TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
+    _REJECTION_NOTICE = PLAN_REJECTION_NOTICE
 
     def __init__(
         self,
@@ -172,28 +138,28 @@ class PlanActAgent(ToolAgent):
         *,
         tool_calls_limit: Optional[int] = None,
         regeneration_limit: int = 5,
-        tool_concurrency_limit: Optional[int] = None,
-        fail_fast: bool = True,
+        statement_concurrency_limit: Optional[int] = 1,
+        replanning_limit: int = 0,
     ) -> None:
         """
-        Every parameter except ``fail_fast`` forwards verbatim to
-        ``ToolAgent.__init__`` (``instructions`` is the optional standing
-        user guidance, framed into the system message by the base class).
-        There are no constants: pre-existing values are context variables
-        (remembered on the conversation, bound from inputs, or runtime).
-        ``fail_fast`` has no shared home on ``ToolAgent`` (see the
-        ``fail_fast`` property below) -- validated and stored locally
-        instead. The built-in planning prompt is the class attribute
-        ``TOOL_INSTRUCTIONS``.
+        ``super().__init__`` reaches ``ToolAgent`` (tool registry init,
+        ``instructions``, regeneration_limit validation+storage,
+        construction-time tools registration all happen there) -- this
+        ``__init__`` only handles what's genuinely local to this class:
+        ``tool_calls_limit`` (``None`` or an int >= 0, no cap by default),
+        ``statement_concurrency_limit`` and ``replanning_limit`` (the planning
+        prompt is the class attribute ``TOOL_INSTRUCTIONS``).
+        ``statement_concurrency_limit`` is how many independent statements may
+        run at once: ``1`` (default) is sequential, ``None`` unlimited.
+        ``replanning_limit`` defaults to ``0`` (one-shot, raise on failure); it
+        counts repair rounds only, never the free initial plan.
         """
         super().__init__(
             name=name,
             description=description,
             llm_engine=llm_engine,
             record_enabled=record_enabled,
-            tool_calls_limit=tool_calls_limit,
             regeneration_limit=regeneration_limit,
-            tool_concurrency_limit=tool_concurrency_limit,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,
@@ -205,215 +171,138 @@ class PlanActAgent(ToolAgent):
             instructions=instructions,
         )
 
-        if not isinstance(fail_fast, bool):
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: fail_fast must be a bool."
-            )
-        self._fail_fast = fail_fast
+        self.tool_calls_limit = tool_calls_limit
+        self.replanning_limit = replanning_limit
+        self.statement_concurrency_limit = statement_concurrency_limit
 
-        # Seeded directly, bypassing register_tool -- both are reserved
-        # (self._RESERVED_TOOL_NAMES), and register_tool now rejects any
-        # attempt to register something under a reserved id.
-        self._seed_reserved_tool(make_sequence, "make_sequence")
-        self._seed_reserved_tool(make_dict, "make_dict")
+    # ------------------------------------------------------------------ #
+    # Construction-time / mutable knobs
+    # ------------------------------------------------------------------ #
+    @property
+    def tool_calls_limit(self) -> Optional[int]:
+        """Cap on the tool calls spent per invoke() run (the whole plan is
+        checked against what remains at generation). ``None`` means unlimited.
+        Mutable."""
+        return self._tool_calls_limit
 
-    def _validate_tool_name(self, name: str) -> None:
-        """Also rejects the sentinel call names (``return``, ``rhs_assign``):
-        a user tool under either would be treated as the synthesized,
-        never-dispatched sentinel call."""
-        super()._validate_tool_name(name)
-        if name in (RETURN_ALIAS, RHS_ASSIGN_ALIAS):
-            raise ToolRegistrationError(
-                f"{type(self).__name__}.{self.name}: {name!r} is a "
-                "reserved sentinel name and cannot be a registered tool name."
-            )
+    @tool_calls_limit.setter
+    def tool_calls_limit(self, value: Optional[int]) -> None:
+        if value is not None and (type(value) is not int or value < 0):
+            raise ToolAgentError("tool_calls_limit must be None or an int >= 0.")
+        self._tool_calls_limit = value
 
     @property
-    def fail_fast(self) -> bool:
-        """
-        When ``True`` (default), the first tool call failure immediately
-        raises and aborts the run. When ``False``, execution cascades:
-        calls that depend, directly or transitively, on a failed call's
-        result are skipped rather than attempted; independent branches
-        still run to completion. Declared directly on this class -- not
-        shared with ``ReActAgent``, whose own ``fail_fast`` governs a
-        different granularity (a single per-round call, not a whole batch).
-        """
-        return self._fail_fast
+    def replanning_limit(self) -> int:
+        """Max number of framework-granted repair rounds after the free
+        initial plan -- always a plain ``int``, never ``None``: an
+        unbounded repair budget on a failure that's already proven itself
+        unrecoverable once is a runaway-cost risk, not a legitimate use
+        case, now that continuation is never voluntary. Minimum ``0`` --
+        a real, legal value meaning "one-shot only, zero tolerance for
+        failure," not an edge case to special-case around. Mutable, like
+        ``tool_calls_limit``."""
+        return self._replanning_limit
+
+    @replanning_limit.setter
+    def replanning_limit(self, value: int) -> None:
+        if type(value) is not int or value < 0:
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: replanning_limit "
+                f"must be an int >= 0; got {value!r}."
+            )
+        self._replanning_limit = value
+
+    @property
+    def statement_concurrency_limit(self) -> Optional[int]:
+        """Max statements that may run at once in one batch. ``1`` is
+        sequential; ``None`` means unlimited."""
+        return self._statement_concurrency_limit
+
+    @statement_concurrency_limit.setter
+    def statement_concurrency_limit(self, value: Optional[int]) -> None:
+        if value is not None and (type(value) is not int or value < 1):
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: statement_concurrency_limit "
+                f"must be None or an int >= 1; got {value!r}."
+            )
+        self._statement_concurrency_limit = value
 
     def to_dict(self) -> dict[str, Any]:
-        """Extends ``ToolAgent.to_dict()`` with this class's own ``fail_fast``."""
+        """Extends ``ToolAgent.to_dict()`` with ``tool_calls_limit``,
+        ``statement_concurrency_limit`` and ``replanning_limit``."""
         d = super().to_dict()
-        d["fail_fast"] = self._fail_fast
+        d["tool_calls_limit"] = self._tool_calls_limit
+        d["statement_concurrency_limit"] = self._statement_concurrency_limit
+        d["replanning_limit"] = self._replanning_limit
         return d
 
     # ------------------------------------------------------------------ #
-    # Rendering
+    # Record construction
+    # ------------------------------------------------------------------ #
+    def _build_record_from_task(self, task: PlanActTask) -> PlanActAgentRecord:
+        """
+        Assemble a completed ``PlanActAgentRecord`` from a finished
+        ``PlanActTask``: a direct field copy.
+        """
+        return PlanActAgentRecord(
+            **self._record_base_fields(task),
+            statements=tuple(task.completed),
+            failed_statements=tuple(task.failed_statements),
+            regenerations_used=task.regenerations_used,
+            repair_rounds_used=task.repair_rounds_used,
+        )
+
+    def result_payload_from_task(self, task: PlanActTask, result: Any) -> dict[str, Any]:
+        """ToolAgent payload plus ``repair_rounds_used``."""
+        payload = super().result_payload_from_task(task, result)
+        payload["repair_rounds_used"] = task.repair_rounds_used
+        return payload
+
+    # ------------------------------------------------------------------ #
+    # Render hooks
     # ------------------------------------------------------------------ #
     def _render_steps(self, task: PlanActTask) -> str:
-        """Always ``""``: a one-shot planner has no completed work or repair
-        to show before its only generation, so the base emits no STEPS block."""
-        return ""
+        """Round one has no steps block; a repair round shows the completed
+        statements and this round's failures."""
+        if not task.round_failures:
+            return ""
+        completed = render_statements(task.completed) or NOTHING_COMPLETED
+        failures = render_statements(task.round_failures)
+        return f"{PLAN_COMPLETED_HEADING}\n{completed}\n\n{PLAN_ROUND_HEADING}\n{failures}"
 
     def _render_directive(self, task: PlanActTask) -> str:
-        """The plan-now instruction, plus the total ``tool_calls_limit``
-        line when a limit is set."""
-        directive = "Write a plan to accomplish this task now."
+        """Round one asks for a plan (with the limit when set); a repair round
+        asks for the rest (with the remaining count when a limit is set)."""
         limit = self.tool_calls_limit
+        if not task.round_failures:
+            directive = PLAN_DIRECTIVE
+            if limit is not None:
+                directive += "\n\n" + PLAN_LIMIT_LINE.format(limit=limit)
+            return directive
+        directive = PLAN_REPAIR_DIRECTIVE
         if limit is not None:
-            plural = "s" if limit != 1 else ""
-            directive += f"\n\nYou may make at most {limit} tool call{plural} total."
+            remaining = max(limit - task.tool_calls_used, 0)
+            directive += PLAN_REPAIR_REMAINING.format(remaining=remaining, limit=limit)
         return directive
 
     # ------------------------------------------------------------------ #
-    # Generation (think())
+    # Think: plan
     # ------------------------------------------------------------------ #
-    def _process_generation_output(
-        self, raw_output: dict[str, Any], task: PlanActTask,
-    ) -> list[list[ToolStatement]] | str:
-        """
-        Pure-computation validate callback for the planning retry loop:
-
-        1. ``parse_generation``: raw JSON -> drafts.
-        2. ``translate_calls`` against the names in ``task.context`` (and its
-           readonly subset), the registered tool ids (never a valid
-           ``result_name``) and the tool-call budget -> ``ToolStatement``s.
-        3. ``check_call_bindings``: dry-bind each registered-tool call.
-        4. Any issues from 2-3 are returned as one numbered feedback string;
-           otherwise the calls are compiled into dependency batches.
-        """
-        drafts = parse_generation(raw_output)
-
-        context_names = frozenset(task.context)
-        readonly_names = frozenset(n for n, v in task.context.items() if v.readonly)
-        issues, calls = translate_calls(
-            drafts, self._tool_calls_limit, context_names, readonly_names,
-            frozenset(self._toolbox),
-        )
-        issues += check_call_bindings(calls, self._toolbox)
-
-        if issues:
-            issues_msg = "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-            logger.debug(f"PlanActAgent.{self.name}: plan rejected, issues:\n{issues_msg}")
-            return issues_msg
-
-        return compile_batches(
-            calls,
-            max_concurrency=self._tool_concurrency_limit,
-            start_batch_index=0,
-        )
-
-    def _run_planning_retry_loop(self, *, task: PlanActTask) -> list[list[Any]]:
-        """
-        Render, call the engine (with ``output_structure``), record the
-        attempt, validate/compile via ``_process_generation_output``, and
-        retry with injected feedback on failure until success or the
-        regeneration budget (``self._regeneration_limit``, counted per
-        generation; ``task.regenerations_used`` keeps the run total) is exhausted. Logs every raw generated
-        plan at ``DEBUG`` level (see ``_process_generation_output`` for the
-        matching rejected-issues log).
-        """
-        additional_messages: list[dict[str, str]] = []
-        rejections = 0
-
-        while True:
-            messages = self.render_task(task, additional_messages=additional_messages)
-            schema = build_planact_schema(self._toolbox.keys())
-            engine_result = self._llm_engine.invoke(
-                {"messages": messages, "output_structure": schema}
-            )
-            raw_output: dict[str, Any] = engine_result.result
-            logger.debug(
-                f"PlanActAgent.{self.name}: generated plan:\n{json.dumps(raw_output, indent=2)}"
-            )
-
-            task.llm_records.append(LLMRecord(
-                messages=list(task.task_messages),
-                llm_result=engine_result,
-            ))
-
-            result = self._process_generation_output(raw_output, task)
-            if isinstance(result, str):
-                if rejections >= self._regeneration_limit:
-                    raise ToolAgentError(
-                        f"{type(self).__name__}.{self.name}: regeneration budget "
-                        f"exhausted after {rejections + 1} attempt(s). "
-                        f"Last feedback: {result}"
-                    )
-                additional_messages = [
-                    {"role": "assistant", "content": json.dumps(raw_output)},
-                    {"role": "user", "content": (
-                        f"Your plan could not be used:\n\n{result}\n\n"
-                        "Produce a corrected plan."
-                    )},
-                ]
-                rejections += 1
-                task.regenerations_used += 1
-                continue
-
-            return result
-
-    async def _arun_planning_retry_loop(self, *, task: PlanActTask) -> list[list[Any]]:
-        """Async mirror of ``_run_planning_retry_loop``, using
-        ``async_invoke`` for the engine call. Same ``DEBUG``-level logging of
-        every raw generated plan."""
-        additional_messages: list[dict[str, str]] = []
-        rejections = 0
-
-        while True:
-            messages = self.render_task(task, additional_messages=additional_messages)
-            schema = build_planact_schema(self._toolbox.keys())
-            engine_result = await self._llm_engine.async_invoke(
-                {"messages": messages, "output_structure": schema}
-            )
-            raw_output: dict[str, Any] = engine_result.result
-            logger.debug(
-                f"PlanActAgent.{self.name}: generated plan:\n{json.dumps(raw_output, indent=2)}"
-            )
-
-            task.llm_records.append(LLMRecord(
-                messages=list(task.task_messages),
-                llm_result=engine_result,
-            ))
-
-            result = self._process_generation_output(raw_output, task)
-            if isinstance(result, str):
-                if rejections >= self._regeneration_limit:
-                    raise ToolAgentError(
-                        f"{type(self).__name__}.{self.name}: regeneration budget "
-                        f"exhausted after {rejections + 1} attempt(s). "
-                        f"Last feedback: {result}"
-                    )
-                additional_messages = [
-                    {"role": "assistant", "content": json.dumps(raw_output)},
-                    {"role": "user", "content": (
-                        f"Your plan could not be used:\n\n{result}\n\n"
-                        "Produce a corrected plan."
-                    )},
-                ]
-                rejections += 1
-                task.regenerations_used += 1
-                continue
-
-            return result
-
     def think(self, task: PlanActTask) -> PlanActTask:
         """
-        Generate and validate the whole plan, once. No-op on any later
-        call -- a one-shot planner has nothing further to decide once
-        ``task.pending`` exists or the task is already complete.
-        ``task.completed`` alone can never independently distinguish this:
-        whenever ``task.pending`` drains to empty, either ``task.complete``
-        becomes ``True`` (the return call executed) or ``_check_plan_exhausted``
-        already raised -- ``act()`` never returns in an intermediate state
-        where ``completed`` is non-empty but ``pending``/``complete`` both
-        say "keep going".
+        Plan (the first plan, or the repair plan after a granted repair); a
+        no-op while batches are pending or the task is complete.
+
+        1. Draft, vet and schedule into ``pending``.
+        2. Clear ``round_failures`` (after planning: rendering reads it).
+        3. Clear ``task_messages`` for the next round.
         """
         if task.pending or task.complete:
             return task
 
-        task.pending = self._run_planning_retry_loop(task=task)
-        task.task_messages.clear()
+        task.pending = self._plan(task)  # STATE: the scheduled plan
+        task.round_failures = []  # STATE: after planning, because rendering reads it
+        task.task_messages.clear()  # STATE: the next round builds its own frame
         return task
 
     async def async_think(self, task: PlanActTask) -> PlanActTask:
@@ -421,261 +310,155 @@ class PlanActAgent(ToolAgent):
         if task.pending or task.complete:
             return task
 
-        task.pending = await self._arun_planning_retry_loop(task=task)
-        task.task_messages.clear()
+        task.pending = await self._aplan(task)  # STATE: the scheduled plan
+        task.round_failures = []  # STATE: after planning, because rendering reads it
+        task.task_messages.clear()  # STATE: the next round builds its own frame
         return task
 
-    # ------------------------------------------------------------------ #
-    # Prepare next batch
-    # ------------------------------------------------------------------ #
-    def _record_failures(
-        self, task: PlanActTask, failed: list[ToolStatement], *, executing: bool,
-    ) -> None:
-        """
-        The one failure policy for ``prepare`` (``executing=False``) and
-        ``_apply_batch_results`` (``executing=True``). The caller has already
-        set ``call.exception`` on every call in ``failed`` (never empty).
+    def _plan(self, task: PlanActTask) -> list[list[Statement]]:
+        """Draft, vet, regenerate on rejection, then schedule into batches."""
+        rejections = 0
+        while True:
+            messages = self.render_task(task)
+            engine_result = self._llm_engine.invoke({"messages": messages})
+            task.llm_records.append(LLMRecord(
+                messages=list(task.task_messages), llm_result=engine_result,
+            ))
 
-        1. ``fail_fast=True``: raise. While executing, the first failure's
-           ``ToolInvocationError`` is re-raised as-is, anything else is
-           wrapped in ``ToolAgentError``; while resolving, one
-           ``ToolAgentError`` lists every failure.
-        2. ``fail_fast=False``: record onto ``task.failed_statements`` and
-           cascade-skip every later-batch call that transitively depends on a
-           failed identifier. Skipped calls are never added to ``completed``
-           or ``failed_statements``.
-        """
-        if self._fail_fast:
-            if executing:
-                first = failed[0]
-                if isinstance(first.exception, ToolInvocationError):
-                    raise first.exception
-                raise ToolAgentError(
-                    f"{type(self).__name__}.{self.name}: tool call failed "
-                    f"for {first.tool!r} (identifier={first.identifier!r}): {first.exception}"
-                ) from first.exception
-            issues_msg = "\n".join(f"{i + 1}. {c.exception}" for i, c in enumerate(failed))
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: batch could not be resolved:\n{issues_msg}"
+            outcome = self._vet(engine_result.result, task)
+            if isinstance(outcome, list):
+                return plan_batches(outcome, self._statement_concurrency_limit)
+            self._reject_draft(task, engine_result.result, outcome, rejections)
+            rejections += 1
+
+    async def _aplan(self, task: PlanActTask) -> list[list[Statement]]:
+        """Async mirror of ``_plan``."""
+        rejections = 0
+        while True:
+            messages = self.render_task(task)
+            engine_result = await self._llm_engine.async_invoke({"messages": messages})
+            task.llm_records.append(LLMRecord(
+                messages=list(task.task_messages), llm_result=engine_result,
+            ))
+
+            outcome = self._vet(engine_result.result, task)
+            if isinstance(outcome, list):
+                return plan_batches(outcome, self._statement_concurrency_limit)
+            self._reject_draft(task, engine_result.result, outcome, rejections)
+            rejections += 1
+
+    def _vet(self, raw_text: str, task: PlanActTask) -> list[Statement] | str:
+        """Compile and check a plan: its statements, or numbered issue text on rejection."""
+        # RULE: a parse error rejects the draft
+        try:
+            statements, _ = compile_statements(
+                raw_text, limit=None,
+                start_ordinal=len(task.completed) + len(task.failed_statements),
             )
+        except BlackboardParseError as e:
+            return str(e)
 
-        task.failed_statements.extend(failed)
-        failed_identifiers = {c.identifier for c in failed if c.identifier is not None}
-        poisoned = find_cascade_failures(failed_identifiers, task.pending[1:])
-        self._drop_poisoned_calls(task.pending[1:], poisoned)
+        limit = self._tool_calls_limit
+        remaining = None if limit is None else max(limit - task.tool_calls_used, 0)
+        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
+        # RULE: unknown names, bad bindings, readonly writes and an over-budget plan reject the draft
+        issues = check_statements(
+            statements, self._toolbox, frozenset(task.context), readonly, remaining,
+        )
+        if issues:
+            return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
+        return statements
 
     def prepare(self, task: PlanActTask) -> PlanActTask:
-        """
-        Resolve the next pending batch's args. This family has no
-        continuation round to fall back to on a resolution failure:
-
-        1. If ``task.pending`` is empty: reset ``task.resolved_args`` and
-           return unchanged (``act()``'s own final-batch check raises if the
-           return call never executed).
-        2. For every call in ``task.pending[0]``: resolve its args against
-           the values in ``task.context`` *and* bind them against the target
-           tool's real parameter contract (``tool._args_kwargs_to_dict``). A
-           failure sets ``call.exception`` and joins ``failed``; a success
-           keeps the call and its bound dict.
-        3. Any failures go through ``_record_failures`` (raises under
-           ``fail_fast``; otherwise records and cascade-skips later batches).
-        4. The surviving calls and bound dicts become ``pending[0]`` and
-           ``task.resolved_args`` -- possibly empty, which ``act()`` treats
-           as a legal no-op.
-        """
-        if not task.pending:
-            task.resolved_args = []
-            return task
-
-        batch = task.pending[0]
-        namespace = {n: v.value for n, v in task.context.items()}
-
-        survivors: list[ToolStatement] = []
-        resolved: list[dict[str, Any]] = []
-        failed: list[ToolStatement] = []
-
-        for call in batch:
-            label = call.identifier if call.identifier is not None else "(unassigned)"
-            try:
-                positional, keyword = resolve_statement_args(call, namespace)
-                if call.tool == RETURN_ALIAS:
-                    bound = {RETURN_VALUE_FIELD: keyword[RETURN_VALUE_FIELD]}
-                else:
-                    bound = self.get_tool(call.tool)._args_kwargs_to_dict(*positional, **keyword)
-            except Exception as e:
-                call.exception = ToolAgentError(
-                    f"{label}: could not resolve or bind argument(s): {e!r}"
-                )
-                failed.append(call)
-                continue
-            survivors.append(call)
-            resolved.append(bound)
-
-        if failed:
-            self._record_failures(task, failed, executing=False)
-
-        task.pending[0] = survivors
-        task.resolved_args = resolved
+        """No-op: arguments are resolved inside ``run_statement``."""
         return task
 
     async def async_prepare(self, task: PlanActTask) -> PlanActTask:
-        """Direct passthrough -- ``prepare`` has no I/O of its own."""
+        """Direct passthrough to ``prepare``."""
         return self.prepare(task)
 
-    @staticmethod
-    def _drop_poisoned_calls(pending: list[list[ToolStatement]], poisoned: set[str]) -> None:
-        """
-        Remove, in place, every call from every batch in ``pending`` whose
-        ``args``/``kwargs`` reference (via ``extract_identifiers``) any name
-        in ``poisoned`` -- named or not. ``poisoned`` is a filter key
-        (``find_cascade_failures``'s own return contract), not a list of
-        calls to remove directly.
-        """
-        for batch in pending:
-            survivors = []
-            for call in batch:
-                refs = set(extract_identifiers(call.args)) | set(extract_identifiers(call.kwargs))
-                if not (refs & poisoned):
-                    survivors.append(call)
-            batch[:] = survivors
-
     # ------------------------------------------------------------------ #
-    # Execute prepared batch
+    # Act: run one batch
     # ------------------------------------------------------------------ #
-    async def _gather_batch_results(
-        self, batch: list[Any], resolved: list[dict[str, Any]],
-    ) -> list[Any]:
-        """Dispatch every dispatched call in ``batch`` concurrently via
-        ``asyncio.gather``; a non-dispatched (``RETURN_ALIAS``) entry's
-        result is already its resolved ``val``, no dispatch needed."""
-        coros: list[Any] = []
-        dispatch_map: dict[int, int] = {}
-        for i, call in enumerate(batch):
-            if is_dispatched(call):
-                dispatch_map[i] = len(coros)
-                tool = self.get_tool(call.tool)
-                coros.append(tool.async_invoke(resolved[i]))
-
-        gathered = await asyncio.gather(*coros, return_exceptions=True) if coros else []
-        return [
-            gathered[dispatch_map[i]] if i in dispatch_map else resolved[i][RETURN_VALUE_FIELD]
-            for i in range(len(batch))
-        ]
-
-    def _apply_batch_results(
-        self,
-        task: PlanActTask,
-        batch: list[Any],
-        resolved: list[dict[str, Any]],
-        raw_results: list[Any],
-    ) -> PlanActTask:
-        """
-        Shared post-gather bookkeeping for ``act``/``async_act``:
-
-        1. Partition ``raw_results`` into failures (a dispatched call whose
-           result is a ``BaseException``; ``call.exception`` is set) and
-           successes.
-        2. Successes join ``task.completed``; each named result is bound, and
-           a ``RETURN_ALIAS`` success sets ``generated_response`` and
-           ``complete``.
-        3. Bound names are written to ``task.context`` in one
-           ``_write_context`` (creating new variables), before the failure
-           branch so a partly failed batch keeps its successes.
-        4. Failures go through ``_record_failures``.
-        5. Pop the batch; if ``task.pending`` is now empty and the task is not
-           complete, ``_check_plan_exhausted`` raises.
-        """
-        failed: list[ToolStatement] = []
-        bound: dict[str, Any] = {}
-        for call, kwargs, raw in zip(batch, resolved, raw_results):
-            if is_dispatched(call) and isinstance(raw, BaseException):
-                call.exception = raw
-                failed.append(call)
-                continue
-            task.completed.append(call)
-            if call.tool != RETURN_ALIAS:
-                call.result = raw
-                unwrapped = raw.result
-            else:
-                unwrapped = raw
-            if call.identifier is not None:
-                bound[call.identifier] = unwrapped
-            if call.tool == RETURN_ALIAS:
-                task.generated_response = kwargs[RETURN_VALUE_FIELD]
-                task.complete = True
-
-        self._write_context(task, bound, create=True)
-
-        if failed:
-            self._record_failures(task, failed, executing=True)
-
-        task.pending.pop(0)
-        task.resolved_args = []
-        self._check_plan_exhausted(task)
-        return task
-
-    def _check_plan_exhausted(self, task: PlanActTask) -> None:
-        """
-        Raise iff ``task.pending`` has drained (no batches left, empty or
-        otherwise) and ``task.complete`` is still ``False`` -- the return
-        call never executed, whether because it failed directly or was
-        cascade-skipped via a failed dependency. Shared by ``act``'s
-        no-op branch (below -- a batch that cascade-filtering emptied out
-        entirely, including the return call's own isolated batch, still
-        needs this check once it's popped) and the tail of
-        ``_apply_batch_results`` above.
-        """
-        if not task.pending and not task.complete:
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: plan finished without "
-                "producing a return value -- the return call either failed "
-                "directly or depended on a call that failed. Failures:\n"
-                f"{render_failed_as_json(task.failed_statements)}"
-            )
-
     def act(self, task: PlanActTask) -> PlanActTask:
         """
-        Execute the currently prepared batch, or consume a batch that
-        cascade-filtering emptied out entirely before it ever reached
-        dispatch. Without popping it here, `prepare()` would keep
-        re-processing the same now-empty batch forever.
+        Run the next batch, commit it, then recover or conclude.
+
+        1. Nothing pending (an empty or drained plan): finish with ``None``.
+        2. Pop the next batch and run it against one snapshot of the context:
+           a batch of one inline on the caller's thread, a larger batch on a
+           thread pool (one worker per statement, results in batch order);
+           every statement of the batch runs even after a failure.
+        3. Commit the results; a failure recovers, a clean batch concludes.
         """
-        if not task.resolved_args:
-            if task.pending and not task.pending[0]:
-                task.pending.pop(0)
-            self._check_plan_exhausted(task)
+        if not task.pending:
+            self._finish(task)
             return task
 
-        batch = task.pending[0]
-        resolved = task.resolved_args
-        raw_results = run_coro_sync(self._gather_batch_results(batch, resolved))
-        return self._apply_batch_results(task, batch, resolved, raw_results)
+        batch = task.pending.pop(0)  # STATE
+        namespace = self._namespace(task)
+        tools = self._dispatch_tools
+        # RULE: every statement of the batch runs even if one fails (a step's
+        # Exception is already a failed step); results stay in batch order
+        if len(batch) == 1:
+            results = [run_statement(batch[0], namespace, tools)]
+        else:
+            # NOTE: one worker per statement, so the pool is never smaller than the batch
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                results = list(pool.map(lambda s: run_statement(s, namespace, tools), batch))
+
+        failed = self._commit(task, results)
+        if failed:
+            self._recover(task, failed)
+        else:
+            self._conclude(task, results)
+        return task
 
     async def async_act(self, task: PlanActTask) -> PlanActTask:
-        """Async mirror of ``act`` -- same empty-batch consumption fix."""
-        if not task.resolved_args:
-            if task.pending and not task.pending[0]:
-                task.pending.pop(0)
-            self._check_plan_exhausted(task)
+        """Same as ``act``, but the batch runs concurrently under ``gather``."""
+        if not task.pending:
+            self._finish(task)
             return task
 
-        batch = task.pending[0]
-        resolved = task.resolved_args
-        raw_results = await self._gather_batch_results(batch, resolved)
-        return self._apply_batch_results(task, batch, resolved, raw_results)
+        batch = task.pending.pop(0)  # STATE
+        namespace = self._namespace(task)
+        tools = self._dispatch_tools
+        results = list(await asyncio.gather(
+            *(async_run_statement(statement, namespace, tools) for statement in batch)
+        ))
 
-    # ------------------------------------------------------------------ #
-    # Record / result construction
-    # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: PlanActTask) -> ToolAgentRecord:
-        """
-        Assemble a completed ``ToolAgentRecord`` from a finished
-        ``PlanActTask``. No agent-level global blackboard to persist into
-        -- each record owns its own calls outright.
-        """
-        return ToolAgentRecord(
-            **self._record_base_fields(task),
-            statements=tuple(task.completed),
-            failed_statements=tuple(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-        )
+        failed = self._commit(task, results)
+        if failed:
+            self._recover(task, failed)
+        else:
+            self._conclude(task, results)
+        return task
+
+    def _recover(self, task: PlanActTask, failed: list[Statement]) -> None:
+        """A batch failed: drop the rest of the plan, then raise or grant a repair round."""
+        task.pending.clear()  # STATE: the rest of the plan is never shown or recorded
+        task.round_failures = list(failed)  # STATE
+        # RULE: repairs spent -> raise, chained from the first failed step's error
+        if task.repair_rounds_used >= self._replanning_limit:
+            error = next(s for s in failed[0].steps if s.status == "failed").error
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: statement failed and no "
+                f"repair is available (replanning_limit={self._replanning_limit}): "
+                f"{render_statements(failed)}"
+            ) from error
+        task.repair_rounds_used += 1  # STATE; NEXT: think plans again
+
+    def _conclude(self, task: PlanActTask, results: Sequence[Statement]) -> None:
+        """A clean batch: a ``return`` finishes with its value, a drained plan with ``None``."""
+        for statement in results:
+            if statement.kind == "return":
+                self._finish(task, statement.value)
+                return
+        if not task.pending:
+            self._finish(task)
+        # NEXT: otherwise the next act runs the next batch
+
+    def _finish(self, task: PlanActTask, value: Any = None) -> None:
+        """Set the response (``None`` when no ``return`` ran) and complete the task."""
+        task.generated_response = value  # STATE
+        task.complete = True  # STATE

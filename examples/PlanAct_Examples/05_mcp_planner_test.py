@@ -4,8 +4,6 @@ PlanActAgent planning against a local MCP server.
 
 Expected local MCP server location (URL):
   http://localhost:8000/mcp
-
-Updated to use PlanActAgent (formerly PlannerAgent).
 """
 from atomic_agentic.agents import PlanActAgent
 from atomic_agentic.mcp import MCPClientHub
@@ -20,10 +18,11 @@ planner = PlanActAgent(
     name="MCP_Agent",
     description="Creates plans utilizing our sample MCP server",
     llm_engine=llm_engine,
+    replanning_limit=2,
 )
 
 # Register all tools from MCP server (bulk discover via a hub entry in the list).
-planner.register_tools(
+planner.toolbox.register_tools(
     [MCPClientHub("http://localhost:8000/mcp", "streamable_http")]
 )
 

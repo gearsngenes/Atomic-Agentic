@@ -1,120 +1,103 @@
 """
-ReActAgent: Iterative LLM Actor with Per-Step Reactive Planning
+ReActAgent: one Python statement per round.
 
-Generates, resolves, and dispatches exactly one registered-tool call per
-round via provider-native structured output (``REACT_OUTPUT_SCHEMA``),
-observes the result, and repeats until the model calls the registered
-``return`` tool. Design lineage: mirrors ``PlanActAgent``'s own
-``$name``-sigil machinery (``utils/sigils.py``, reused directly) collapsed to
-a single call per round instead of a whole batched plan -- the per-step
-sibling to ``PlanActAgent``'s one-shot multi-call plan. See
-``agents/planact.py``'s own module docstring for the shared design lineage
-this mirrors.
+Each round the model writes a statement in a fenced ``python`` block; only the
+first statement is used (later ones are dropped and logged, never
+regenerated). The agent vets it, runs it, commits it and shows the outcome next
+round (the statements completed so far, and the last statement's failure if it
+failed); the run ends when a ``return`` runs. A cousin of ``PlanActAgent`` (one
+generated plan, many statements) that shares the statement core
+(``utils/statements.py``) and ``ToolAgent``'s ``_reject_draft`` and ``_commit``,
+collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
+commits, then recovers or concludes.
 
-Values live in ``task.context``: pre-existing context variables are
-referenced as ``$name``, and each successful call's ``result_name`` (or an
-auto-assigned ``__rN__``) is written there, so the next round sees the
-observation as an ordinary context entry in the runtime-context block. The
-steps block shows only the call log and the last failure, never values.
+Statement forms: a bare ``call(...)``, ``x = <expression>``, ``return`` and
+``return <expression>``. An expression may contain calls (a registered tool,
+an allowed builtin, a method on any value) anywhere, including inside other
+calls, alongside literals, names, subscripts, attribute reads, container
+literals, f-strings, binary and unary operators, ``not`` and comparisons.
+``and``/``or``, ternaries, comprehensions, lambdas, ``await`` and control flow
+are rejected.
 
-Distinguishing features relative to ``PlanActAgent``:
-- ``return`` is an ordinary, really-dispatched tool call (``return_tool``,
-  registered under its own bare name) -- never a synthesized,
-  non-dispatched ``RETURN_ALIAS`` sentinel, and ``act()``/``async_act()``
-  never gate *dispatch* on ``is_dispatched`` (every call, including
-  ``return``, is always actually invoked). That claim is scoped to dispatch
-  specifically: ``RETURN_TOOL_NAME`` and ``RETURN_ALIAS`` are the identical
-  literal string ``"return"`` (`constants/agents.py`), so anywhere else
-  ``is_dispatched`` is consulted for *accounting* purposes (see
-  ``result_payload_from_task`` below), a real, successful ``return`` call
-  is still indistinguishable from the sentinel and gets excluded --
-  correctly, per ``ToolUsageRecord.call_count``'s own "non-return
-  executions" contract, but via the same string coincidence, not a
-  deliberate discriminator.
-- ``think()`` owns validation AND argument resolution in one retry loop;
-  ``prepare()`` is a documented no-op. Exactly one call is generated per
-  round and every value it may reference already exists at generation time,
-  so a bad resolution (an unbound reference, a value of the wrong type for
-  the target tool) is cheap regeneration feedback -- no round and no
-  tool-call budget is spent on it.
-- No batching, no gathering, no cascade machinery -- exactly one call is
-  dispatched per round, and a tolerated failure (``fail_fast=False``) is
-  simply information the model sees and redirects around next round.
+A statement's calls are steps that run in order within the round, innermost
+first and left to right; every call runs, nothing short-circuits. Hoisted
+results live in a per-statement scratch namespace and never reach the context.
+A bare call's value is discarded (assign it to keep it). A failure stops the
+statement: the steps already run keep their results in the recorded failed
+statement, the rest stay not run.
+
+Budget: ``statements_limit`` (default ``20``; ``None`` is unbounded) counts
+rounds. A statement that ran or failed costs one round; a regeneration is free.
+The last available statement must be a ``return`` (any ``return``, calls inside
+it allowed): anything else on the last round is rejected and regenerated, up to
+``regeneration_limit``, then raised. With ``statements_limit=None`` there is no
+forced return and no exhaustion check.
+
+Failure: a draft that does not parse, check or fit the last-round rule costs a
+regeneration before anything runs. A statement that fails at run time is
+recorded and shown to the model next round; with no round left the run raises a
+``ToolAgentError`` chained from the failed step's error (so the only way to run
+out of rounds without an answer is the last ``return`` failing).
+
+Sync and async: ``act`` runs the statement natively on the caller's thread
+(``run_statement``); ``async_act`` awaits ``async_run_statement``. Nothing else
+differs.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Iterable
-from typing import Any, Callable, ClassVar, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from .toolagent import ToolAgent
-from ..constants.prompts import DEFAULT_PRE_INVOKE, REACT_PROMPT
-from .tools import make_dict, make_sequence, return_tool
-from ..constants.agents import RETURN_TOOL_NAME
+from ..a2a import A2AClientHub
+from ..constants.prompts import (
+    DEFAULT_PRE_INVOKE,
+    LAST_STATEMENT_ISSUE,
+    LAST_STATEMENT_NOTICE,
+    NOTHING_COMPLETED,
+    REACTOR_PROMPT,
+    STATEMENT_COMPLETED_HEADING,
+    STATEMENT_DIRECTIVE,
+    STATEMENT_FAILED_HEADING,
+    STATEMENT_REJECTION_NOTICE,
+    STATEMENT_RETRY_DIRECTIVE,
+    STATEMENTS_REMAINING_LINE,
+)
+from ..exceptions import BlackboardParseError, ToolAgentError
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
-from ..exceptions import ToolAgentError, ToolInvocationError
 from ..mcp import MCPClientHub
-from ..a2a import A2AClientHub
-from ..models.agents.blackboard_models import ToolStatement
+from ..models.agents.statement_models import Statement
+from ..models.agents.records import LLMRecord, ToolAgentRecord
 from ..models.agents.tasks import ReActTask
-from ..models.agents.records import ToolAgentRecord, LLMRecord
-from ..utils.agents import resolve_statement_args
-from ..utils.sigils import (
-    build_react_schema,
-    parse_react_call,
-    render_completed_as_json,
-    render_failed_as_json,
-    translate_calls,
+from ..utils.statements import (
+    async_run_statement,
+    check_statements,
+    compile_statements,
+    render_statement_failure,
+    render_statements,
+    run_statement,
 )
 
 logger = logging.getLogger(__name__)
 
 
-# --------------------------------------------------------------------------- #
-# ReAct Agent
-# --------------------------------------------------------------------------- #
 class ReActAgent(ToolAgent):
     """
-    Iterative agent with reactive step-by-step planning (ReAct-style
-    architecture): one call generated, resolved, and dispatched per round,
-    observed before the next round's decision.
+    Iterative agent that runs one Python statement per round (see the module
+    docstring for the grammar, the rounds budget and the failure rules).
 
-    Advantages
-    ~~~~~~~~~~
-    - Fully adaptive: each step can react to prior tool results, including
-      failures -- ``fail_fast=False`` (this family's own default) makes a
-      failure simply a redirect signal, not an abort.
-    - Schema-guaranteed shape: ``output_structure`` strict mode makes a
-      malformed-shape generation structurally impossible.
-
-    Limitations
-    ~~~~~~~~~~~
-    - Higher latency: one LLM call per step, no concurrency.
-    - Step quality depends on the model's ability to select the next best
-      action from the rendered history alone.
-    - ``tool_calls_limit=None`` removes the only run-level stop: nothing else
-      ends a run whose model never calls ``return`` (``regeneration_limit``
-      restarts each round, so it does not bound the run). The default is 25;
-      pass ``None`` only when the model is trusted to finish.
+    ``statements_limit`` is this family's budget (``None`` or an int >= 1,
+    mutable); ``regeneration_limit`` bounds how often one round's invalid draft
+    may be regenerated. Tool registration, ``instructions``, shared rendering,
+    ``_reject_draft`` and ``_commit`` are inherited from ``ToolAgent``.
     """
 
-    # A class attribute (active before __init__ runs) — return_tool plus the
-    # two composite-value-building utility tools this family's schema text
-    # tells the model to use. Reserved so no caller can register a different
-    # tool under any of these ids, or remove/replace them once seeded.
-    _RESERVED_TOOL_NAMES: ClassVar[frozenset[str]] = frozenset(
-        {RETURN_TOOL_NAME, "make_sequence", "make_dict"}
-    )
-
-    # This family's $name-sigil grammar (utils/sigils.py): context entries
-    # render as "$name", history labels as "$task_result_i".
-    _CONTEXT_NAME_PREFIX: str = "$"
-
     _TASK_CLS = ReActTask
-    TOOL_INSTRUCTIONS = REACT_PROMPT
+    TOOL_INSTRUCTIONS = REACTOR_PROMPT
+    _REJECTION_NOTICE = STATEMENT_REJECTION_NOTICE
 
     def __init__(
         self,
@@ -132,37 +115,21 @@ class ReActAgent(ToolAgent):
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
-        tool_calls_limit: Optional[int] = 25,
+        statements_limit: Optional[int] = 20,
         regeneration_limit: int = 5,
-        fail_fast: bool = False,
     ) -> None:
         """
-        Every parameter except ``fail_fast`` forwards verbatim to
-        ``ToolAgent.__init__`` (``instructions`` is the optional standing
-        user guidance, framed into the system message by the base class).
-        There are no constants: pre-existing values are context variables
-        (remembered on the conversation, bound from inputs, or runtime).
-        There is no ``tool_concurrency_limit`` parameter: exactly one call is
-        dispatched per round, so the base's limit is fixed at ``1``.
-        ``fail_fast`` has no shared home on ``ToolAgent`` (see the
-        ``fail_fast`` property below) -- validated and stored locally
-        instead. Two defaults deliberately diverge from ``ToolAgent``'s own:
-        ``tool_calls_limit`` defaults to ``25`` (not ``None`` -- this family
-        has no second round-ceiling knob the way ``ScriptActAgent`` has
-        ``replanning_limit``, so an unbounded default would have zero
-        structural backstop), and ``fail_fast`` defaults to ``False`` (not
-        ``True`` -- redirecting on failure is this family's entire reason
-        for existing; a caller who genuinely wants one failure to be fatal
-        can still pass ``fail_fast=True`` explicitly).
+        Everything forwards to ``ToolAgent.__init__`` (one statement runs per
+        round, so there is no concurrency knob); ``statements_limit`` is
+        validated through its setter. There is no ``fail_fast``,
+        ``tool_calls_limit`` or ``replanning_limit``.
         """
         super().__init__(
             name=name,
             description=description,
             llm_engine=llm_engine,
             record_enabled=record_enabled,
-            tool_calls_limit=tool_calls_limit,
             regeneration_limit=regeneration_limit,
-            tool_concurrency_limit=1,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,
@@ -174,410 +141,224 @@ class ReActAgent(ToolAgent):
             instructions=instructions,
         )
 
-        if not isinstance(fail_fast, bool):
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: fail_fast must be a bool."
-            )
-        self._fail_fast = fail_fast
+        self.statements_limit = statements_limit
 
-        # Seeded directly, bypassing register_tool -- all three are reserved
-        # (self._RESERVED_TOOL_NAMES), and register_tool now rejects any
-        # attempt to register something under a reserved id, including this
-        # one. return_tool's own bare name already equals RETURN_TOOL_NAME;
-        # naming it explicitly here decouples seeding from that incidental
-        # fact.
-        self._seed_reserved_tool(return_tool, RETURN_TOOL_NAME)
-        self._seed_reserved_tool(make_sequence, "make_sequence")
-        self._seed_reserved_tool(make_dict, "make_dict")
-
+    # ------------------------------------------------------------------ #
+    # Mutable knob
+    # ------------------------------------------------------------------ #
     @property
-    def fail_fast(self) -> bool:
-        """
-        A failure with ``fail_fast=True`` raises immediately, aborting the
-        run. With ``fail_fast=False`` (this family's own default) it is
-        recorded and the model sees it next round to redirect around --
-        this family's entire reason for existing. Declared directly on
-        this class -- not shared with ``PlanActAgent``, whose own
-        ``fail_fast`` governs a whole batch's cascade behavior, not a
-        single per-round call.
-        """
-        return self._fail_fast
+    def statements_limit(self) -> Optional[int]:
+        """Rounds one invoke may spend: a statement that ran or failed costs
+        one, a regeneration is free. ``None`` is unbounded (no forced return,
+        no exhaustion check). Mutable."""
+        return self._statements_limit
+
+    @statements_limit.setter
+    def statements_limit(self, value: Optional[int]) -> None:
+        if value is not None and (type(value) is not int or value < 1):
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: statements_limit "
+                f"must be None or an int >= 1; got {value!r}."
+            )
+        self._statements_limit = value
 
     def to_dict(self) -> dict[str, Any]:
-        """Extends ``ToolAgent.to_dict()`` with this class's own ``fail_fast``."""
+        """Extends ``ToolAgent.to_dict()`` with ``statements_limit``."""
         d = super().to_dict()
-        d["fail_fast"] = self._fail_fast
+        d["statements_limit"] = self._statements_limit
         return d
 
     # ------------------------------------------------------------------ #
-    # Rendering
+    # Render hooks
     # ------------------------------------------------------------------ #
     def _render_steps(self, task: ReActTask) -> str:
-        """
-        The call log: every call completed so far as wire-schema JSON and,
-        only when the last call failed, that one failed call with its error.
-        ``""`` on round 1 (nothing completed, no failure), so the base emits
-        no steps block. Values are not rendered here; they are in the
-        runtime-context block.
-
-        Only the single most recent failure is shown, never the accumulated
-        history: ``task.last_call_failed`` answers "is there anything to
-        react to" precisely (False the instant a later call succeeds), so
-        the render is gated on it, not on ``failed_statements`` being
-        non-empty.
-        """
-        if not task.completed and not task.last_call_failed:
+        """Round one has no steps block; later rounds show the completed
+        statements' sources and, after a failure, that failure. Values are in
+        the runtime-context block, not here."""
+        if not task.completed and not task.round_failures:
             return ""
-        completed = render_completed_as_json(task.completed) or "(nothing completed yet)"
-        steps = f"# STEPS COMPLETED SO FAR:\n{completed}"
-        if task.last_call_failed:
+        completed = "\n".join(statement.source for statement in task.completed)
+        steps = f"{STATEMENT_COMPLETED_HEADING}\n{completed or NOTHING_COMPLETED}"
+        if task.round_failures:
             steps += (
-                "\n\n# YOUR LAST CALL FAILED:\n"
-                f"{render_failed_as_json([task.failed_statements[-1]])}"
+                f"\n\n{STATEMENT_FAILED_HEADING}\n"
+                f"{render_statement_failure(task.round_failures[0])}"
             )
         return steps
 
     def _render_directive(self, task: ReActTask) -> str:
-        """
-        The closing instruction: the next-call request (with failure wording
-        after a tolerated failure), then the live remaining-budget line when
-        a limit is set. Recomputed every round, since the figure depletes.
-        Enforcement itself is structural (the schema enum narrows to
-        ``return`` only at the boundary, see ``_run_step_retry_loop``); the
-        text only lets the model see it coming.
-        """
-        base = (
-            "Produce the NEXT BEST single tool call for the current task, "
-            "or call the return tool if the task is complete."
-        )
+        """The next-statement request (failure wording after a failure), then
+        the live statements-remaining line when a limit is set."""
         directive = (
-            "Your last call failed -- see YOUR LAST CALL FAILED above for "
-            f"why. Adjust your approach. {base}"
-            if task.last_call_failed
-            else base
+            STATEMENT_RETRY_DIRECTIVE.format(directive=STATEMENT_DIRECTIVE)
+            if task.round_failures
+            else STATEMENT_DIRECTIVE
         )
-        limit = self.tool_calls_limit
-        if limit is not None:
-            remaining = max(limit - task.tool_calls_used, 0)
-            line = f"Tool calls remaining: {remaining} of {limit}."
-            if remaining == 0:
-                line += " Only the return tool is available now."
-            directive += f"\n\n{line}"
+        remaining = self._statements_remaining(task)
+        if remaining is not None:
+            directive += "\n\n" + STATEMENTS_REMAINING_LINE.format(
+                remaining=remaining, limit=self._statements_limit
+            )
+            if remaining == 1:
+                directive += LAST_STATEMENT_NOTICE
         return directive
 
     # ------------------------------------------------------------------ #
-    # Generation (think())
+    # Think: draft one statement
     # ------------------------------------------------------------------ #
-    def _process_generation_output(
-        self, raw_output: dict[str, Any], task: ReActTask,
-    ) -> tuple[ToolStatement, dict[str, Any]] | str:
-        """
-        Pure-computation validate-and-resolve callback for the step retry
-        loop: parse (``parse_react_call``, raw JSON -> draft), translate
-        (``translate_calls``, draft -> validated ``ToolStatement`` against
-        the names in ``task.context``, the registered tool ids and the remaining
-        tool-call budget),
-        then attempt argument resolution against the context values -- the
-        one failure category ``translate_calls`` structurally can't catch (a
-        resolved value's real type mismatching the target tool's parameter
-        contract). Returns ``(call, resolved_kwargs)`` on success, or a
-        feedback string describing the problem on failure.
-        """
-        draft = parse_react_call(raw_output)
-
-        remaining_budget = (
-            None if self._tool_calls_limit is None
-            else self._tool_calls_limit - task.tool_calls_used
-        )
-        context_names = frozenset(task.context)
-        readonly_names = frozenset(n for n, v in task.context.items() if v.readonly)
-        issues, calls = translate_calls(
-            [draft], remaining_budget, context_names, readonly_names,
-            frozenset(self._toolbox),
-        )
-
-        if issues:
-            issues_msg = "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-            logger.debug(f"ReActAgent.{self.name}: step rejected, issues:\n{issues_msg}")
-            return issues_msg
-
-        call = calls[0]
-        try:
-            namespace = {n: v.value for n, v in task.context.items()}
-            positional, keyword = resolve_statement_args(call, namespace)
-            tool = self.get_tool(call.tool)
-            resolved = tool._args_kwargs_to_dict(*positional, **keyword)
-        except Exception as e:
-            # Fed back to the model as regeneration feedback; the traceback is
-            # kept at DEBUG so a genuine framework bug is not lost.
-            logger.debug(
-                f"ReActAgent.{self.name}: could not resolve or bind step", exc_info=True
-            )
-            label = call.identifier if call.identifier is not None else "(unassigned)"
-            return f"{label}: could not resolve or bind argument(s): {e!r}"
-
-        return call, resolved
-
-    def _run_step_retry_loop(self, *, task: ReActTask) -> tuple[ToolStatement, dict[str, Any]]:
-        """
-        Render, compute the schema's tool set, call the engine (with
-        ``output_structure``), record the attempt, validate+resolve via
-        ``_process_generation_output``, and retry with injected feedback on
-        failure until success or the regeneration budget
-        (``self._regeneration_limit``, counted per
-        generation; ``task.regenerations_used`` keeps the run total) is exhausted. Mirrors ``PlanActAgent``'s
-        own ``DEBUG``-level logging of every raw generated step (see
-        ``_process_generation_output`` for the matching rejected-issues log).
-        """
-        additional_messages: list[dict[str, str]] = []
-        rejections = 0
-
-        while True:
-            messages = self.render_task(task, additional_messages=additional_messages)
-
-            tool_names = (
-                [RETURN_TOOL_NAME]
-                if (
-                    self._tool_calls_limit is not None
-                    and task.tool_calls_used >= self._tool_calls_limit
-                )
-                else self._toolbox.keys()
-            )
-            schema = build_react_schema(tool_names)
-
-            engine_result = self._llm_engine.invoke(
-                {"messages": messages, "output_structure": schema}
-            )
-            raw_output: dict[str, Any] = engine_result.result
-            logger.debug(
-                f"ReActAgent.{self.name}: generated step:\n{json.dumps(raw_output, indent=2)}"
-            )
-
-            task.llm_records.append(LLMRecord(
-                messages=list(task.task_messages),
-                llm_result=engine_result,
-            ))
-
-            result = self._process_generation_output(raw_output, task)
-            if isinstance(result, str):
-                if rejections >= self._regeneration_limit:
-                    raise ToolAgentError(
-                        f"{type(self).__name__}.{self.name}: regeneration budget "
-                        f"exhausted after {rejections + 1} attempt(s). "
-                        f"Last feedback: {result}"
-                    )
-                additional_messages = [
-                    {"role": "assistant", "content": json.dumps(raw_output)},
-                    {"role": "user", "content": (
-                        f"Your step could not be used:\n\n{result}\n\n"
-                        "Produce a corrected step."
-                    )},
-                ]
-                rejections += 1
-                task.regenerations_used += 1
-                continue
-
-            return result
-
-    async def _arun_step_retry_loop(self, *, task: ReActTask) -> tuple[ToolStatement, dict[str, Any]]:
-        """Async mirror of ``_run_step_retry_loop``, using
-        ``async_invoke`` for the engine call. Same regeneration-budget
-        check, feedback-message construction, and ``DEBUG``-level logging
-        of every raw generated step."""
-        additional_messages: list[dict[str, str]] = []
-        rejections = 0
-
-        while True:
-            messages = self.render_task(task, additional_messages=additional_messages)
-
-            tool_names = (
-                [RETURN_TOOL_NAME]
-                if (
-                    self._tool_calls_limit is not None
-                    and task.tool_calls_used >= self._tool_calls_limit
-                )
-                else self._toolbox.keys()
-            )
-            schema = build_react_schema(tool_names)
-
-            engine_result = await self._llm_engine.async_invoke(
-                {"messages": messages, "output_structure": schema}
-            )
-            raw_output: dict[str, Any] = engine_result.result
-            logger.debug(
-                f"ReActAgent.{self.name}: generated step:\n{json.dumps(raw_output, indent=2)}"
-            )
-
-            task.llm_records.append(LLMRecord(
-                messages=list(task.task_messages),
-                llm_result=engine_result,
-            ))
-
-            result = self._process_generation_output(raw_output, task)
-            if isinstance(result, str):
-                if rejections >= self._regeneration_limit:
-                    raise ToolAgentError(
-                        f"{type(self).__name__}.{self.name}: regeneration budget "
-                        f"exhausted after {rejections + 1} attempt(s). "
-                        f"Last feedback: {result}"
-                    )
-                additional_messages = [
-                    {"role": "assistant", "content": json.dumps(raw_output)},
-                    {"role": "user", "content": (
-                        f"Your step could not be used:\n\n{result}\n\n"
-                        "Produce a corrected step."
-                    )},
-                ]
-                rejections += 1
-                task.regenerations_used += 1
-                continue
-
-            return result
-
     def think(self, task: ReActTask) -> ReActTask:
         """
-        Generate and validate this round's single call, without dispatching
-        it. Stashes the resolved decision onto ``task.generated_step``/
-        ``task.resolved_args`` for ``act()`` to run.
+        Produce this round's validated statement without running it.
+
+        1. Draft, vet and regenerate until a statement is accepted.
+        2. Clear ``round_failures`` (after acceptance: rendering reads it).
+        3. Clear ``task_messages`` for the next round.
         """
-        call, resolved = self._run_step_retry_loop(task=task)
-        task.generated_step = call
-        task.resolved_args = resolved
-        task.task_messages.clear()
+        task.statement = self._next_statement(task)  # STATE: the accepted statement
+        task.round_failures = []  # STATE: after acceptance, because rendering reads it
+        task.task_messages.clear()  # STATE: the next round builds its own frame
         return task
 
     async def async_think(self, task: ReActTask) -> ReActTask:
-        """Async mirror of ``think``, using ``_arun_step_retry_loop``."""
-        call, resolved = await self._arun_step_retry_loop(task=task)
-        task.generated_step = call
-        task.resolved_args = resolved
-        task.task_messages.clear()
+        """Async mirror of ``think``."""
+        task.statement = await self._anext_statement(task)  # STATE: the accepted statement
+        task.round_failures = []  # STATE: after acceptance, because rendering reads it
+        task.task_messages.clear()  # STATE: the next round builds its own frame
         return task
 
-    # ------------------------------------------------------------------ #
-    # Prepare (no-op for this family)
-    # ------------------------------------------------------------------ #
+    def _next_statement(self, task: ReActTask) -> Statement:
+        """Draft, vet, regenerate on rejection, return the accepted statement."""
+        rejections = 0
+        while True:
+            messages = self.render_task(task)
+            engine_result = self._llm_engine.invoke({"messages": messages})
+            task.llm_records.append(LLMRecord(
+                messages=list(task.task_messages), llm_result=engine_result,
+            ))
+
+            outcome = self._vet(engine_result.result, task)
+            if isinstance(outcome, Statement):
+                return outcome
+            self._reject_draft(task, engine_result.result, outcome, rejections)
+            rejections += 1
+
+    async def _anext_statement(self, task: ReActTask) -> Statement:
+        """Async mirror of ``_next_statement``."""
+        rejections = 0
+        while True:
+            messages = self.render_task(task)
+            engine_result = await self._llm_engine.async_invoke({"messages": messages})
+            task.llm_records.append(LLMRecord(
+                messages=list(task.task_messages), llm_result=engine_result,
+            ))
+
+            outcome = self._vet(engine_result.result, task)
+            if isinstance(outcome, Statement):
+                return outcome
+            self._reject_draft(task, engine_result.result, outcome, rejections)
+            rejections += 1
+
+    def _statements_remaining(self, task: ReActTask) -> Optional[int]:
+        """Rounds left, or ``None`` when ``statements_limit`` is ``None``."""
+        if self._statements_limit is None:
+            return None
+        return max(self._statements_limit - task.statements_used, 0)
+
+    def _vet(self, raw_text: str, task: ReActTask) -> Statement | str:
+        """Compile and check one statement: it, or issue text on rejection."""
+        # RULE: a parse error rejects the draft
+        try:
+            statements, dropped = compile_statements(
+                raw_text, limit=1, start_ordinal=task.statements_used,
+            )
+        except BlackboardParseError as e:
+            return str(e)
+        statement = statements[0]
+        if dropped:
+            logger.debug(
+                f"ReActAgent.{self.name}: ignored {dropped} statement(s) after the first"
+            )
+
+        # RULE: the last available statement must be a return
+        if self._statements_remaining(task) == 1 and statement.kind != "return":
+            return LAST_STATEMENT_ISSUE
+
+        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
+        # RULE: unknown names, bad bindings and readonly writes reject the draft
+        issues = check_statements(
+            [statement], self._toolbox, frozenset(task.context), readonly, None,
+        )
+        if issues:
+            return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
+        return statement
+
     def prepare(self, task: ReActTask) -> ReActTask:
-        """
-        Documented no-op -- all validation/resolution already happened
-        inside ``think()``'s own retry loop (see the module docstring for
-        why); nothing is deferred to this hook for this family. Unlike
-        ``PlanActAgent``, whose ``prepare()`` resolves a batch compiled by an
-        earlier ``think()`` call, this family's ``think()`` and ``prepare()``
-        are logically inseparable -- one call, resolved immediately.
-        """
+        """No-op: arguments are resolved inside ``run_statement``."""
         return task
 
     async def async_prepare(self, task: ReActTask) -> ReActTask:
-        """Direct passthrough -- ``prepare`` has no I/O of its own to
-        justify a thread offload."""
+        """Direct passthrough to ``prepare``."""
         return self.prepare(task)
 
     # ------------------------------------------------------------------ #
-    # Execute (act())
+    # Act: run the statement
     # ------------------------------------------------------------------ #
-    def _apply_call_result(
-        self, task: ReActTask, call: ToolStatement, raw_result: Any,
-    ) -> ReActTask:
-        """
-        Shared post-dispatch bookkeeping for ``act``/``async_act``.
-
-        A failure with ``fail_fast=True`` raises immediately (preserving
-        ``ToolInvocationError`` as-is, wrapping anything else in
-        ``ToolAgentError``); with ``fail_fast=False`` it is recorded into
-        ``task.failed_statements`` and ``task.last_call_failed`` is set, so
-        the model sees it next round and redirects -- no cascade machinery
-        of any kind. Every successful call, including a call to
-        ``return_tool``, is unwrapped and recorded identically -- there is
-        no synthesized, never-dispatched sentinel in this family to skip.
-
-        Two identifier normalizations happen on a successful call, before
-        it's appended to ``task.completed``: a ``return_tool`` call's
-        identifier is always forced to ``None`` (matches ``RETURN_ALIAS``'s
-        own always-``None`` convention on ``PlanActAgent`` -- a ``return``
-        call ends the task, so there is no later round for any
-        name of its to ever be referenced in); any other call whose
-        identifier is still ``None`` and whose real result isn't ``None``
-        gets auto-named ``__r{N}__`` (``N`` = count of successful calls
-        so far), so a result the model forgot to name stays referenceable
-        instead of becoming permanently unrecoverable the moment this round
-        ends -- this family has no lookahead across rounds the way a
-        one-shot planner does, so "forgot to name it" would otherwise never
-        be repairable.
-
-        A named result is written to ``task.context`` (creating the
-        variable, or updating a writable existing one); persistence follows
-        the normal destination rule.
-        """
-        if isinstance(raw_result, BaseException):
-            if self._fail_fast:
-                if isinstance(raw_result, ToolInvocationError):
-                    raise raw_result
-                raise ToolAgentError(
-                    f"{type(self).__name__}.{self.name}: tool call failed "
-                    f"for {call.tool!r} (identifier={call.identifier!r}): {raw_result}"
-                ) from raw_result
-
-            call.exception = raw_result
-            task.failed_statements.append(call)
-            task.last_call_failed = True
-        else:
-            call.result = raw_result
-            unwrapped = raw_result.result
-
-            if call.tool == RETURN_TOOL_NAME:
-                call.identifier = None
-            elif call.identifier is None and unwrapped is not None:
-                call.identifier = f"__r{len(task.completed)}__"
-
-            task.completed.append(call)
-            if call.identifier is not None:
-                self._write_context(task, {call.identifier: unwrapped}, create=True)
-            task.last_call_failed = False
-
-            if call.tool == RETURN_TOOL_NAME:
-                task.generated_response = unwrapped
-                task.complete = True
-
-        task.generated_step = None
-        task.resolved_args = None
-        return task
-
     def act(self, task: ReActTask) -> ReActTask:
         """
-        Dispatch this round's one resolved call for real -- no gathering,
-        no ``asyncio``/``run_coro_sync`` of any kind, since exactly one
-        call is ever dispatched per round.
+        Run this round's statement, commit it, then recover or conclude.
+
+        1. Run it against a snapshot of the context.
+        2. Clear ``task.statement``.
+        3. Commit the result (a batch of one); a failure recovers, a ``return``
+           concludes, anything else leaves the loop to think again.
         """
-        call = task.generated_step
-        resolved = task.resolved_args
-        tool = self.get_tool(call.tool)
-        try:
-            raw_result = tool.invoke(resolved)
-        except Exception as e:
-            raw_result = e
-        return self._apply_call_result(task, call, raw_result)
+        statement = run_statement(task.statement, self._namespace(task), self._dispatch_tools)
+        task.statement = None  # STATE
+
+        failed = self._commit(task, [statement])
+        if failed:
+            self._recover(task, failed)
+        elif statement.kind == "return":
+            self._conclude(task, statement)
+        return task
 
     async def async_act(self, task: ReActTask) -> ReActTask:
-        """Async mirror of ``act``."""
-        call = task.generated_step
-        resolved = task.resolved_args
-        tool = self.get_tool(call.tool)
-        try:
-            raw_result = await tool.async_invoke(resolved)
-        except Exception as e:
-            raw_result = e
-        return self._apply_call_result(task, call, raw_result)
+        """Same as ``act``, awaiting ``async_run_statement``."""
+        statement = await async_run_statement(
+            task.statement, self._namespace(task), self._dispatch_tools,
+        )
+        task.statement = None  # STATE
+
+        failed = self._commit(task, [statement])
+        if failed:
+            self._recover(task, failed)
+        elif statement.kind == "return":
+            self._conclude(task, statement)
+        return task
+
+    def _recover(self, task: ReActTask, failed: list[Statement]) -> None:
+        """The statement failed: show it next round, or raise if no round is left."""
+        task.round_failures = list(failed)  # STATE
+        # RULE: no rounds left -> raise, chained from the failed step's error
+        if self._statements_remaining(task) == 0:
+            error = next(s for s in failed[0].steps if s.status == "failed").error
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: statement failed and no "
+                f"statements remain (statements_limit={self._statements_limit}): "
+                f"{render_statements(failed)}"
+            ) from error
+        # NEXT: think plans again and shows round_failures
+
+    def _conclude(self, task: ReActTask, statement: Statement) -> None:
+        """A ``return`` ran: its value is the response."""
+        task.generated_response = statement.value  # STATE
+        task.complete = True  # STATE
 
     # ------------------------------------------------------------------ #
-    # Record / result construction
+    # Record construction
     # ------------------------------------------------------------------ #
     def _build_record_from_task(self, task: ReActTask) -> ToolAgentRecord:
-        """
-        Assemble a completed ``ToolAgentRecord`` from a finished
-        ``ReActTask``. Mirrors ``PlanActAgent._build_record_from_task``
-        exactly -- no agent-level global blackboard to persist into.
-        """
+        """Assemble the completed ``ToolAgentRecord`` from a finished task."""
         return ToolAgentRecord(
             **self._record_base_fields(task),
             statements=tuple(task.completed),

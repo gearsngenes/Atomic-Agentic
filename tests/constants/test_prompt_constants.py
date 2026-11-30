@@ -6,15 +6,57 @@ import pytest
 
 import atomic_agentic.constants.agents as agent_constants
 import atomic_agentic.constants.prompts as prompt_constants
-from atomic_agentic.constants.agents import ALLOWED_PY_BUILTINS, FRAME_SUBJECTS
+from atomic_agentic.constants.agents import (
+    ALLOWED_ATTR_METHODS,
+    ALLOWED_PY_BUILTINS,
+    FRAME_SUBJECTS,
+)
 from atomic_agentic.constants.prompts import (
     BUILTINS_PREAMBLE,
     DEFAULT_INSTRUCTIONS,
+    LAST_STATEMENT_NOTICE,
+    PLAN_COMPLETED_HEADING,
+    PLAN_REJECTION_NOTICE,
+    PLAN_ROUND_HEADING,
+    STATEMENT_COMPLETED_HEADING,
+    STATEMENT_FAILED_HEADING,
+    STATEMENT_REJECTION_NOTICE,
     DEFAULT_PRE_INVOKE,
     DEFAULT_THINKING_INSTRUCTIONS,
+    ONESHOT_PLANNER_PROMPT,
+    REACTOR_PROMPT,
     REPLY_DIRECTIVE,
     STOP_EARLY_PROMPT_SECTION,
     THINKING_DIRECTIVE,
+)
+from dataclasses import replace
+
+from atomic_agentic.exceptions import ToolInvocationError
+from atomic_agentic.utils.rendering import elide_markers
+from atomic_agentic.utils.script import parse_statement
+from atomic_agentic.utils.statements import render_statement_failure
+
+ROUND_MESSAGE_NAMES = (
+    "PLAN_REJECTION_NOTICE",
+    "STATEMENT_REJECTION_NOTICE",
+    "PLAN_DIRECTIVE",
+    "PLAN_LIMIT_LINE",
+    "PLAN_REPAIR_DIRECTIVE",
+    "PLAN_REPAIR_REMAINING",
+    "STATEMENT_DIRECTIVE",
+    "STATEMENT_RETRY_DIRECTIVE",
+    "STATEMENTS_REMAINING_LINE",
+    "LAST_STATEMENT_NOTICE",
+    "LAST_STATEMENT_ISSUE",
+    "PLAN_COMPLETED_HEADING",
+    "PLAN_ROUND_HEADING",
+    "STATEMENT_COMPLETED_HEADING",
+    "STATEMENT_FAILED_HEADING",
+    "NOTHING_COMPLETED",
+    "FAILED_STATEMENT_NOTE",
+    "FAILED_SUBSTEP_NOTE",
+    "RAN_SUBSTEPS_NOTE",
+    "RAN_SUBSTEP_ITEM",
 )
 
 EXPECTED_NAMES = {
@@ -28,9 +70,9 @@ EXPECTED_NAMES = {
     "DEFAULT_INSTRUCTIONS",
     "DEFAULT_THINKING_INSTRUCTIONS",
     "DEFAULT_PRE_INVOKE",
-    "PLANNER_PROMPT",
-    "REACT_PROMPT",
     "ONESHOT_PLANNER_PROMPT",
+    "REACTOR_PROMPT",
+    *ROUND_MESSAGE_NAMES,
 }
 
 
@@ -54,11 +96,104 @@ class TestModuleSurface:
             importlib.import_module("atomic_agentic.agents.prompts")
 
 
+class TestRoundMessages:
+    def test_round_messages_are_strings_in_all(self) -> None:
+        for name in ROUND_MESSAGE_NAMES:
+            assert name in prompt_constants.__all__
+            assert isinstance(getattr(prompt_constants, name), str), name
+
+    def test_tools_preamble_says_tools_not_actions(self) -> None:
+        assert "tools you can call" in prompt_constants.TOOLS_PREAMBLE
+        assert "action" not in prompt_constants.TOOLS_PREAMBLE
+
+    def test_limit_lines_say_tool_calls(self) -> None:
+        assert "tool calls" in prompt_constants.PLAN_LIMIT_LINE
+        assert "Tool calls remaining" in prompt_constants.PLAN_REPAIR_REMAINING
+
+
 class TestBuiltinsPreamble:
     def test_preamble_lists_exactly_the_allowlist(self) -> None:
         for name in ALLOWED_PY_BUILTINS:
             assert name in BUILTINS_PREAMBLE
         assert "eval" not in BUILTINS_PREAMBLE
+
+    def test_preamble_lists_every_allowed_method(self) -> None:
+        lines = BUILTINS_PREAMBLE.splitlines()
+        for cls, methods in ALLOWED_ATTR_METHODS.items():
+            if cls is bool:
+                continue
+            assert f"{cls.__name__}: {', '.join(sorted(methods))}" in lines
+
+    def test_preamble_groups_methods_by_type_and_skips_bool(self) -> None:
+        lines = BUILTINS_PREAMBLE.splitlines()
+        assert "int: bit_length, to_bytes" in lines
+        assert not any(line.startswith("bool:") for line in lines)
+
+    def test_preamble_says_listed_things_are_the_only_callables(self) -> None:
+        assert "tools, builtins and methods are the only things you can call" in BUILTINS_PREAMBLE
+
+
+class TestFamilyPromptsSurviveFraming:
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_no_literal_frame_marker_is_elided_at_render_time(self, prompt: str) -> None:
+        assert elide_markers(prompt) == prompt
+
+
+def _failed_statement(source: str, message: str):
+    statement = parse_statement(source)
+    steps = list(statement.steps)
+    steps[-1] = replace(steps[-1], error=ToolInvocationError(message), status="failed")
+    return replace(statement, steps=tuple(steps))
+
+
+class TestFamilyPromptContent:
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_retired_wording_is_gone(self, prompt: str) -> None:
+        for phrase in ("Actions remaining", "automatic name", "NOT RUN", "max(1", ".value`)"):
+            assert phrase not in prompt, phrase
+        assert "action" not in prompt.lower()
+
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_teaches_value_and_bare_call_rules(self, prompt: str) -> None:
+        assert ".value" in prompt and ".result" in prompt
+        assert "discarded" in prompt
+
+    def test_reactor_teaches_rounds_budget_and_last_return(self) -> None:
+        assert "Statements remaining: R of L" in REACTOR_PROMPT
+        assert LAST_STATEMENT_NOTICE.strip() in REACTOR_PROMPT
+        assert "round" in REACTOR_PROMPT
+
+    def test_planner_teaches_return_rule_and_tool_call_budget(self) -> None:
+        assert "return None" in ONESHOT_PLANNER_PROMPT
+        assert "tool call" in ONESHOT_PLANNER_PROMPT
+        assert "not a barrier" in ONESHOT_PLANNER_PROMPT
+
+    def test_prompts_quote_their_steps_headings_exactly(self) -> None:
+        for heading in (PLAN_COMPLETED_HEADING, PLAN_ROUND_HEADING):
+            assert heading in ONESHOT_PLANNER_PROMPT
+        for heading in (STATEMENT_COMPLETED_HEADING, STATEMENT_FAILED_HEADING):
+            assert heading in REACTOR_PROMPT
+        flat_reactor = " ".join(REACTOR_PROMPT.split())
+        flat_planner = " ".join(ONESHOT_PLANNER_PROMPT.split())
+        assert STATEMENT_REJECTION_NOTICE.split("\n")[0] in flat_reactor
+        assert PLAN_REJECTION_NOTICE.split("\n")[0] in flat_planner
+
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_quoted_failure_note_equals_the_renderer_output(self, prompt: str) -> None:
+        note = render_statement_failure(_failed_statement(
+            "cake = bake_cake(batter=batter, minutes=250)",
+            "Tool.bake_cake: invocation failed: minutes out of range",
+        ))
+        assert note in prompt
+
+    def test_planner_substep_note_lines_match_the_renderer_format(self) -> None:
+        prompt = ONESHOT_PLANNER_PROMPT
+        note = render_statement_failure(_failed_statement(
+            "x = f(g(1))", "boom",
+        ))
+        for line in note.splitlines()[1:]:
+            marker = line.split("`")[0]  # "# sub-step " / "# sub-steps that already ran: "
+            assert marker.strip() in prompt
 
 
 class TestStopEarlyPromptSection:

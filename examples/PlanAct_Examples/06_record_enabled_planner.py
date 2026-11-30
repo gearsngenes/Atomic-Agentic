@@ -3,8 +3,6 @@
 Interactive PlanActAgent with context memory enabled.
 
 Type a task, get an answer, then ask follow-ups that can refer to prior steps.
-
-Updated to use PlanActAgent (formerly PlannerAgent).
 """
 import logging
 
@@ -25,11 +23,12 @@ my_planner = PlanActAgent(
     llm_engine=llm_engine,
     record_enabled=True,
     regeneration_limit=3,
+    replanning_limit=2,
 )
 
-my_planner.register_tools(BASIC_MATH_TOOLS)
-my_planner.register_tools(TRIG_TOOLS)
-my_planner.register_tools(EXPONENT_TOOLS)
+my_planner.toolbox.register_tools(BASIC_MATH_TOOLS)
+my_planner.toolbox.register_tools(TRIG_TOOLS)
+my_planner.toolbox.register_tools(EXPONENT_TOOLS)
 
 while True:
     query = input("Enter a planning task (or 'q' or 'exit' to quit): ")

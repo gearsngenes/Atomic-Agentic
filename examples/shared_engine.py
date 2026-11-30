@@ -1,7 +1,7 @@
 """shared_engine.py
 
-One shared ``llm_engine`` for every example under ``examples/`` (PlanAct,
-ReAct, and ScriptAct alike), so switching providers doesn't mean editing
+One shared ``llm_engine`` for every example under ``examples/`` (PlanAct
+and ReAct alike), so switching providers doesn't mean editing
 each example file by hand. It lives at the `examples/` root as one source
 of truth instead of a per-folder copy.
 
@@ -15,7 +15,7 @@ Per-provider model override: ``OPENAI_MODEL``/``GEMINI_MODEL``/
 ``MISTRAL_MODEL``/``ANTHROPIC_MODEL`` swap that one provider's model
 without touching this file. Unset falls back to the defaults below: OpenAI
 gpt-4o, gemini-2.5-flash, mistral-medium-latest and claude-haiku-4-5, the
-models the multi-round ReAct/PlanAct/ScriptAct examples are run against.
+models the multi-round ReAct/PlanAct examples are run against.
 The Gemini entry pins the API version to ``v1beta``: google-genai 3.x defaults to ``v1``, which rejects system instructions
 and JSON mode for the 2.5 family (Gemini 3.x models work on either).
 

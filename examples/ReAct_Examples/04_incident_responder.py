@@ -10,15 +10,15 @@ the failure as a mistake to recover from blindly.
 
 Unlike 01 (deterministic math, no failures), 02 (delegating to two LLM
 sub-agents), and 03 (cross-turn memory), this example is the first to
-exercise `fail_fast=False`'s actual reason for existing: a tool call that
-fails for a real, in-context business reason, which the model must read
-(`YOUR LAST CALL FAILED`) and route around -- never a model mistake, and
+exercise how a failure is handled: a failed call goes back to the model, and
+the statements budget decides when the run ends. Here the call fails for a
+real, in-context business reason, which the model must read
+(`YOUR LAST STATEMENT FAILED`) and route around -- never a model mistake, and
 never something a fixed upfront plan could have anticipated, since which
 service is actually broken and whether a fix is even allowed right now
 are both only knowable by looking.
 """
 import logging
-from pprint import pprint
 
 from atomic_agentic.agents import ReActAgent
 
@@ -127,15 +127,13 @@ responder = ReActAgent(
     description="Investigates and remediates service incidents, escalating when it can't fix something directly.",
     llm_engine=llm_engine,
     # A failed restart here is real, recoverable information -- not a
-    # mistake -- so a tolerated failure must redirect the next call
-    # (escalate) rather than abort the whole run. This is this family's
-    # own default; set explicitly since it's the entire point of this
-    # example.
-    fail_fast=False,
-    tool_calls_limit=8,
+    # mistake -- so the failure goes back to the model and redirects the
+    # next statement (escalate) rather than aborting the run. The run only
+    # stops when the statements budget is spent.
+    statements_limit=8,
     record_enabled=True,
 )
-responder.register_tools([check_service_health, check_dependencies, restart_service, page_oncall])
+responder.toolbox.register_tools([check_service_health, check_dependencies, restart_service, page_oncall])
 
 task = (
     "The service 'checkout-api' is reporting errors. Investigate and resolve the issue if you "
@@ -145,9 +143,8 @@ task = (
     "a service once you've identified which one is actually unhealthy.\n\n"
     "If a restart fails, do not retry it -- page the on-call engineer instead, explaining what "
     "you found and why you couldn't fix it directly.\n\n"
-    "When you're done, call return with one plain sentence you write yourself, summarizing what "
-    "was wrong and how it was resolved -- do not try to combine several bound values into one "
-    "value with '+'; just describe the outcome in your own words."
+    "When you're done, write `return` with one plain sentence you write yourself, summarizing what "
+    "was wrong and how it was resolved, describing the outcome in your own words."
 )
 
 final_result = responder.invoke({"prompt": task})
@@ -155,9 +152,11 @@ final_result = responder.invoke({"prompt": task})
 print(f"\nIncident summary: {final_result.result}")
 
 record = responder.get_conversation().records[-1]
-print("\nCalls made:")
+print("\nStatements run:")
 print(record.render_as_code())
 
 if record.failed_statements:
-    print("\nCalls that failed (and were reacted to, not retried):")
-    pprint(record.failed_statements)
+    print("\nStatements that failed (and were reacted to, not retried):")
+    for statement in record.failed_statements:
+        failed = next(step for step in statement.steps if step.status == "failed")
+        print(f"  {statement.source}  # {failed.error!r}")

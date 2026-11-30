@@ -240,9 +240,16 @@ print(result.result)
 
 ## Quickstart D: Tool-Calling Agents
 
-Atomic-Agentic also supports autonomous **tool-calling agent classes**.
+Atomic-Agentic's tool-calling agents write their work as restricted Python
+statements: a call to a registered tool (`total = add(a=6, b=7)`), a call to an
+approved Python builtin or method (`len(items)`, `names.append(x)`), plain
+arithmetic around the results, and a `return`. A name is the value itself, and
+the grammar rejects loops, comprehensions, lambdas and `if` statements outright --
+it is not a general code-execution sandbox.
 
-`PlanActAgent` decomposes prompts into a sequence of steps and executes those steps using tools.
+`PlanActAgent` writes one whole plan up front. Statements that do not depend on
+each other may run together, and the plan ends with a `return` of the answer
+(or `return None` when the task expects none).
 
 ```python
 from atomic_agentic.agents import PlanActAgent
@@ -262,57 +269,57 @@ agent = PlanActAgent(
     name="planner",
     description="Plans and solves tasks using tools.",
     llm_engine=engine,
+    tools=[add, multiply],
 )
-
-agent.register_tools([add, multiply])
 
 result = agent.invoke({"prompt": "Compute (6*7) + 5. Return only the number."})
 print(result.result)
 ```
 
-**Note:** `PlanActAgent` plans an entire batch of tool calls upfront, in
-one JSON-structured generation; `ReActAgent` decides and dispatches one
-tool call at a time instead, reacting to each result before choosing the
-next -- see `examples/ReAct_Examples/` for worked examples of the latter.
+Its knobs: `tool_calls_limit` (the most tool calls a whole plan may make; `None`
+for no limit), `replanning_limit` (how many repair rounds follow a failed call;
+the default `0` raises instead -- a repair plan covers only what is left), and
+`statement_concurrency_limit` (how many independent statements may run at once
+on the async path; the default is `1`).
 
 ------------------------------------------------------------------------
 
-## Quickstart E: ScriptActAgent
+## Quickstart E: ReAct Agents
 
-`ScriptActAgent` is the successor to the JSON-based tool-calling agents
-above. Instead of planning in JSON, it plans by writing native,
-restricted-grammar Python statements — calling registered tools, a curated
-set of approved Python builtins, and attribute/method access on
-already-resolved values. Statements with no data dependency on each other
-are batched and dispatched concurrently, inferred automatically from the
-plan's own call-dependency graph, with no model-facing concurrency signal
-needed.
+`ReActAgent` decides one statement per round and reacts to each result before
+choosing the next. It spends one round per statement (`statements_limit`,
+default 20, `None` for unbounded); when only one round is left, the statement it
+writes must be a `return`, so a run always ends with an answer or raises
+`ToolAgentError`.
 
 ```python
-from atomic_agentic.agents import ScriptActAgent
+from atomic_agentic.agents import ReActAgent
 from atomic_agentic.llm import OpenAIEngine
+
+def add(a: float, b: float) -> float:
+    """Return the sum of two numbers."""
+    return a + b
 
 engine = OpenAIEngine(model="gpt-4.1-mini")
 
-agent = ScriptActAgent(
-    name="scripter",
-    description="Plans and solves tasks by writing Python-style call statements.",
+agent = ReActAgent(
+    name="reactor",
+    description="Solves tasks one statement at a time, using tools.",
     llm_engine=engine,
+    tools=[add],
+    statements_limit=10,
 )
 
-result = agent.invoke({"prompt": "Compute (6*7) + 5. Return only the number."})
+result = agent.invoke({"prompt": "Compute 6 + 7, then add 5. Return only the number."})
 print(result.result)
 ```
 
-(No tools registered above -- `ScriptActAgent` solves bare arithmetic like
-this via its own restricted-grammar builtins; see `examples/ScriptAct_Examples/`
-for tool registration in context.)
-
-The grammar accepts positional args, keyword args, `*args`, and `**kwargs`
-unpacking, but deliberately rejects `for`/`while` loops, comprehensions,
-and lambdas outright — it is not a general code-execution sandbox. See
-`examples/ScriptAct_Examples/` for more, including concurrent dispatch,
-repair-on-failure replanning, and cross-invocation result addressing.
+Neither agent needs tools to be useful: allowed Python builtins such as
+`print`, `len` and `sorted` are available, and context variables set with
+`agent.get_conversation().remember(...)` can be referenced by name. See
+`examples/PlanAct_Examples/` (builtin-only planning, async dispatch, delegation
+between agents, MCP tools, repair rounds) and `examples/ReAct_Examples/` for
+worked examples.
 
 ------------------------------------------------------------------------
 
@@ -488,7 +495,6 @@ Atomic-Agentic/
 |   |-- LLM_Examples/
 |   |-- PlanAct_Examples/
 |   |-- ReAct_Examples/
-|   |-- ScriptAct_Examples/
 |   |-- Tool_Examples/
 |
 |-- docs/

@@ -16,7 +16,6 @@ from atomic_agentic.adapters import to_tools, to_tool
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
 from atomic_agentic.tools.base import Tool
 from atomic_agentic.tools.mcp import MCPProxyTool
-from atomic_agentic.agents.tools import return_tool
 
 from ..agents.conftest import make_stub_tool_agent
 
@@ -467,15 +466,6 @@ class TestToToolAtomicInvokableWrapping:
         assert tool.invoke({"value": 123}).result == {"value": 123}
 
 
-class TestToToolReturnToolIdentity:
-    def test_to_tool_return_tool_with_override_delegates_by_reference(self) -> None:
-        result = to_tool(return_tool, name="alias")
-
-        assert result is not return_tool
-        assert result.function is return_tool
-        assert result.name == "alias"
-
-
 class TestToToolMCPClientHub:
     def test_mcp_client_hub_without_name_raises_hub_not_found(self) -> None:
         with pytest.raises(MCPToolError, match="not found"):
@@ -662,8 +652,8 @@ class TestToToolDecoratorForm:
     def test_decorated_function_registers_on_tool_agent(self) -> None:
         agent = make_stub_tool_agent()
 
-        assert agent.register_tool(to_tool(add)) is True
-        assert agent.has_tool("add")
+        assert agent.toolbox.register_tool(to_tool(add)) is True
+        assert "add" in agent.toolbox
 
 
 class TestToToolInvalidInputs:

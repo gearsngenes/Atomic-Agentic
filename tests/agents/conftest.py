@@ -6,7 +6,6 @@ import json
 
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
-from atomic_agentic.agents.scriptact import ScriptActAgent
 from atomic_agentic.agents.thinking import ThinkingAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
@@ -82,11 +81,11 @@ def package_tool_result(result: Any, label: str) -> dict[str, Any]:
     return {"label": label, "result": result}
 
 
-def register_math_tools(agent: PlanActAgent | ReActAgent | ScriptActAgent) -> dict[str, str]:
+def register_math_tools(agent: PlanActAgent | ReActAgent) -> dict[str, str]:
     """Register add/multiply/join_text/fail_tool and return their tool names --
     each is just the function's own __name__."""
     for tool in (add, multiply, join_text, fail_tool):
-        agent.register_tool(tool)
+        agent.toolbox.register_tool(tool)
     return {"add": "add", "multiply": "multiply", "join_text": "join_text", "fail_tool": "fail_tool"}
 
 
@@ -96,7 +95,6 @@ def make_planact_agent(
     record_enabled: bool = False,
     tool_calls_limit: int | None = None,
     regeneration_limit: int = 5,
-    fail_fast: bool = True,
     post_invoke: Any = None,
     response_to_post: Any = (),
     instructions: Any = None,
@@ -109,7 +107,6 @@ def make_planact_agent(
         record_enabled=record_enabled,
         tool_calls_limit=tool_calls_limit,
         regeneration_limit=regeneration_limit,
-        fail_fast=fail_fast,
         post_invoke=post_invoke,
         response_to_post=response_to_post,
         instructions=instructions,
@@ -123,9 +120,8 @@ def make_react_agent(
     responses: list[Any],
     *,
     record_enabled: bool = False,
-    tool_calls_limit: int | None = 3,
+    statements_limit: int | None = 20,
     regeneration_limit: int = 5,
-    fail_fast: bool = False,
     post_invoke: Any = None,
     response_to_post: Any = (),
     instructions: Any = None,
@@ -136,30 +132,13 @@ def make_react_agent(
         description="ReAct agent under test.",
         llm_engine=FakeLLMEngine(responses),
         record_enabled=record_enabled,
-        tool_calls_limit=tool_calls_limit,
+        statements_limit=statements_limit,
         regeneration_limit=regeneration_limit,
-        fail_fast=fail_fast,
         post_invoke=post_invoke,
         response_to_post=response_to_post,
         instructions=instructions,
         **overrides,
     )
-    register_math_tools(agent)
-    return agent
-
-
-def make_script_agent(engine: FakeLLMEngine, **overrides: Any) -> ScriptActAgent:
-    """name="tests", the shared math tools registered
-    (add/multiply/join_text/fail_tool); any keyword (``record_enabled``,
-    ``replanning_limit``, ``instructions``, ...) overrides or extends the
-    ScriptActAgent defaults."""
-    kwargs: dict[str, Any] = {
-        "name": "tests",
-        "description": "ScriptActAgent under test.",
-        "llm_engine": engine,
-    }
-    kwargs.update(overrides)
-    agent = ScriptActAgent(**kwargs)
     register_math_tools(agent)
     return agent
 
@@ -305,6 +284,7 @@ class StubToolAgent(ToolAgent):
     frame hooks; a test may reassign them between renders."""
 
     _TASK_CLS = ToolAgentTask
+    _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 
     def __init__(
         self,

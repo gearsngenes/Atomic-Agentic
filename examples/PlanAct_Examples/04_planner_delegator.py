@@ -6,7 +6,7 @@ Three planning agents demonstrating delegation:
 - batch_math_planner: solves multiple math problems using math tools
 - super_planner: delegates tasks to the above planners
 
-Updated to use PlanActAgent (ReWOO-style: plan once, then execute).
+PlanActAgent is ReWOO-style: plan once, then execute.
 """
 import logging
 
@@ -44,8 +44,9 @@ batch_haiku_planner = PlanActAgent(
     name="BatchHaikuPlanner",
     description="Orchestrates calls to the Haiku Writer Agent and prints outputs",
     llm_engine=sub_agent_llm,
+    replanning_limit=2,
 )
-batch_haiku_planner.register_tool(haiku_agent)
+batch_haiku_planner.toolbox.register_tool(haiku_agent)
 haiku_tool_id = haiku_agent.name  # the tool name is the bare agent name
 
 
@@ -53,7 +54,7 @@ def print_haiku(haiku_topic: str, haiku: str) -> None:
     print(f"---\n**{haiku_topic}**\n{haiku}\n---")
 
 
-batch_haiku_planner.register_tool(
+batch_haiku_planner.toolbox.register_tool(
     print_haiku,
     description="Print a haiku with its topic as the title.",
 )
@@ -64,16 +65,17 @@ batch_math_planner = PlanActAgent(
     name="BatchMathPlanner",
     description="Handles tasks involving math problems and printing solutions",
     llm_engine=sub_agent_llm,
+    replanning_limit=2,
 )
-batch_math_planner.register_tools(BASIC_MATH_TOOLS)
-batch_math_planner.register_tools(EXPONENT_TOOLS)
-batch_math_planner.register_tools(STAT_TOOLS)
+batch_math_planner.toolbox.register_tools(BASIC_MATH_TOOLS)
+batch_math_planner.toolbox.register_tools(EXPONENT_TOOLS)
+batch_math_planner.toolbox.register_tools(STAT_TOOLS)
 
 def print_math_solution(problem: str, solution: str) -> None:
     print(f"Question: {problem}\nAnswer: {solution}")
 
 
-batch_math_planner.register_tool(
+batch_math_planner.toolbox.register_tool(
     print_math_solution,
     description="Print the math problem and its computed solution.",
 )
@@ -84,9 +86,10 @@ super_planner = PlanActAgent(
     name="SuperPlanner",
     description="Planner that decomposes and delegates tasks to sub-planners",
     llm_engine=llm_engine,
+    replanning_limit=2,
 )
-super_planner.register_tool(batch_haiku_planner)
-super_planner.register_tool(batch_math_planner)
+super_planner.toolbox.register_tool(batch_haiku_planner)
+super_planner.toolbox.register_tool(batch_math_planner)
 haiku_planner_tool_id = batch_haiku_planner.name
 math_planner_tool_id = batch_math_planner.name
 
