@@ -5,6 +5,40 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a38.post1] - 2026-11-29
+
+Tool-agent rework (Stage 11, parts A and C). `PlanActAgent` and `ReActAgent` now write tool calls as restricted Python statements instead of the JSON `$`-sigil grammar: `PlanActAgent` plans a whole script and runs it in dependency batches, and `ReActAgent` produces one statement per round and sees each outcome before the next. Both run on one shared statement core, and the tool registry moves out of `ToolAgent` into a `ToolBox`. The JSON agents, `ScriptActAgent`, `to_invokable` and `to_invokables` are removed. The release is breaking for every tool-agent constructor, record and registry call; each breaking change is marked `breaking:` below. `SelfAskAgent` and `CodeActAgent` are not part of this release.
+
+### Added
+
+- `ToolBox` (`atomic_agentic.agents.toolbox`), a `Mapping[str, AtomicInvokable]` that holds a tool agent's registered tools; reach it as `agent.toolbox` and use its `register_tool`, `register_tools`, `remove_tool` and `clear_tools`.
+- `Statement` and `Step` frozen records in `atomic_agentic.models.agents`. A statement holds one step per call (innermost first) plus a final `eval` step when it is not itself a call; each tool step keeps its resolved inputs and the full `AtomicResult`.
+- `PlanActAgent` runs independent statements concurrently on the async path, up to `statement_concurrency_limit` (default `1`, so sequential unless raised). Statements that share a name dependency never share a batch; calls inside one statement run in order.
+- `PlanActAgent` repair rounds: `replanning_limit` (default `0`, one shot) grants that many repair rounds after a statement fails; the default raises on failure.
+- `ReActAgent` `statements_limit` (default `20`, `None` for unbounded); the last available statement must be a `return`.
+- Directive, repair and feedback message templates in `constants/prompts.py`.
+- `examples/PlanAct_Examples/` holds eight examples (`01` to `08`) under the final agent names.
+
+### Changed
+
+- breaking: `PlanActAgent` is the plan-then-act agent that was `ScriptActAgent` (restricted Python statements, builtin allow-list, dependency batching). `ReActAgent` is the Python-style ReAct: one statement per round in a fenced `python` block, only the first statement of a reply is used, and `return` ends the run. Neither takes JSON tool-call structures any more.
+- breaking: `ToolAgent` no longer takes `tool_calls_limit`, `tool_concurrency_limit` or `fail_fast`. `PlanActAgent` takes `tool_calls_limit` (counts tool calls only), `statement_concurrency_limit` (replaces `tool_concurrency_limit`) and `replanning_limit`, and has no `fail_fast`. `ReActAgent` takes `statements_limit` in place of `tool_calls_limit` (which defaulted to `25`), has no `fail_fast`, and always raises `ToolAgentError` when it fails.
+- breaking: `ToolAgentRecord.statements` and `failed_statements` hold `Statement` objects; `ToolStatement` is replaced and `models/agents/blackboard_models.py` is now `statement_models.py`. `ScriptActAgentRecord` and `ScriptActAgentResult` are renamed `PlanActAgentRecord` and `PlanActAgentResult`, and `ScriptActAgentTask` is removed (`PlanActTask` remains), with no aliases.
+- breaking: the registry methods on `ToolAgent` (`register_tool`, `register_tools`, `list_tools`, `has_tool`, `get_tool`, `remove_tool`, `clear_tools`, `actions_context`) are gone; use `agent.toolbox`, which is a mapping, and its registration methods.
+- breaking: a bare `str` as a `Graph`, `Pipeline` or `Router` node, step, selector or route, or as a toolbox entry, raises `ToolDefinitionError` instead of becoming a `PromptTemplate` (or raising `TypeError`). A bare `str` still means a `PromptTemplate` in an agent's prompt slots (`pre_invoke`, `post_invoke`, `instructions`, `thinking_instructions`). `register_tools` no longer wraps conversion failures in `ToolRegistrationError`, which stays for collisions and reserved names.
+- The planner and reactor prompts tell the model that a name already is its value, never a wrapper object (no `.value`).
+
+### Fixed
+
+- `examples/PlanAct_Examples/03_agentic_story_builder.py` no longer crashes on a model writing `.value` after a variable name.
+
+### Removed
+
+- breaking: the JSON `PlanActAgent` and `ReActAgent`, `ScriptActAgent` (no alias) and the `ScriptActAgentToolUsage` record.
+- breaking: the `$`-sigil layer (`utils/sigils.py`), the JSON snapshot renderers, and the `make_dict`, `make_sequence` and `return_tool` tools in `agents/tools.py`.
+- breaking: `to_invokable` and `to_invokables` (`adapters` exports `to_tool`, `to_tools` and `to_llm`), with no alias.
+- `examples/ScriptAct_Examples/` and the JSON-agent examples `PlanAct_Examples/00_plan_test.py` and `01_plugins_test.py`.
+
 ## [2.0.0a38] - 2026-11-24
 
 Remote-proxy and engines release (Stages 9 and 10). `MCPClientHub`, `A2AClientHub`, `MCPProxyTool` and `A2AProxyTool` share one construction surface (`location`, `transport_mode`, keyword-only options, and a hub `name` that prefixes the tool names), and each hub owns a fixed catalog and an explicit close lifecycle. Every LLM engine takes `(model, name, description, client, **client_kwargs)`, generation settings move to `runtime_parameters` set through `update_runtime_parameters`, the engine retry machinery and `timeout_seconds` are gone, attachments belong to the four engines that support them, and `to_llm` builds an engine from a pre-built SDK client. The release is breaking for every hub, proxy tool and engine constructor; each breaking change is marked `breaking:` below.
