@@ -75,7 +75,9 @@ class Graph(AtomicInvokable):
     - The run ends when nothing is ready. At ``max_traversal_depth`` with nodes
       still ready it raises ``RuntimeError``.
     - ``returns`` selects the result: ``None`` whole state, ``str`` one key's
-      value, ``list[str]`` a subset dict.
+      value, ``list[str]`` a subset dict. State keys are NFKC-normalized
+      wherever they are written, so a decomposed and a composed spelling of a
+      key are one key.
     """
 
     result_cls: ClassVar[type[GraphResult]] = GraphResult
@@ -258,16 +260,28 @@ class Graph(AtomicInvokable):
         return Graph._check_node_names(start_tuple, nodes, "start")
 
     @staticmethod
+    def _normalize_state_keys(writes: Mapping[Any, Any], label: str) -> dict[Any, Any]:
+        """``writes`` with every ``str`` key NFKC-normalized (a non-``str`` key is
+        kept as is). Two keys that normalize to one state key raise ``ValueError``."""
+        out: dict[Any, Any] = {}
+        for key, value in writes.items():
+            norm = normalize_name_key(key) if isinstance(key, str) else key
+            if norm in out:
+                raise ValueError(f"{label} has keys that normalize to the same state key: {norm!r}")
+            out[norm] = value
+        return out
+
+    @staticmethod
     def _check_returns(returns: Any) -> str | tuple[str, ...] | None:
-        """Normalize ``returns``: ``None``, a non-empty str, or a tuple of str."""
+        """Normalize ``returns`` (NFKC): ``None``, a non-empty str, or a tuple of str."""
         if returns is None:
             return None
         if isinstance(returns, str):
             if not returns:
                 raise TypeError("returns must be a non-empty str when given as a str")
-            return returns
+            return normalize_name_key(returns)
         if isinstance(returns, list) and all(isinstance(k, str) for k in returns):
-            return tuple(returns)
+            return tuple(normalize_name_key(k) for k in returns)
         raise TypeError(f"returns must be None, a str or a list[str], got {returns!r}")
 
     @staticmethod
@@ -541,7 +555,7 @@ class Graph(AtomicInvokable):
                 raise ValueError("repeat_until must not be empty")
             if len(sinks) > 1:
                 raise ValueError("end_at must be a single node when repeat_until is given")
-            expected = dict(repeat_until)
+            expected = self._normalize_state_keys(repeat_until, "repeat_until")
             exit_to = sinks[0] if sinks else None
 
             def decide(**state: Any) -> str | None:
@@ -609,7 +623,7 @@ class Graph(AtomicInvokable):
                     f"{self.full_name}: extra input keys collide with named parameters: {clash!r}"
                 )
             state.update(payload)
-        return state
+        return self._normalize_state_keys(state, f"{self.full_name} inputs")
 
     def _bind(self, node_name: str, node: Graph.Node, response: Any) -> dict[str, Any]:
         """Apply the node's binding to its response and return the state writes."""
@@ -620,7 +634,10 @@ class Graph(AtomicInvokable):
                     f"{self.full_name}: node {node_name!r} is unbound and returned "
                     f"{type(response)!r}; bind it with (node, 'key') to store a non-mapping response"
                 )
-            return dict(response)
+            writes = dict(response)
+            return self._normalize_state_keys(
+                writes, f"{self.full_name} node {node_name!r} writes"
+            )
         writes = slice_response(
             response,
             binding,
@@ -636,7 +653,9 @@ class Graph(AtomicInvokable):
                     node_name,
                     sorted(skipped),
                 )
-        return writes
+        return self._normalize_state_keys(
+            writes, f"{self.full_name} node {node_name!r} writes"
+        )
 
     def _select_returns(
         self, state: dict[str, Any], returns: str | tuple[str, ...] | None

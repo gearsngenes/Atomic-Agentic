@@ -1009,6 +1009,12 @@ class TestTaskResultEntries:
         with pytest.raises(AgentInvocationError, match="add"):
             _new_task(agent)
 
+    def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
+        agent = make_stub_tool_agent(tools=[add], inputs_to_context={"prompt": "add"})
+
+        with pytest.raises(AgentInvocationError, match=r"\['add'\] are also registered tool ids"):
+            _new_task(agent)
+
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
         with pytest.raises(AgentError, match="Python keyword"):
             make_stub_tool_agent(inputs_to_context={"prompt": "class"})

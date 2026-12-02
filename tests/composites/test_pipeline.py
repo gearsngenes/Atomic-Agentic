@@ -84,6 +84,10 @@ def add_to_n(n: int) -> dict[str, int]:
     return {"n": n + 1}
 
 
+COMP = "కై"
+DEC = "కై"
+
+
 def make_tool(function: Any, name: str) -> Tool:
     return Tool(function=function, name=name, description=f"Test tool {name}.")
 
@@ -271,6 +275,10 @@ class TestReturn:
     def test_last_bound_dict_returns_destinations(self) -> None:
         pipe = build([(make_ab, {"a": "x", "b": "y"})])
         assert pipe.invoke({"value": 2}).result == {"x": 2, "y": 3}
+
+    def test_decomposed_last_destination_returns_composed_key(self) -> None:
+        pipe = build([(make_ab, {"a": DEC})])
+        assert pipe.invoke({"value": 2}).result == {COMP: 2}
 
     def test_missing_last_selector_raises_key_error(self) -> None:
         pipe = build([(make_ab, {"a": "a", "zzz": "z"})])

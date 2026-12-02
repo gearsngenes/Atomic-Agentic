@@ -47,6 +47,19 @@ class TestConstruction:
         with pytest.raises(ValueError, match="keyword"):
             ToolBox([_tool(name)])
 
+    @pytest.mark.parametrize("name", ["state", "_x", "__x__"])
+    def test_state_and_underscore_names_register(self, name: str) -> None:
+        assert list(ToolBox([_tool(name)])) == [name]
+
+    def test_a_parameter_named_state_builds(self) -> None:
+        def f(state: int) -> int:
+            """Echo state."""
+            return state
+
+        tool = Tool(function=f, name="echo_state", description="Echoes.")
+
+        assert [p.name for p in tool.parameters] == ["state"]
+
 
 class TestRegistration:
     def test_an_invokable_with_no_overrides_is_stored_as_is(self) -> None:

@@ -10,7 +10,7 @@ handling per call (``name_collision_policy``: ``"raise"`` (default), ``"skip"``
 or ``"replace"``).
 
 Every name is checked with ``check_script_tool_name``: a name a statement could
-never reach (a parser sentinel, an allowed Python builtin or a Python keyword)
+never reach (a parser sentinel or an allowed Python builtin)
 is rejected before anything is added.
 """
 

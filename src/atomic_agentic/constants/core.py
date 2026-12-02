@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, TypeAlias, TypeVar
 
 
@@ -56,24 +55,6 @@ DEFAULT_LOG_LEVEL: int = logging.DEBUG
 
 
 # =============================================================================
-# Generic identifier/name validation
-# =============================================================================
-# Used by:
-# - invokables/atomic_invokable.py: invokable names and parameter names
-# - utils/parameters.py: schema-derived parameter names
-#
-# This is intentionally Python-identifier-like, not a full Python keyword check.
-# Individual modules remain responsible for deciding which exception type/message
-# to raise when validation fails.
-
-
-IDENTIFIER_PATTERN_TEXT = r"[A-Za-z_][A-Za-z0-9_]*"
-IDENTIFIER_PATTERN: re.Pattern[str] = re.compile(
-    rf"^{IDENTIFIER_PATTERN_TEXT}$"
-)
-
-
-# =============================================================================
 # Shared utility typing
 # =============================================================================
 # Used by:
@@ -99,8 +80,6 @@ __all__ = [
     "NO_VAL_REPR",
     "NO_VAL",
     "DEFAULT_LOG_LEVEL",
-    "IDENTIFIER_PATTERN_TEXT",
-    "IDENTIFIER_PATTERN",
     "T",
     "HeaderValue",
 ]

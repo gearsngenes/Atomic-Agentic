@@ -199,7 +199,7 @@ class TestContextVariableUnicodeName:
     def test_fullwidth_name_is_stored_ascii(self) -> None:
         assert ContextVariable("ｘ", 1).name == "x"
 
-    @pytest.mark.parametrize("name", ["state", "task_result_0"])
+    @pytest.mark.parametrize("name", ["state", "task_result_0", "_x", "__x__"])
     def test_prefix_neutral_names_are_accepted(self, name: str) -> None:
         assert ContextVariable(name, 1).name == name
 

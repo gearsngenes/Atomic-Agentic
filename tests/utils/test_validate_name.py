@@ -153,3 +153,12 @@ class TestNormalizeNameKey:
         from atomic_agentic.utils import core
 
         assert "normalize_name_key" in core.__all__
+
+
+class TestDeletedPatterns:
+    def test_regex_name_patterns_are_gone(self):
+        from atomic_agentic.constants import agents, core
+
+        assert not hasattr(core, "IDENTIFIER_PATTERN")
+        assert not hasattr(core, "IDENTIFIER_PATTERN_TEXT")
+        assert not hasattr(agents, "CONVERSATION_NAME_PATTERN")

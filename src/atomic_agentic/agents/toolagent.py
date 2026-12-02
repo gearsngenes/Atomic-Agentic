@@ -474,9 +474,8 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context``, not through
            ``_write_context``: the entries stay out of ``task.changed_context``
            and are never persisted.
-        3. Any context name a statement could not use unambiguously (a Python
-           keyword, or a registered tool id) raises ``AgentInvocationError``
-           before any model call.
+        3. Any context name that is also a registered tool id raises
+           ``AgentInvocationError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
@@ -490,11 +489,10 @@ class ToolAgent(Agent, ABC):
             )
         clashes = script_context_clashes(task.context, self._toolbox)
         if clashes:
-            detail = "; ".join(f"{n!r} is {why}" for n, why in clashes.items())
             raise AgentInvocationError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {detail}. Rename or forget the "
-                "variable, or rename the tool with to_tool."
+                f"unusable in a script: {clashes!r} are also registered tool ids. "
+                "Rename or forget the variable, or rename the tool with to_tool."
             )
 
     def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
