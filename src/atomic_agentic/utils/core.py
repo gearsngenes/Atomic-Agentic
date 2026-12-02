@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import keyword
 import threading
+import unicodedata
 from collections.abc import Awaitable, Mapping
 from dataclasses import fields
 from importlib import metadata
@@ -10,7 +12,7 @@ from types import MappingProxyType
 from typing import Any
 
 from ..constants.agents import TASK_RESULT_PREFIX
-from ..constants.core import IDENTIFIER_PATTERN, HeaderValue, T
+from ..constants.core import HeaderValue, T
 
 __all__ = [
     "apply_name_filter",
@@ -18,13 +20,13 @@ __all__ = [
     "format_missing_dependency",
     "is_reserved_name",
     "normalize_headers",
-    "normalize_optional_identifier",
     "normalize_timeout_seconds",
     "render_value",
     "run_coro_async",
     "run_coro_sync",
     "start_background_loop",
     "stop_background_loop",
+    "validate_name",
     "validate_name_filter",
 ]
 
@@ -84,18 +86,33 @@ def is_reserved_name(name: str) -> bool:
     return name.startswith(TASK_RESULT_PREFIX)
 
 
-def normalize_optional_identifier(name: str | None) -> str | None:
-    """None passes through; otherwise name must be a str matching IDENTIFIER_PATTERN."""
-    if name is None:
-        return None
+def validate_name(name: str, what: str = "name") -> str:
+    """
+    Check ``name`` against the package name rule and return its NFKC form.
+
+    The rule is Python's own: ``name`` must be a valid identifier
+    (``str.isidentifier``; Unicode letters are allowed, a leading digit is not)
+    and must not be a keyword (``keyword.iskeyword``) or ``__debug__``. Soft
+    keywords (``match``, ``case``, ``type``, ``_``) are legal. The name is
+    NFKC-normalized, as Python does when it parses an identifier, and the
+    normalized form is returned: callers store the return value. NFKC only
+    unifies encodings (combining marks, ligatures, fullwidth forms); it never
+    transliterates. The name is never stripped, so surrounding whitespace
+    raises.
+
+    ``what`` labels the value in messages (``"name"``, ``"parameter name"``).
+    A non-``str`` raises ``TypeError``; every other failure raises
+    ``ValueError``. Optionality is the caller's: a ``None`` name is a
+    ``TypeError`` here.
+    """
     if not isinstance(name, str):
-        raise TypeError("name must be a string when provided.")
-    if not IDENTIFIER_PATTERN.fullmatch(name):
-        raise ValueError(
-            "name must be a valid identifier (letters, digits, underscores) "
-            "when provided."
-        )
-    return name
+        raise TypeError(f"{what} must be a string; got {type(name).__name__}.")
+    normalized = unicodedata.normalize("NFKC", name)
+    if not name.isidentifier() or not normalized.isidentifier():
+        raise ValueError(f"{what} must be a valid Python identifier; got {name!r}.")
+    if keyword.iskeyword(normalized) or normalized == "__debug__":
+        raise ValueError(f"{what} must not be a Python keyword; got {name!r}.")
+    return normalized
 
 
 def normalize_timeout_seconds(value: Any, param_name: str) -> float:

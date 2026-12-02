@@ -726,8 +726,28 @@ class TestName:
 
     @pytest.mark.parametrize("bad", ["", " ", " a", "a ", "a\n", "a-b", "1a"])
     def test_non_identifier_raises_value_error(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="name"):
+        with pytest.raises(ValueError, match="valid Python identifier"):
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, name=bad)
+
+    @pytest.mark.parametrize("bad", ["class", "return", "None"])
+    def test_keyword_raises_value_error(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="must not be a Python keyword"):
+            A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, name=bad)
+
+    def test_unicode_name_stored_and_in_to_dict(self, fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="имя")
+        try:
+            assert hub.name == "имя"
+            assert hub.to_dict()["name"] == "имя"
+        finally:
+            hub.close()
+
+    def test_name_is_nfkc_normalized(self, fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="ｈｕｂ")
+        try:
+            assert hub.name == "hub"
+        finally:
+            hub.close()
 
     def test_name_has_no_setter(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="echo")

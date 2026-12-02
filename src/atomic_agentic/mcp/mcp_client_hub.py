@@ -28,12 +28,12 @@ from ..exceptions import MCPConnectionError, MCPToolError
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
-    normalize_optional_identifier,
     normalize_timeout_seconds,
     run_coro_async,
     run_coro_sync,
     start_background_loop,
     stop_background_loop,
+    validate_name,
     validate_name_filter,
 )
 from ..utils.mcp import (
@@ -150,7 +150,7 @@ class MCPClientHub:
         normalized_headers = normalize_headers(headers)
         self._validate_headers_for_transport(mode, normalized_headers)
 
-        normalized_name = normalize_optional_identifier(name)
+        normalized_name = None if name is None else validate_name(name, "name")
 
         normalized_read_timeout_seconds: float | None = (
             normalize_timeout_seconds(read_timeout_seconds, "read_timeout_seconds")

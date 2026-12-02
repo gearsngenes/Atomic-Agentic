@@ -33,12 +33,12 @@ from ..models.a2a_sdk import A2AtomicSkillMetadata
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
-    normalize_optional_identifier,
     normalize_timeout_seconds,
     run_coro_async,
     run_coro_sync,
     start_background_loop,
     stop_background_loop,
+    validate_name,
     validate_name_filter,
 )
 
@@ -157,7 +157,7 @@ class A2AClientHub:
         if not isinstance(persistent, bool):
             raise TypeError("persistent must be a bool.")
 
-        self._name: str | None = normalize_optional_identifier(name)
+        self._name: str | None = None if name is None else validate_name(name, "name")
         self._headers: Mapping[str, str] | None = normalize_headers(headers)
         self._timeout_seconds: float = normalize_timeout_seconds(
             timeout_seconds, "timeout_seconds"

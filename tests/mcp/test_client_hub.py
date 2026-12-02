@@ -1333,8 +1333,24 @@ class TestName:
 
     @pytest.mark.parametrize("bad", ["", " ", " a", "a ", "a\n", "a-b", "1a"])
     def test_empty_whitespace_and_non_identifier_raise_value_error(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="name must be a valid identifier"):
+        with pytest.raises(ValueError, match="valid Python identifier"):
             MCPClientHub("python", "stdio", name=bad)
+
+    @pytest.mark.parametrize("bad", ["class", "return", "None"])
+    def test_keyword_raises_value_error(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="must not be a Python keyword"):
+            MCPClientHub("python", "stdio", name=bad)
+
+    def test_unicode_name_stored_and_in_to_dict(self) -> None:
+        hub = MCPClientHub("python", "stdio", name="имя")
+
+        assert hub.name == "имя"
+        assert hub.to_dict()["name"] == "имя"
+
+    def test_name_is_nfkc_normalized(self) -> None:
+        hub = MCPClientHub("python", "stdio", name="ｈｕｂ")
+
+        assert hub.name == "hub"
 
     def test_name_has_no_setter(self) -> None:
         hub = MCPClientHub("python", "stdio", name="files")
