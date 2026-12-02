@@ -33,13 +33,12 @@ from ..models.agents.conversations import Conversation
 from ..constants.core import IDENTIFIER_PATTERN
 from ..constants.agents import (
     DEFAULT_CONVERSATION_NAME,
-    CONVERSATION_NAME_PATTERN,
     TASK_RESULT_PREFIX,
     RUNTIME_PARAM,
 )
 from ..constants.prompts import DEFAULT_PRE_INVOKE
 from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.core import is_reserved_name
+from ..utils.core import is_reserved_name, validate_name
 from ..utils.parameters import (
     semantically_identical,
     insert_by_category,
@@ -1160,17 +1159,19 @@ class Agent(AtomicInvokable, ABC):
         """
         return Conversation()
 
-    def _check_new_conversation_name(self, name: str) -> None:
-        """Raise ``ValueError`` if ``name`` is badly shaped or already taken."""
-        if not CONVERSATION_NAME_PATTERN.fullmatch(name):
+    def _check_new_conversation_name(self, name: str) -> str:
+        """Return the normalized ``name``; ``ValueError`` if badly shaped or already taken."""
+        try:
+            normalized = validate_name(name, "import_conversation: conversation name")
+        except (TypeError, ValueError) as exc:
             raise ValueError(
-                f"import_conversation: invalid conversation name {name!r} (must be "
-                "alphanumeric/underscore)."
-            )
-        if name in self._conversations:
+                f"import_conversation: invalid conversation name {name!r}: {exc}"
+            ) from exc
+        if normalized in self._conversations:
             raise ValueError(
-                f"import_conversation: conversation {name!r} already exists."
+                f"import_conversation: conversation {normalized!r} already exists."
             )
+        return normalized
 
     def get_conversation(self, conversation_id: str | None = None) -> Conversation:
         """Return the stored conversation itself (not a snapshot).
@@ -1212,7 +1213,7 @@ class Agent(AtomicInvokable, ABC):
                 f"got {type(conversation)!r}."
             )
 
-        self._check_new_conversation_name(name)
+        name = self._check_new_conversation_name(name)
         if any(c is conversation for c in self._conversations.values()):
             raise ValueError(
                 "import_conversation: conversation is already registered here."

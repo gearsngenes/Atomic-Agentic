@@ -26,9 +26,17 @@ class TestConstruction:
         assert meta.params == (param(),)
         assert meta.return_type == ("int",)
 
-    def test_remote_name_and_return_type_are_stripped(self) -> None:
+    def test_return_type_is_stripped_and_a_padded_remote_name_raises(self) -> None:
+        with pytest.raises(ValueError):
+            A2AtomicSkillMetadata(
+                remote_name="  add  ",
+                description=None,
+                extra_description="",
+                params=(),
+                return_type="int",
+            )
         meta = A2AtomicSkillMetadata(
-            remote_name="  add  ",
+            remote_name="add",
             description=None,
             extra_description="",
             params=(),
@@ -207,3 +215,22 @@ class TestProtobufIndexCoercion:
                     "params": [{"name": "a", "index": 0.5, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": ["int"]}],
                 }
             )
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestRemoteNameDoor:
+    def _meta(self, name):
+        return A2AtomicSkillMetadata(
+            remote_name=name, description=None, extra_description="", params=(), return_type="Any"
+        )
+
+    def test_decomposed_remote_name_is_stored_composed(self) -> None:
+        assert self._meta(DEC).remote_name == COMP
+
+    def test_keyword_and_padded_names_raise(self) -> None:
+        with pytest.raises(ValueError, match="keyword"):
+            self._meta("class")
+        with pytest.raises(ValueError):
+            self._meta(" add ")

@@ -2059,3 +2059,40 @@ class TestConnectCancellation:
             assert len(_ExitRecordingCM.exits) == 1
         finally:
             hub.close()
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class _BadParamSession(FakeSession):
+    async def list_tools(self) -> Any:
+        good = SimpleNamespace(
+            name="good",
+            description="ok",
+            inputSchema={"type": "object", "properties": {"q": {"type": "string"}}},
+            outputSchema=None,
+        )
+        bad = SimpleNamespace(
+            name="bad",
+            description="keyword parameter",
+            inputSchema={"type": "object", "properties": {"class": {"type": "string"}}},
+            outputSchema=None,
+        )
+        return SimpleNamespace(tools=[good, bad])
+
+
+class TestFilterBeforeBuild:
+    @pytest.mark.live_catalog
+    def test_excluding_a_bad_tool_lets_the_hub_construct(self) -> None:
+        hub = FakeHub(_BadParamSession(), "python", "stdio", exclude_names=["bad"])
+        assert list(hub.list_tools()) == ["good"]
+
+    @pytest.mark.live_catalog
+    def test_include_list_skips_the_bad_tool_too(self) -> None:
+        hub = FakeHub(_BadParamSession(), "python", "stdio", include_names=["good"])
+        assert list(hub.list_tools()) == ["good"]
+
+    @pytest.mark.live_catalog
+    def test_keeping_the_bad_tool_raises_the_clear_error(self) -> None:
+        with pytest.raises(ValueError, match="MCP tool 'bad': parameter 'class'"):
+            FakeHub(_BadParamSession(), "python", "stdio")

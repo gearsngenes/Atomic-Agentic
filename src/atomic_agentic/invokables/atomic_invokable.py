@@ -6,8 +6,9 @@ from dataclasses import replace
 from typing import Any, ClassVar, Iterable, Mapping, Dict
 import logging
 
-from ..constants.core import DEFAULT_LOG_LEVEL, IDENTIFIER_PATTERN, NO_VAL
+from ..constants.core import DEFAULT_LOG_LEVEL, NO_VAL
 from ..models.parameters import ParamSpec, normalize_type_tuple
+from ..utils.core import validate_name
 from ..utils.parameters import _validate_parameter_order
 from ..models.results import AtomicResult
 
@@ -116,13 +117,7 @@ class AtomicInvokable(ABC):
         parameters: list[ParamSpec],
         return_type: str | tuple[str, ...] | list[str] | set[str] | frozenset[str],
     ) -> None:
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("name must be a non-empty string")
-        if not IDENTIFIER_PATTERN.fullmatch(name):
-            raise ValueError(
-                f"name must be alphanumeric/underscore and not start with a digit; got {name!r}"
-            )
-        self._name = name
+        self._name = validate_name(name, "name")
         self.__name__ = self._name
         self.description = description
 
@@ -143,14 +138,6 @@ class AtomicInvokable(ABC):
                 f"{type(self).__name__}: duplicate parameter names detected: {param_names}"
             )
         for p in parameters:
-            if not isinstance(p.name, str) or not p.name:
-                raise TypeError(
-                    f"{type(self).__name__}: parameter names must be non-empty strings"
-                )
-            if not IDENTIFIER_PATTERN.fullmatch(p.name):
-                raise ValueError(
-                    f"{type(self).__name__}: parameter name {p.name!r} is not a valid identifier"
-                )
             if p.name == "return_atomic_result_object":
                 raise TypeError(
                     f"{type(self).__name__}: parameter name 'return_atomic_result_object' is "

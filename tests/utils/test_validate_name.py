@@ -134,3 +134,22 @@ class TestLabel:
         with pytest.raises(ValueError) as info:
             validate_name("ｃｌａｓｓ")
         assert repr("ｃｌａｓｓ") in str(info.value)
+
+
+class TestNormalizeNameKey:
+    def test_composes_the_decomposed_spelling(self):
+        from atomic_agentic.utils.core import normalize_name_key
+
+        assert normalize_name_key(TELUGU_DECOMPOSED) == unicodedata.normalize("NFKC", TELUGU_DECOMPOSED)
+        assert len(normalize_name_key(TELUGU_DECOMPOSED)) == 2
+
+    def test_does_not_validate_or_strip(self):
+        from atomic_agentic.utils.core import normalize_name_key
+
+        assert normalize_name_key(" not an identifier! ") == " not an identifier! "
+        assert normalize_name_key("class") == "class"
+
+    def test_is_exported(self):
+        from atomic_agentic.utils import core
+
+        assert "normalize_name_key" in core.__all__

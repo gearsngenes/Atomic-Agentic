@@ -11,7 +11,6 @@ from importlib import metadata
 from types import MappingProxyType
 from typing import Any
 
-from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.core import HeaderValue, T
 
 __all__ = [
@@ -20,6 +19,7 @@ __all__ = [
     "format_missing_dependency",
     "is_reserved_name",
     "normalize_headers",
+    "normalize_name_key",
     "normalize_timeout_seconds",
     "render_value",
     "run_coro_async",
@@ -83,6 +83,9 @@ def is_reserved_name(name: str) -> bool:
     The single place the prefix test lives; callers raise their own exception
     types. Pure name rule, so ``ContextVariable`` itself stays name-neutral.
     """
+    # Deferred: constants.agents builds a ParamSpec, whose door imports this module.
+    from ..constants.agents import TASK_RESULT_PREFIX
+
     return name.startswith(TASK_RESULT_PREFIX)
 
 
@@ -113,6 +116,11 @@ def validate_name(name: str, what: str = "name") -> str:
     if keyword.iskeyword(normalized) or normalized == "__debug__":
         raise ValueError(f"{what} must not be a Python keyword; got {name!r}.")
     return normalized
+
+
+def normalize_name_key(name: str) -> str:
+    """NFKC form of ``name`` for comparing or keying names that need not be identifiers."""
+    return unicodedata.normalize("NFKC", name)
 
 
 def normalize_timeout_seconds(value: Any, param_name: str) -> float:
@@ -370,7 +378,7 @@ def _validate_name_list(
         if not isinstance(item, str) or not item.strip():
             raise ValueError(f"{param_name} entries must be non-empty strings.")
 
-    return frozenset(item.strip() for item in value)
+    return frozenset(normalize_name_key(item.strip()) for item in value)
 
 
 def apply_name_filter(
@@ -388,10 +396,10 @@ def apply_name_filter(
     result = dict(available)
 
     if include_names is not None:
-        result = {name: value for name, value in result.items() if name in include_names}
+        result = {name: value for name, value in result.items() if normalize_name_key(name) in include_names}
 
     if exclude_names is not None:
-        result = {name: value for name, value in result.items() if name not in exclude_names}
+        result = {name: value for name, value in result.items() if normalize_name_key(name) not in exclude_names}
 
     return result
 

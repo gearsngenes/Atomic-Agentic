@@ -9,9 +9,9 @@ from a2a.server.tasks import TaskUpdater
 from a2a.types import AgentCapabilities, AgentCard, AgentExtension, AgentInterface, AgentSkill
 
 from ..constants.a2a_sdk import ATOMIC_RESULT_KEY, PARAM_SCHEMA_EXT_URI, SKILL_ROUTING_KEY, VALID_TRANSPORT_MODES
-from ..constants.core import IDENTIFIER_PATTERN
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.a2a_sdk import A2AtomicSkillMetadata
+from ..utils.core import validate_name
 
 __all__ = ["A2AtomicExecutor"]
 
@@ -68,9 +68,10 @@ class A2AtomicExecutor(AgentExecutor):
                         f"invokables[{remote_name!r}] must be an AtomicInvokable, "
                         f"got {type(invokable).__name__!r}."
                     )
-                if not isinstance(remote_name, str) or not IDENTIFIER_PATTERN.fullmatch(remote_name):
-                    raise ValueError(f"remote_name {remote_name!r} is not a valid identifier.")
-                registry[remote_name] = invokable
+                key = validate_name(remote_name, "remote_name")
+                if key in registry:
+                    raise ValueError(f"Duplicate remote_name {key!r} is not allowed.")
+                registry[key] = invokable
             return registry
 
         if isinstance(invokables, list):

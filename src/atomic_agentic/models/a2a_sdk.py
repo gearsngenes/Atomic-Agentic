@@ -40,13 +40,12 @@ class A2AtomicSkillMetadata:
 
     def __post_init__(self) -> None:
         """Validate and normalize dataclass fields after initialization."""
-        if not isinstance(self.remote_name, str):
-            raise TypeError(
-                f"A2AtomicSkillMetadata.remote_name must be a str, got {type(self.remote_name).__name__}"
-            )
-        cleaned_remote_name = self.remote_name.strip()
-        if not cleaned_remote_name:
-            raise ValueError("A2AtomicSkillMetadata.remote_name must be a non-empty string")
+        # Deferred: ``utils`` imports ``models`` at package-import time.
+        from ..utils.core import validate_name
+
+        cleaned_remote_name = validate_name(
+            self.remote_name, "A2AtomicSkillMetadata.remote_name"
+        )
 
         if self.description is not None and not isinstance(self.description, str):
             raise TypeError(

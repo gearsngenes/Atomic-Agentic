@@ -93,7 +93,7 @@ class TestConstruction:
 
     @pytest.mark.parametrize("bad", ["a-b", "1st", "a b"])
     def test_rejects_invalid_invokable_name(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="alphanumeric/underscore"):
+        with pytest.raises(ValueError, match="valid Python identifier"):
             Graph("g", "d", {bad: echo})
 
     def test_rejects_wrong_tuple_length(self) -> None:
@@ -515,3 +515,39 @@ class TestSurface:
         assert composites.__all__ == ["Graph", "Pipeline", "Router"]
         assert composites.Graph is Graph
         assert composites.Pipeline is Pipeline
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestUnicodeNodeNames:
+    def test_decomposed_node_name_is_stored_composed(self) -> None:
+        g = Graph("g", "d", nodes={DEC: echo}, start=DEC)
+        assert list(g.nodes) == [COMP]
+        assert g.start == (COMP,)
+
+    def test_edges_and_start_accept_either_spelling(self) -> None:
+        g = Graph("g", "d", nodes={DEC: echo, "b": echo}, edges=[(COMP, "b")], start=[COMP])
+        assert g.nodes[COMP].outgoing == ("b",)
+        assert g.add_edge("b", DEC) is True
+        assert g.nodes["b"].outgoing == (COMP,)
+        assert g.add_edge("b", COMP) is False
+
+    def test_collision_order_is_normalized(self) -> None:
+        g = Graph("g", "d", nodes={COMP: echo}, collision_handling_order=[DEC])
+        assert g.collision_handling_order == (COMP,)
+
+    def test_two_spellings_of_one_node_are_a_duplicate(self) -> None:
+        with pytest.raises(ValueError, match="duplicate"):
+            Graph("g", "d", nodes={COMP: echo, DEC: echo})
+
+    def test_keyword_node_name_raises(self) -> None:
+        with pytest.raises(ValueError, match="keyword"):
+            Graph("g", "d", nodes={"class": echo})
+
+    def test_add_node_normalizes_and_detects_existing(self) -> None:
+        g = Graph("g", "d", nodes={COMP: echo})
+        with pytest.raises(ValueError, match="already"):
+            g.add_node(DEC, echo)
+        g.add_node("x", echo)
+        assert list(g.nodes) == [COMP, "x"]

@@ -7,13 +7,12 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
-from ..constants.core import IDENTIFIER_PATTERN
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import ParamSpec
 from ..models.results import GraphResult
 from ..adapters import to_tool
 from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.core import run_coro_sync
+from ..utils.core import normalize_name_key, run_coro_sync, validate_name
 
 logger = logging.getLogger(__name__)
 
@@ -109,10 +108,12 @@ class Graph(AtomicInvokable):
         nodes = {} if nodes is None else nodes
         if not isinstance(nodes, dict):
             raise TypeError(f"nodes must be a dict, got {type(nodes)!r}")
-        built = {
-            node_name: self._coerce_node(name, node_name, entry)
-            for node_name, entry in nodes.items()
-        }
+        built: dict[str, tuple[AtomicInvokable, Binding | None]] = {}
+        for raw_name, entry in nodes.items():
+            node_name = self._node_name(name, raw_name)
+            if node_name in built:
+                raise ValueError(f"{name}: duplicate node name {node_name!r}")
+            built[node_name] = self._coerce_node(name, node_name, entry)
 
         # 2. edges
         edges = [] if edges is None else edges
@@ -126,8 +127,7 @@ class Graph(AtomicInvokable):
                 raise TypeError(f"each edge must be a (source, target) tuple, got {edge!r}")
             if len(edge) != 2:
                 raise ValueError(f"each edge must be (source, target); got length {len(edge)}")
-            source, target = edge
-            self._check_edge_ends(source, target, built)
+            source, target = self._check_edge_ends(*edge, built)
             if isinstance(target, str):
                 if target not in outgoing[source]:
                     outgoing[source].append(target)
@@ -173,17 +173,16 @@ class Graph(AtomicInvokable):
     # Shared validators (constructor and mutators)
     # ---------------------------------------------------------------- #
     @staticmethod
+    def _node_name(graph_name: str, node_name: Any) -> str:
+        """The normalized form of a new node's name; the stored dict key."""
+        return validate_name(node_name, f"{graph_name}: node name")
+
+    @staticmethod
     def _coerce_node(
         graph_name: str, node_name: Any, entry: Any
     ) -> tuple[AtomicInvokable, Binding | None]:
         """Turn a node entry into ``(invokable, binding)``."""
-        if not isinstance(node_name, str) or not node_name:
-            raise TypeError(f"node names must be non-empty str, got {node_name!r}")
-        if not IDENTIFIER_PATTERN.fullmatch(node_name):
-            raise ValueError(
-                f"{graph_name}: node name {node_name!r} must be alphanumeric/underscore "
-                "and not start with a digit"
-            )
+        node_name = Graph._node_name(graph_name, node_name)
         if isinstance(entry, tuple):
             if len(entry) != 2:
                 raise ValueError(
@@ -214,25 +213,36 @@ class Graph(AtomicInvokable):
         )
 
     @staticmethod
-    def _check_node_names(names: tuple[str, ...], nodes: Mapping[str, Any], label: str) -> None:
-        """Every name must be a str that names a node, with no repeats."""
+    def _check_node_names(
+        names: tuple[str, ...], nodes: Mapping[str, Any], label: str
+    ) -> tuple[str, ...]:
+        """Every name must be a str that names a node, with no repeats; returns them normalized."""
+        normalized: list[str] = []
         for node_name in names:
             if not isinstance(node_name, str):
                 raise TypeError(f"{label} entries must be str, got {type(node_name)!r}")
-            if node_name not in nodes:
+            key = normalize_name_key(node_name)
+            if key not in nodes:
                 raise ValueError(f"{label} entry {node_name!r} is not a node")
-        if len(set(names)) != len(names):
+            normalized.append(key)
+        if len(set(normalized)) != len(normalized):
             raise ValueError(f"{label} must not repeat a node: {list(names)!r}")
+        return tuple(normalized)
 
     @staticmethod
-    def _check_edge_ends(source: Any, target: Any, nodes: Mapping[str, Any]) -> None:
-        """The source must be a node; a ``str`` target must be a node."""
+    def _check_edge_ends(source: Any, target: Any, nodes: Mapping[str, Any]) -> tuple[Any, Any]:
+        """The source must be a node; a ``str`` target must be a node. Returns both normalized."""
         if not isinstance(source, str):
             raise TypeError(f"edge source must be a str, got {type(source)!r}")
-        if source not in nodes:
+        source_key = normalize_name_key(source)
+        if source_key not in nodes:
             raise ValueError(f"edge source {source!r} is not a node")
-        if isinstance(target, str) and target not in nodes:
-            raise ValueError(f"edge target {target!r} is not a node")
+        if isinstance(target, str):
+            target_key = normalize_name_key(target)
+            if target_key not in nodes:
+                raise ValueError(f"edge target {target!r} is not a node")
+            return source_key, target_key
+        return source_key, target
 
     @staticmethod
     def _check_start(start: Any, nodes: Mapping[str, Any]) -> tuple[str, ...]:
@@ -245,8 +255,7 @@ class Graph(AtomicInvokable):
             start_tuple = tuple(start)
         else:
             raise TypeError(f"start must be None, a str or a list[str], got {type(start)!r}")
-        Graph._check_node_names(start_tuple, nodes, "start")
-        return start_tuple
+        return Graph._check_node_names(start_tuple, nodes, "start")
 
     @staticmethod
     def _check_returns(returns: Any) -> str | tuple[str, ...] | None:
@@ -279,17 +288,16 @@ class Graph(AtomicInvokable):
             raise TypeError(
                 f"collision_handling_order must be None or a list[str], got {order!r}"
             )
-        order_tuple = tuple(order)
-        Graph._check_node_names(order_tuple, nodes, "collision_handling_order")
-        return order_tuple
+        return Graph._check_node_names(tuple(order), nodes, "collision_handling_order")
 
     def _require_node(self, name: Any) -> Graph.Node:
         """Return the record of node ``name``; it must be a str naming a node."""
         if not isinstance(name, str):
             raise TypeError(f"node name must be a str, got {type(name)!r}")
-        if name not in self._nodes:
+        key = normalize_name_key(name)
+        if key not in self._nodes:
             raise ValueError(f"{self.full_name}: {name!r} is not a node")
-        return self._nodes[name]
+        return self._nodes[key]
 
     # ---------------------------------------------------------------- #
     # Read-only surface
@@ -333,6 +341,7 @@ class Graph(AtomicInvokable):
         2. A name that is already a node raises ``ValueError``.
         3. Append the record; ``start`` and the collision order are untouched.
         """
+        name = self._node_name(self.name, name)
         invokable, binding = self._coerce_node(self.name, name, entry)
         if name in self._nodes:
             raise ValueError(f"{self.full_name}: {name!r} is already a node")
@@ -342,6 +351,7 @@ class Graph(AtomicInvokable):
     def update_node(self, name: str, entry: Any) -> None:
         """Replace a node's invokable and binding, keeping its edges and position."""
         node = self._require_node(name)
+        name = normalize_name_key(name)
         invokable, binding = self._coerce_node(self.name, name, entry)
         self._nodes[name] = replace(node, invokable=invokable, binding=binding)
         logger.debug("%s: updated node %r", self.full_name, name)
@@ -354,6 +364,7 @@ class Graph(AtomicInvokable):
         A router elsewhere that later returns the name fails at run time.
         """
         self._require_node(name)
+        name = normalize_name_key(name)
         pointing = [n for n, node in self._nodes.items() if n != name and name in node.outgoing]
         if pointing:
             raise ValueError(
@@ -381,8 +392,10 @@ class Graph(AtomicInvokable):
         a new router each time.
         """
         node = self._require_node(source)
+        source = normalize_name_key(source)
         if isinstance(target, str):
             self._require_node(target)
+            target = normalize_name_key(target)
             if target in node.outgoing:
                 logger.debug("%s: edge %r -> %r already present", self.full_name, source, target)
                 return False
@@ -406,8 +419,10 @@ class Graph(AtomicInvokable):
         ``graph.nodes[source].routers``.
         """
         node = self._require_node(source)
+        source = normalize_name_key(source)
         if isinstance(target, str):
             self._require_node(target)
+            target = normalize_name_key(target)
             if target not in node.outgoing:
                 logger.debug("%s: no edge %r -> %r", self.full_name, source, target)
                 return False
@@ -431,6 +446,7 @@ class Graph(AtomicInvokable):
     def disconnect_node(self, name: str) -> bool:
         """Remove every fixed edge to and from ``name`` and all of its routers."""
         self._require_node(name)
+        name = normalize_name_key(name)
         replacements: dict[str, Graph.Node] = {}
         for node_name, node in self._nodes.items():
             if node_name == name:
@@ -468,10 +484,16 @@ class Graph(AtomicInvokable):
             raise TypeError(f"nodes must be a dict, got {type(nodes)!r}")
         if not nodes:
             raise ValueError("nodes must not be empty")
-        clashes = [n for n in nodes if n in self._nodes]
+        staged: dict[str, tuple[AtomicInvokable, Binding | None]] = {}
+        for raw_name, entry in nodes.items():
+            name = self._node_name(self.name, raw_name)
+            if name in staged:
+                raise ValueError(f"{self.full_name}: duplicate node name {name!r}")
+            staged[name] = self._coerce_node(self.name, name, entry)
+        clashes = [n for n in staged if n in self._nodes]
         if clashes:
             raise ValueError(f"{self.full_name}: node name(s) already exist: {clashes!r}")
-        return {n: self._coerce_node(self.name, n, entry) for n, entry in nodes.items()}
+        return staged
 
     def _link_names(self, label: str, value: Any) -> tuple[str, ...]:
         """Normalize a bridge argument (``None``, a name or a list) to existing node names."""
@@ -483,8 +505,7 @@ class Graph(AtomicInvokable):
             names = tuple(value)
         else:
             raise TypeError(f"{label} must be None, a str or a list[str], got {type(value)!r}")
-        self._check_node_names(names, self._nodes, label)
-        return names
+        return self._check_node_names(names, self._nodes, label)
 
     def add_sequence(
         self,
@@ -642,12 +663,13 @@ class Graph(AtomicInvokable):
                 f"{self.full_name}: router on node {node_name!r} must return a node name "
                 f"or None, got {type(value)!r}"
             )
-        if value not in nodes:
+        key = normalize_name_key(value)
+        if key not in nodes:
             raise ValueError(
                 f"{self.full_name}: router on node {node_name!r} returned {value!r}, "
                 "which is not a node"
             )
-        return value
+        return key
 
     # ---------------------------------------------------------------- #
     # Run

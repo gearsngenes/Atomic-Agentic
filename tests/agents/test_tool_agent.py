@@ -452,16 +452,17 @@ class TestToolRegistration:
 
     @pytest.mark.parametrize("name", ["for", "class", "lambda", "while"])
     def test_a_python_keyword_name_is_rejected(self, name: str) -> None:
+        # The invokable name door rejects a keyword before any toolbox sees the tool.
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolRegistrationError, match="keyword"):
+        with pytest.raises(ValueError, match="keyword"):
             agent.toolbox.register_tool(Tool(function=add, name=name, description="Adds."))
         assert name not in agent.toolbox
 
-    def test_a_keyword_name_is_rejected_by_register_tools_and_the_constructor(self) -> None:
+    def test_a_keyword_name_is_rejected_before_register_tools_and_the_constructor(self) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolRegistrationError, match="keyword"):
+        with pytest.raises(ValueError, match="keyword"):
             agent.toolbox.register_tools([Tool(function=add, name="while", description="Adds.")])
-        with pytest.raises(ToolRegistrationError, match="keyword"):
+        with pytest.raises(ValueError, match="keyword"):
             make_stub_tool_agent(tools=[Tool(function=add, name="import", description="Adds.")])
 
     def test_constructor_tools_seed_the_toolbox_and_a_duplicate_seed_raises(self) -> None:

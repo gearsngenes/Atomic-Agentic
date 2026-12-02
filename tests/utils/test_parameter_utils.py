@@ -1308,3 +1308,62 @@ class TestApplyParameterReports:
         # own module.
         assert caught[0].filename == __file__
         assert caught[0].lineno == call_site.__code__.co_firstlineno + 1
+
+
+_COMP = "కై"
+_DEC = "కై"
+
+
+def test_name_fixture_pair_is_one_identifier() -> None:
+    import unicodedata
+
+    assert unicodedata.normalize("NFKC", _DEC) == _COMP
+    assert _DEC != _COMP
+
+
+class TestUnicodePlaceholders:
+    @pytest.mark.parametrize(
+        "inner", ["పేరు", "పేరు!r:>10", "పేరు:spec"]
+    )
+    def test_telugu_field_is_clean(self, inner: str) -> None:
+        assert _try_parse_clean_field(inner) == "పేరు"
+
+    def test_ascii_prefix_before_colon_still_parses(self) -> None:
+        assert _try_parse_clean_field("abc:x") == "abc"
+
+    @pytest.mark.parametrize("inner", ["1a", "a-b", ""])
+    def test_non_fields_stay_non_fields(self, inner: str) -> None:
+        assert _try_parse_clean_field(inner) is None
+
+    def test_decomposed_placeholder_is_rewritten_to_the_composed_name(self) -> None:
+        normalized, discovered = _normalize_prompt_template("Hi {" + _DEC + "}!")
+        assert normalized == "Hi {" + _COMP + "}!"
+        assert discovered == [_COMP]
+        assert normalized.format(**{_COMP: "x"}) == "Hi x!"
+
+    def test_decomposed_placeholder_keeps_conversion_and_spec(self) -> None:
+        normalized, _ = _normalize_prompt_template("{" + _DEC + "!r:>5}")
+        assert normalized == "{" + _COMP + "!r:>5}"
+
+    def test_listed_matches_by_normalized_name(self) -> None:
+        normalized, discovered = _normalize_prompt_template("{" + _DEC + "}", {_COMP})
+        assert discovered == [_COMP]
+        assert normalized == "{" + _COMP + "}"
+
+
+class TestUnicodeSchemaNames:
+    def test_string_schema_accepts_a_telugu_name(self) -> None:
+        assert [p.name for p in to_parameter_list(["పేరు"])] == ["పేరు"]
+
+    def test_string_schema_normalizes_a_decomposed_name(self) -> None:
+        assert to_parameter_list([_DEC])[0].name == _COMP
+
+    def test_string_schema_keyword_name_raises_schema_error(self) -> None:
+        with pytest.raises(SchemaError, match="keyword"):
+            to_parameter_list(["class"])
+
+    def test_padded_name_inside_a_variadic_token_raises_schema_error(self) -> None:
+        with pytest.raises(SchemaError):
+            to_parameter_list(["* args"])
+        with pytest.raises(SchemaError):
+            to_parameter_list(["** kwargs"])

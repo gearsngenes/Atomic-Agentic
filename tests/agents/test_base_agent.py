@@ -4096,3 +4096,24 @@ class TestConstructorRule:
 
     def test_no_post_stage_return_type_is_any(self) -> None:
         assert self._bare().return_type == ("Any",)
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestConversationNameUnicode:
+    def test_decomposed_name_is_stored_composed(self) -> None:
+        target = make_agent()
+        target.import_conversation(Conversation(), name=DEC)
+        assert target.conversation_names == ["default", COMP]
+
+    def test_two_spellings_collide(self) -> None:
+        target = make_agent()
+        target.import_conversation(Conversation(), name=COMP)
+        with pytest.raises(ValueError, match="already exists"):
+            target.import_conversation(Conversation(), name=DEC)
+
+    def test_keyword_name_raises(self) -> None:
+        target = make_agent()
+        with pytest.raises(ValueError, match="invalid conversation name 'class'"):
+            target.import_conversation(Conversation(), name="class")

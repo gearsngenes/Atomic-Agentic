@@ -10,6 +10,7 @@ from mcp import types as mcp_types
 
 from ..models.parameters import ParamSpec
 from ..constants.core import NO_VAL
+from .core import normalize_name_key
 
 MCPExtractionMode = Literal["extract_result", "structured_content", "content_blocks"]
 
@@ -207,7 +208,7 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
     properties = input_schema.get("properties")
     required_raw = input_schema.get("required")
     required = (
-        {str(item) for item in required_raw}
+        {normalize_name_key(str(item)) for item in required_raw}
         if isinstance(required_raw, (list, tuple, set))
         else set()
     )
@@ -215,7 +216,7 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
     parameters: list[ParamSpec] = []
     if isinstance(properties, Mapping):
         for index, (raw_name, raw_meta) in enumerate(properties.items()):
-            name = str(raw_name)
+            name = normalize_name_key(str(raw_name))
             meta_schema = raw_meta if isinstance(raw_meta, Mapping) else {}
 
             # Required params default to NO_VAL. Optional params use the schema
@@ -230,8 +231,8 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
             raw_desc = meta_schema.get("description")
             description: str | None = raw_desc.strip() or None if isinstance(raw_desc, str) else None
 
-            parameters.append(
-                ParamSpec(
+            try:
+                spec = ParamSpec(
                     name=name,
                     index=index,
                     kind=ParamSpec.POSITIONAL_OR_KEYWORD,
@@ -239,7 +240,12 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
                     default=default,
                     description=description,
                 )
-            )
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"MCP tool {raw_tool.name!r}: parameter {raw_name!r} is not a usable "
+                    f"parameter name: {exc}"
+                ) from exc
+            parameters.append(spec)
 
     extraction_mode = _infer_mcp_extraction_mode(output_schema)
 

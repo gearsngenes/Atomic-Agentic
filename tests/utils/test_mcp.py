@@ -3,6 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.utils.mcp import (
@@ -253,3 +255,28 @@ class TestNormalizeMcpCallResult:
             "structuredContent": {"answer": 42},
             "isError": False,
         }
+
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestMcpParameterNames:
+    @staticmethod
+    def _tool(properties, required=()):
+        return SimpleNamespace(
+            name="remote",
+            description="d",
+            inputSchema={"type": "object", "properties": properties, "required": list(required)},
+            outputSchema=None,
+        )
+
+    def test_required_comparison_is_nfkc_insensitive(self) -> None:
+        meta = _build_mcp_tool_metadata(self._tool({DEC: {"type": "string"}}, [COMP]))
+        spec = meta["parameters"][0]
+        assert spec.name == COMP
+        assert spec.default is NO_VAL
+
+    def test_keyword_property_raises_a_clear_error(self) -> None:
+        with pytest.raises(ValueError, match="MCP tool 'remote': parameter 'class' is not a usable parameter name"):
+            _build_mcp_tool_metadata(self._tool({"class": {"type": "string"}}))

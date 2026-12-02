@@ -37,9 +37,14 @@ class TestConstruction:
         with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
             ToolBox([add, add])
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len", "sorted", "for", "while"])
+    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len", "sorted"])
     def test_a_name_a_statement_could_never_reach_raises_at_seed(self, name: str) -> None:
         with pytest.raises(ToolRegistrationError):
+            ToolBox([_tool(name)])
+
+    @pytest.mark.parametrize("name", ["for", "while"])
+    def test_a_keyword_name_cannot_even_build_a_tool(self, name: str) -> None:
+        with pytest.raises(ValueError, match="keyword"):
             ToolBox([_tool(name)])
 
 
@@ -102,7 +107,7 @@ class TestRegistration:
         box = ToolBox([add])
 
         with pytest.raises(ToolRegistrationError):
-            box.register_tools([multiply, _tool("while")])
+            box.register_tools([multiply, _tool("len")])
         assert list(box) == ["add"]
 
     def test_a_conversion_failure_surfaces_and_leaves_the_box_alone(self) -> None:
