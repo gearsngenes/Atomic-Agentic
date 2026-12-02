@@ -14,6 +14,7 @@ from ..exceptions import ToolInvocationError
 from ..models.parameters import ParamSpec
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..models.results.tools import MCPToolResult
+from ..utils.core import validate_name
 from .base import Tool
 
 __all__ = ["MCPProxyTool"]
@@ -42,7 +43,15 @@ class MCPProxyTool(Tool):
         self._client_hub = client_hub
         self._remote_name = name
         self._mcpdata: Dict[str, Any] = dict(client_hub.get_tool(name))
-        tool_name = f"{client_hub.name}_{name}" if client_hub.name is not None else name
+        # Normalized here (not only by AtomicInvokable) so the description text agrees.
+        joined = f"{client_hub.name}_{name}" if client_hub.name is not None else name
+        try:
+            tool_name = validate_name(joined, "proxy tool name")
+        except ValueError as exc:
+            raise ValueError(
+                f"MCP remote tool {name!r} cannot become a tool name: {exc} "
+                "Exclude it with the hub's exclude_names."
+            ) from exc
         description = (
             str(self._mcpdata.get("description") or "").strip()
             or f"MCP proxy tool '{tool_name}'"

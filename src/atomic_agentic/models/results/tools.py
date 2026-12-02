@@ -45,8 +45,9 @@ class MCPToolResult(ToolResult):
             raise TypeError("remote_name must be a non-empty string.")
         if not isinstance(self.location, str) or not self.location.strip():
             raise TypeError("location must be a non-empty string.")
+        if self.remote_name != self.remote_name.strip():
+            raise ValueError(f"remote_name must not have surrounding whitespace; got {self.remote_name!r}.")
         object.__setattr__(self, "transport_mode", self.transport_mode.strip())
-        object.__setattr__(self, "remote_name", self.remote_name.strip())
         object.__setattr__(self, "location", self.location.strip())
         AtomicResult.__post_init__(self)
 
@@ -90,7 +91,8 @@ class A2AProxyToolResult(ToolResult):
         if self.remote_name is not None:
             if not isinstance(self.remote_name, str) or not self.remote_name.strip():
                 raise TypeError("remote_name must be a non-empty string when provided.")
-            object.__setattr__(self, "remote_name", self.remote_name.strip())
+            if self.remote_name != self.remote_name.strip():
+                raise ValueError(f"remote_name must not have surrounding whitespace; got {self.remote_name!r}.")
         object.__setattr__(self, "transport_mode", self.transport_mode.strip())
         object.__setattr__(self, "location", self.location.strip())
         AtomicResult.__post_init__(self)

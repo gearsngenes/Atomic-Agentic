@@ -10,6 +10,7 @@ from ..exceptions import ToolInvocationError
 from ..models.parameters import ParamSpec
 from ..models.results.tools import A2AProxyToolResult
 from ..utils.a2a import _dict_to_part, _part_to_dict
+from ..utils.core import validate_name
 from .base import Tool
 
 __all__ = ["A2AProxyTool"]
@@ -56,7 +57,15 @@ class A2AProxyTool(Tool):
         self._skill_metadata = skill_metadata
 
         base = remote if remote is not None else "send_parts"
-        tool_name = f"{client_hub.name}_{base}" if client_hub.name is not None else base
+        # Normalized here (not only by AtomicInvokable) so the description text agrees.
+        joined = f"{client_hub.name}_{base}" if client_hub.name is not None else base
+        try:
+            tool_name = validate_name(joined, "proxy tool name")
+        except ValueError as exc:
+            raise ValueError(
+                f"A2A skill {remote!r} cannot become a tool name: {exc} "
+                "Exclude it with the hub's exclude_names."
+            ) from exc
 
         card_description = str(getattr(client_hub.agent_card, "description", "") or "").strip()
         if remote is not None:

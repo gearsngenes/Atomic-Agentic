@@ -726,8 +726,28 @@ class TestName:
 
     @pytest.mark.parametrize("bad", ["", " ", " a", "a ", "a\n", "a-b", "1a"])
     def test_non_identifier_raises_value_error(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="name"):
+        with pytest.raises(ValueError, match="valid Python identifier"):
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, name=bad)
+
+    @pytest.mark.parametrize("bad", ["class", "return", "None"])
+    def test_keyword_raises_value_error(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="must not be a Python keyword"):
+            A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, name=bad)
+
+    def test_unicode_name_stored_and_in_to_dict(self, fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="имя")
+        try:
+            assert hub.name == "имя"
+            assert hub.to_dict()["name"] == "имя"
+        finally:
+            hub.close()
+
+    def test_name_is_nfkc_normalized(self, fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="ｈｕｂ")
+        try:
+            assert hub.name == "hub"
+        finally:
+            hub.close()
 
     def test_name_has_no_setter(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="echo")
@@ -1210,7 +1230,7 @@ class TestCallAtomicSkillRemoteName:
         assert hub.call_atomic_skill(remote_name="add", inputs={"a": 1}) == 5
         assert sent == [{"skill_id": "add"}]
 
-        with pytest.raises(ValueError, match="remote_name must be a non-empty string."):
+        with pytest.raises(ValueError, match="remote_name must be a valid Python identifier"):
             hub.call_atomic_skill(remote_name="  ", inputs={})
 
         async def fake_async_send_parts(parts: Any, metadata: Any = None) -> Any:
@@ -1461,8 +1481,12 @@ class TestAsyncCloseAndIsConnected:
         assert persistent_hub.is_connected is False
 
 
-class TestPrepareAtomicCallStrips:
-    def test_padded_remote_name_routes_stripped(self) -> None:
-        _, metadata = A2AClientHub._prepare_atomic_call(" add ", {})
+class TestPrepareAtomicCallNames:
+    def test_padded_remote_name_raises(self) -> None:
+        with pytest.raises(ValueError, match="remote_name"):
+            A2AClientHub._prepare_atomic_call(" add ", {})
 
-        assert metadata == {SKILL_ROUTING_KEY: "add"}
+    def test_decomposed_remote_name_routes_to_the_composed_skill(self) -> None:
+        _, metadata = A2AClientHub._prepare_atomic_call("కై", {})
+
+        assert metadata == {SKILL_ROUTING_KEY: "కై"}

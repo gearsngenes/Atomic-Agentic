@@ -3,14 +3,13 @@ import ast
 import re
 from typing import Any
 from ..models.parameters import ParamSpec
-from ..constants.core import IDENTIFIER_PATTERN_TEXT
 
 # =============================================================================
 # Agent conversation storage
 # =============================================================================
 # Used by:
 # - agents/base.py: Agent's per-conversation storage (_conversations dict,
-#   import_conversation) and its name-shape validation.
+#   import_conversation).
 #
 # "default" is the always-present conversation key -- Agent seeds a fresh
 # empty Conversation under it at construction and remove_conversation
@@ -19,12 +18,6 @@ from ..constants.core import IDENTIFIER_PATTERN_TEXT
 DEFAULT_CONVERSATION_NAME = "default"
 """The always-present conversation key. Never truly removable -- removing
 it rebuilds a fresh default instead."""
-
-CONVERSATION_NAME_PATTERN: re.Pattern[str] = re.compile(
-    rf"^{IDENTIFIER_PATTERN_TEXT}$"
-)
-"""Valid shape for a conversation name (the key under which an Agent registers
-a conversation): alphanumeric + underscore, same as IDENTIFIER_PATTERN."""
 
 # =============================================================================
 # Context rendering
@@ -248,7 +241,6 @@ UNSUPPORTED_EXPR_LABELS: dict[type, str] = {
 __all__ = [
     # Conversation storage
     "DEFAULT_CONVERSATION_NAME",
-    "CONVERSATION_NAME_PATTERN",
     # Context rendering
     "RENDER_MODES",
     "FRAME_SUBJECTS",

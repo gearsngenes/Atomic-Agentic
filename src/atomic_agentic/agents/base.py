@@ -30,16 +30,14 @@ from ..models.agents.context import ContextVariable
 from ..models.agents.tasks import AgentTask
 from ..models.agents.conversations import Conversation
 
-from ..constants.core import IDENTIFIER_PATTERN
 from ..constants.agents import (
     DEFAULT_CONVERSATION_NAME,
-    CONVERSATION_NAME_PATTERN,
     TASK_RESULT_PREFIX,
     RUNTIME_PARAM,
 )
 from ..constants.prompts import DEFAULT_PRE_INVOKE
 from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.core import is_reserved_name
+from ..utils.core import is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
     semantically_identical,
     insert_by_category,
@@ -449,14 +447,16 @@ class Agent(AtomicInvokable, ABC):
         """Validate one binding knob and return its normalized form.
 
         1. ``None`` raises (pass an empty collection for no binding).
-        2. The shape rules (str / iterable of names / mapping, empty, stripping,
+        2. The shape rules (str / iterable of names / mapping, empty,
            duplicates) are ``normalize_binding``'s; its ``TypeError``/``ValueError``
            surface here as ``AgentError``.
-        3. Each destination must be an identifier string and must not start with
-           ``TASK_RESULT_PREFIX``.
-        4. ``inputs_to_context`` only: the selectors (sources) are stripped and
-           must be identifier strings; membership in the agent's schema is
-           checked by ``__init__``.
+        3. Each destination must be a valid, non-keyword Python identifier,
+           stored NFKC-normalized and never stripped, and must not start with
+           ``TASK_RESULT_PREFIX``; two spellings of one destination are a
+           duplicate.
+        4. ``inputs_to_context`` only: the selectors (sources) are validated
+           the same way and stored normalized; membership in the agent's
+           schema is checked by ``__init__``.
         """
         if value is None:
             raise AgentError(
@@ -472,27 +472,31 @@ class Agent(AtomicInvokable, ABC):
             return binding
 
         names = [binding] if isinstance(binding, str) else list(binding.values())
+        checked: list[str] = []
         for n in names:
-            if not (isinstance(n, str) and IDENTIFIER_PATTERN.fullmatch(n)):
-                raise AgentError(
-                    f"{route} destination {n!r} must be a valid identifier string."
-                )
-            if is_reserved_name(n):
+            try:
+                checked.append(validate_name(n, f"{route} destination"))
+            except (TypeError, ValueError) as exc:
+                raise AgentError(str(exc)) from exc
+            if is_reserved_name(checked[-1]):
                 raise AgentError(
                     f"{route} destination {n!r} is reserved (a "
                     f"{TASK_RESULT_PREFIX!r} name)."
                 )
+        if len(set(checked)) != len(checked):  # two spellings of one name
+            raise AgentError(f"{route} has duplicate destinations.")
+        if isinstance(binding, str):
+            return checked[0]
 
+        selectors = list(binding)
         if route == "inputs_to_context":
-            selectors = [s.strip() if isinstance(s, str) else s for s in binding]
-            for s in selectors:
-                if not (isinstance(s, str) and IDENTIFIER_PATTERN.fullmatch(s)):
-                    raise AgentError(
-                        f"{route} source {s!r} must be a valid identifier string."
-                    )
-            binding = dict(zip(selectors, names))
-
-        return binding
+            try:
+                selectors = [validate_name(s, f"{route} source") for s in selectors]
+            except (TypeError, ValueError) as exc:
+                raise AgentError(str(exc)) from exc
+            if len(set(selectors)) != len(selectors):
+                raise AgentError(f"{route} has duplicate sources.")
+        return dict(zip(selectors, checked))
 
     # ------------------------------------------------------------------ #
     # Agent Properties
@@ -704,8 +708,9 @@ class Agent(AtomicInvokable, ABC):
         """Seed ``task.context`` from the caller's values, once per call.
 
         1. With ``use_runtime_context``, the call's ``runtime_context`` dict
-           contributes its entries by their own keys; every key must be an
-           identifier string not starting with ``TASK_RESULT_PREFIX``, else
+           contributes its entries by their own keys; every key must be a valid
+           Python identifier (not a keyword) not starting with
+           ``TASK_RESULT_PREFIX``, stored NFKC-normalized, else
            ``AgentInvocationError`` (before anything is written).
         2. ``inputs_to_context`` then contributes each source present in
            ``task.inputs`` (a defaulted one counts, since ``filter_inputs``
@@ -718,15 +723,17 @@ class Agent(AtomicInvokable, ABC):
         bound: dict[str, Any] = {}
         if self._use_runtime_context:
             runtime = task.inputs[RUNTIME_PARAM.name]
-            for key in runtime:
-                if not (
-                    isinstance(key, str) and IDENTIFIER_PATTERN.fullmatch(key)
-                ) or is_reserved_name(key):
+            for key, value in runtime.items():
+                try:
+                    name = validate_name(key, f"{RUNTIME_PARAM.name} key")
+                except (TypeError, ValueError) as exc:
+                    raise AgentInvocationError(str(exc)) from exc
+                if is_reserved_name(name) or name in bound:
                     raise AgentInvocationError(
-                        f"{RUNTIME_PARAM.name} key {key!r} must be an identifier string "
-                        f"not starting with {TASK_RESULT_PREFIX!r}."
+                        f"{RUNTIME_PARAM.name} key {key!r} must not start with "
+                        f"{TASK_RESULT_PREFIX!r} and must be unique after normalization."
                     )
-            bound.update(runtime)
+                bound[name] = value
         bound.update(
             {dest: task.inputs[src] for src, dest in self._inputs_to_context.items()
              if src in task.inputs}
@@ -1160,17 +1167,14 @@ class Agent(AtomicInvokable, ABC):
         """
         return Conversation()
 
-    def _check_new_conversation_name(self, name: str) -> None:
-        """Raise ``ValueError`` if ``name`` is badly shaped or already taken."""
-        if not CONVERSATION_NAME_PATTERN.fullmatch(name):
+    def _check_new_conversation_name(self, name: str) -> str:
+        """Return the normalized ``name``; ``TypeError`` if not a ``str``; ``ValueError`` if badly shaped or already taken."""
+        normalized = validate_name(name, "import_conversation: conversation name")
+        if normalized in self._conversations:
             raise ValueError(
-                f"import_conversation: invalid conversation name {name!r} (must be "
-                "alphanumeric/underscore)."
+                f"import_conversation: conversation {normalized!r} already exists."
             )
-        if name in self._conversations:
-            raise ValueError(
-                f"import_conversation: conversation {name!r} already exists."
-            )
+        return normalized
 
     def get_conversation(self, conversation_id: str | None = None) -> Conversation:
         """Return the stored conversation itself (not a snapshot).
@@ -1184,10 +1188,14 @@ class Agent(AtomicInvokable, ABC):
         single ``AgentRecord`` can belong to more than one conversation's
         list, and one conversation object can be registered in several agents.
 
-        ``conversation_id=None`` resolves to the active conversation. An
-        unknown key raises ``AgentInvocationError``.
+        ``conversation_id=None`` resolves to the active conversation; any
+        other id matches any NFKC-equivalent spelling. An unknown key raises
+        ``AgentInvocationError``.
         """
-        key = self._active_conversation if conversation_id is None else conversation_id
+        if conversation_id is None:
+            key = self._active_conversation
+        else:
+            key = normalize_name_key(conversation_id)
         if key not in self._conversations:
             raise AgentInvocationError(f"get_conversation: unknown conversation {key!r}.")
         return self._conversations[key]
@@ -1212,7 +1220,7 @@ class Agent(AtomicInvokable, ABC):
                 f"got {type(conversation)!r}."
             )
 
-        self._check_new_conversation_name(name)
+        name = self._check_new_conversation_name(name)
         if any(c is conversation for c in self._conversations.values()):
             raise ValueError(
                 "import_conversation: conversation is already registered here."
@@ -1220,7 +1228,8 @@ class Agent(AtomicInvokable, ABC):
         self._conversations[name] = conversation
 
     def switch_conversation(self, key: str) -> None:
-        """Switch the active conversation. Unknown key raises ``AgentInvocationError``."""
+        """Switch the active conversation (any NFKC-equivalent spelling of ``key``). Unknown key raises ``AgentInvocationError``."""
+        key = normalize_name_key(key)
         if key not in self._conversations:
             raise AgentInvocationError(
                 f"switch_conversation: unknown conversation {key!r}."
@@ -1228,7 +1237,7 @@ class Agent(AtomicInvokable, ABC):
         self._active_conversation = key
 
     def remove_conversation(self, key: str) -> Conversation:
-        """Unregister ``key`` and return the popped conversation.
+        """Unregister ``key`` (any NFKC-equivalent spelling) and return the popped conversation.
 
         Other agents that share the conversation keep it. ``"default"`` is
         never actually removed -- regardless of whether it is currently
@@ -1238,6 +1247,7 @@ class Agent(AtomicInvokable, ABC):
         conversation (switch first); otherwise it is popped and returned. An
         unknown key raises ``AgentInvocationError``.
         """
+        key = normalize_name_key(key)
         if key not in self._conversations:
             raise AgentInvocationError(
                 f"remove_conversation: unknown conversation {key!r}."

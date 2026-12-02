@@ -63,7 +63,7 @@ Private helpers
 from __future__ import annotations
 
 import inspect
-import re
+import keyword
 import warnings
 from collections.abc import Set as AbstractSet
 from types import UnionType
@@ -81,10 +81,11 @@ from typing import (
     get_type_hints,
 )
 
-from ..constants.core import IDENTIFIER_PATTERN, IDENTIFIER_PATTERN_TEXT, NO_VAL
+from ..constants.core import NO_VAL
 from ..constants.parameters import KIND_PRIORITY as _KIND_PRIORITY
 from ..exceptions import SchemaError
 from ..models.parameters import ParameterReport, ParamSpec
+from .core import normalize_name_key, validate_name
 
 __all__ = [
     "to_parameter_list",
@@ -234,16 +235,10 @@ def _validate_schema_name(name: str) -> str:
             f"Schema parameter names must be strings, got {type(name)!r}"
         )
 
-    cleaned = name.strip()
-    if not cleaned:
-        raise SchemaError("Schema parameter names must be non-empty strings")
-
-    if not IDENTIFIER_PATTERN.fullmatch(cleaned):
-        raise SchemaError(
-            f"Schema parameter name {cleaned!r} is not a valid identifier"
-        )
-
-    return cleaned
+    try:
+        return validate_name(name, "Schema parameter name")
+    except (TypeError, ValueError) as exc:
+        raise SchemaError(str(exc)) from exc
 
 
 def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
@@ -523,15 +518,19 @@ def _try_parse_clean_field(inner: str) -> str | None:
     top-level ``'}'``, already confirmed by the caller to contain no further
     nested braces. Accepts ``name``, ``name!conv`` (``conv`` one of ``r``/
     ``s``/``a``), ``name:spec``, or ``name!conv:spec``. Anything else (empty,
-    non-identifier leading text, invalid conversion flag, trailing garbage
-    after a recognized piece) returns ``None``.
+    non-identifier leading text, a keyword or ``__debug__``, invalid
+    conversion flag, trailing garbage after a recognized piece) returns ``None``.
     """
-    match = re.match(IDENTIFIER_PATTERN_TEXT, inner)
-    if not match:
+    end = 0
+    while end < len(inner) and inner[: end + 1].isidentifier():
+        end += 1
+    if end == 0:
         return None
 
-    name = match.group(0)
-    rest = inner[match.end():]
+    name = inner[:end]
+    if keyword.iskeyword(key := normalize_name_key(name)) or key == "__debug__":
+        return None
+    rest = inner[end:]
 
     if rest.startswith("!"):
         if len(rest) < 2 or rest[1] not in ("r", "s", "a"):
@@ -561,7 +560,7 @@ def _normalize_prompt_template(
     a listed name that never appears is simply absent from the result (the
     caller compares). Every other brace
     region — non-identifier shapes (``{}``, ``{0}``, ``{obj.attr}``,
-    ``{x[0]}``), fields nested inside other fields, unbalanced/stray braces —
+    ``{x[0]}``), keywords (``{class}``, ``{None}``), fields nested inside other fields, unbalanced/stray braces —
     is escaped into inert literal text (whole-span, not partially recovered).
     Already-doubled literal escapes (``{{``/``}}``) pass through unchanged,
     so re-normalizing an already-normalized template is a no-op. Never raises
@@ -603,7 +602,13 @@ def _normalize_prompt_template(
 
             span = template[i:j]
             if not nested:
-                name = _try_parse_clean_field(template[i + 1 : j - 1])
+                inner = template[i + 1 : j - 1]
+                name = _try_parse_clean_field(inner)
+                if name is not None:
+                    # Placeholder text and parameter names must agree (NFKC).
+                    key = normalize_name_key(name)
+                    span = "{" + key + inner[len(name):] + "}"
+                    name = key
                 if name is not None and (listed is None or name in listed):
                     out.append(span)
                     if name not in seen:

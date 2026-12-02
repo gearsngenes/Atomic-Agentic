@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ...constants.agents import RENDER_MODES
-from ...constants.core import IDENTIFIER_PATTERN
+from ...utils.core import validate_name
 
 __all__ = ["ContextVariable"]
 
@@ -23,9 +23,9 @@ class ContextVariable:
     Fields
     ------
     name : str
-        Safe identifier-like name. Must be non-empty, alphanumeric/
-        underscore, not starting with a digit. Validated and normalized
-        (stripped) in ``__post_init__``. Immutable after construction --
+        A valid Python identifier that is not a keyword; stored
+        NFKC-normalized, never stripped. Validated in ``__post_init__``
+        (a non-``str`` is a ``TypeError``). Immutable after construction --
         direct assignment raises ``FrozenInstanceError``.
 
     value : Any
@@ -65,15 +65,7 @@ class ContextVariable:
     preview_limit: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("ContextVariable.name must be a non-empty string.")
-
-        normalized_name = self.name.strip()
-        if not IDENTIFIER_PATTERN.fullmatch(normalized_name):
-            raise ValueError(
-                "ContextVariable.name must be alphanumeric/underscore and not start "
-                f"with a digit; got {self.name!r}."
-            )
+        normalized_name = validate_name(self.name, "ContextVariable.name")
 
         normalized_description: str | None
         if self.description is None:

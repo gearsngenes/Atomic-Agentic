@@ -468,19 +468,17 @@ class TestToolNameAndContextChecks:
     def test_registrable_name_passes(self) -> None:
         check_script_tool_name("add")
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len", "class"])
-    def test_sentinel_builtin_and_keyword_names_are_rejected(self, name: str) -> None:
+    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len"])
+    def test_sentinel_and_builtin_names_are_rejected(self, name: str) -> None:
         with pytest.raises(ToolRegistrationError):
             check_script_tool_name(name)
 
-    def test_return_is_a_keyword_so_it_is_still_rejected(self) -> None:
-        with pytest.raises(ToolRegistrationError):
-            check_script_tool_name("return")
+    def test_context_clashes_name_only_tool_ids(self) -> None:
+        assert script_context_clashes(["class", "add", "ok"], {"add"}) == ["add"]
 
-    def test_context_clashes_name_keywords_and_tool_ids(self) -> None:
-        clashes = script_context_clashes(["class", "add", "ok"], {"add"})
-
-        assert set(clashes) == {"class", "add"}
+    @pytest.mark.parametrize("name", ["state", "_x", "__x__"])
+    def test_state_and_underscore_names_pass(self, name: str) -> None:
+        check_script_tool_name(name)
 
 
 def _stmt(kind: str, target, *steps: Step) -> Statement:

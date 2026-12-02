@@ -827,8 +827,12 @@ class TestConversationManagement:
         assert agent.active_conversation == "default"
 
     def test_import_conversation_bad_shape_message(self) -> None:
-        with pytest.raises(ValueError, match="invalid conversation name"):
+        with pytest.raises(ValueError, match="import_conversation: conversation name must be a valid Python identifier"):
             make_agent().import_conversation(Conversation(), name="bad name")
+
+    def test_import_conversation_non_str_name_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            make_agent().import_conversation(Conversation(), name=5)  # type: ignore[arg-type]
 
     def test_trailing_digits_names_are_valid(self) -> None:
         agent = make_agent()
@@ -1024,7 +1028,7 @@ class TestImportConversation:
         target = make_agent()
         target.import_conversation(Conversation(), name="taken")
 
-        with pytest.raises(ValueError, match="invalid conversation name 'bad name'"):
+        with pytest.raises(ValueError, match="conversation name must be a valid Python identifier; got 'bad name'"):
             target.import_conversation(conv, name="bad name")
         with pytest.raises(ValueError, match="conversation 'taken' already exists"):
             target.import_conversation(conv, name="taken")
@@ -2699,19 +2703,27 @@ class TestBindingConstruction:
         assert agent._response_to_context == expected
 
     @pytest.mark.parametrize(
-        "value, expected",
-        [
-            ("  a  ", "a"),
-            ([" a ", "b	"], {"a": "a", "b": "b"}),
-            ({0: " x "}, {0: "x"}),
-        ],
+        "value",
+        ["  a  ", [" a ", "b"], ["a", "b\t"], {0: " x "}],
     )
-    def test_surrounding_whitespace_is_stripped(self, value: Any, expected: Any) -> None:
-        assert make_agent(response_to_context=value)._response_to_context == expected
+    def test_surrounding_whitespace_is_rejected(self, value: Any) -> None:
+        with pytest.raises(AgentError, match="valid Python identifier"):
+            make_agent(response_to_context=value)
 
-    def test_duplicates_are_detected_after_stripping(self) -> None:
+    def test_two_spellings_of_one_destination_are_duplicates(self) -> None:
         with pytest.raises(AgentError, match="duplicate"):
-            make_agent(response_to_context=["a", " a "])
+            make_agent(response_to_context=[COMP, DEC])
+
+    def test_decomposed_destination_is_stored_normalized(self) -> None:
+        agent = make_agent(response_to_context={0: DEC})
+
+        assert agent._response_to_context == {0: COMP}
+        assert agent._context_destinations == frozenset({COMP})
+
+    def test_unicode_destination_is_accepted(self) -> None:
+        name = "క్లయింట్"
+
+        assert make_agent(response_to_context=name)._response_to_context == name
 
     @pytest.mark.parametrize(
         "make",
@@ -2752,7 +2764,7 @@ class TestBindingConstruction:
 
     @pytest.mark.parametrize(
         "value",
-        ["my key", "", "   ", "1x", "café", [1], ["ok", 2], {"k": 1}, {"k": "not valid"}, {"k": ""}],
+        ["my key", "", "   ", "1x", "café-au-lait", [1], ["ok", 2], {"k": 1}, {"k": "not valid"}, {"k": ""}],
     )
     def test_non_identifier_or_non_str_destination_raises(self, value: Any) -> None:
         with pytest.raises(AgentError, match="response_to_context"):
@@ -2770,10 +2782,9 @@ class TestBindingConstruction:
         with pytest.raises(AgentError, match="duplicate"):
             make_agent(response_to_context=value)
 
-    def test_python_keyword_destination_is_accepted(self) -> None:
-        agent = make_agent(response_to_context="class")
-
-        assert agent._response_to_context == "class"
+    def test_python_keyword_destination_is_rejected(self) -> None:
+        with pytest.raises(AgentError, match="Python keyword"):
+            make_agent(response_to_context="class")
 
     def test_kwargs_in_pre_invoke_raises(self) -> None:
         def pre_kwargs(prompt: str, **rest: Any) -> str:
@@ -3516,6 +3527,36 @@ class TestInputsToContext:
         with pytest.raises(AgentError, match="duplicate"):
             make_value_agent("r", inputs_to_context={"prompt": "x", "other": "x"})
 
+    @pytest.mark.parametrize("bad", ["class", " x", "x "])
+    def test_keyword_or_padded_destination_raises(self, bad: str) -> None:
+        with pytest.raises(AgentError, match="inputs_to_context destination"):
+            make_value_agent("r", inputs_to_context={"prompt": bad})
+
+    def test_unicode_and_decomposed_destinations_are_stored_normalized(self) -> None:
+        telugu = "క్లయింట్"
+
+        agent = make_value_agent("r", inputs_to_context={"prompt": telugu})
+        assert agent.inputs_to_context == {"prompt": telugu}
+
+        agent = make_value_agent("r", inputs_to_context={"prompt": DEC})
+        assert agent.inputs_to_context == {"prompt": COMP}
+        task = agent.create_task(agent.filter_inputs({"prompt": "hi"}))
+        assert task.context[COMP].value == "hi"
+
+    def test_decomposed_selector_matches_its_normalized_parameter(self) -> None:
+        namespace: dict[str, Any] = {}
+        exec(f"def pre(prompt, {DEC}='v'):\n    return prompt\n", namespace)
+
+        agent = make_value_agent(
+            "r", pre_invoke=namespace["pre"], inputs_to_context=[DEC]
+        )
+
+        assert agent.inputs_to_context == {COMP: COMP}
+
+    def test_two_spellings_of_one_source_or_destination_raise(self) -> None:
+        with pytest.raises(AgentError, match="duplicate"):
+            make_value_agent("r", inputs_to_context={"prompt": COMP, "other": DEC})
+
     def test_same_name_across_routes_is_legal(self) -> None:
         agent = make_value_agent(
             "r",
@@ -3676,7 +3717,22 @@ class TestRuntimeContext:
 
         assert task.context["x"].value == "from-input"
 
-    @pytest.mark.parametrize("bad", ["a b", "task_result_x", "1x"])
+    def test_decomposed_key_is_stored_normalized(self) -> None:
+        agent = make_value_agent("r", use_runtime_context=True)
+
+        task = self._create(agent, {"prompt": "p", DEC: 1})
+
+        assert COMP in task.context
+        assert DEC not in task.context
+        assert task.context[COMP].value == 1
+
+    def test_two_spellings_of_one_key_raise(self) -> None:
+        agent = make_value_agent("r", use_runtime_context=True)
+
+        with pytest.raises(ValueError, match="normalize to the same name"):
+            self._create(agent, {"prompt": "p", COMP: 1, DEC: 2})
+
+    @pytest.mark.parametrize("bad", ["a b", "task_result_x", "1x", "class", " x"])
     def test_invalid_key_raises_before_anything_is_written(self, bad: str) -> None:
         agent = make_value_agent("r", use_runtime_context=True)
         agent.get_conversation().remember("w", "old")
@@ -4096,3 +4152,24 @@ class TestConstructorRule:
 
     def test_no_post_stage_return_type_is_any(self) -> None:
         assert self._bare().return_type == ("Any",)
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestConversationNameUnicode:
+    def test_decomposed_name_is_stored_composed(self) -> None:
+        target = make_agent()
+        target.import_conversation(Conversation(), name=DEC)
+        assert target.conversation_names == ["default", COMP]
+
+    def test_two_spellings_collide(self) -> None:
+        target = make_agent()
+        target.import_conversation(Conversation(), name=COMP)
+        with pytest.raises(ValueError, match="already exists"):
+            target.import_conversation(Conversation(), name=DEC)
+
+    def test_keyword_name_raises(self) -> None:
+        target = make_agent()
+        with pytest.raises(ValueError, match="conversation name .*'class'"):
+            target.import_conversation(Conversation(), name="class")

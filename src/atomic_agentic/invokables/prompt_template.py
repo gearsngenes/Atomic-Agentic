@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..models.parameters import ParamSpec
+from ..utils.core import normalize_name_key
 from ..utils.parameters import _normalize_prompt_template
 from .atomic_invokable import AtomicInvokable
 
@@ -80,7 +81,7 @@ class PromptTemplate(AtomicInvokable):
         entry_names = (
             None
             if parameters is None
-            else [e if isinstance(e, str) else e.name for e in parameters]
+            else [normalize_name_key(e if isinstance(e, str) else e.name) for e in parameters]
         )
         normalized, discovered = _normalize_prompt_template(
             template, None if entry_names is None else set(entry_names)

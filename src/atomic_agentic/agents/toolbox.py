@@ -10,7 +10,7 @@ handling per call (``name_collision_policy``: ``"raise"`` (default), ``"skip"``
 or ``"replace"``).
 
 Every name is checked with ``check_script_tool_name``: a name a statement could
-never reach (a parser sentinel, an allowed Python builtin or a Python keyword)
+never reach (a parser sentinel or an allowed Python builtin)
 is rejected before anything is added.
 """
 
@@ -24,13 +24,14 @@ from ..a2a import A2AClientHub
 from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
+from ..utils.core import normalize_name_key
 from ..utils.script import check_script_tool_name
 
 _ToolSource = AtomicInvokable | Callable | MCPClientHub | A2AClientHub
 
 
 class ToolBox(Mapping[str, AtomicInvokable]):
-    """Registered tools keyed by tool name; see the module docstring."""
+    """Registered tools keyed by tool name; lookups match any NFKC-equivalent spelling. See the module docstring."""
 
     _COLLISION_POLICIES: ClassVar[tuple[str, ...]] = ("raise", "skip", "replace")
 
@@ -44,7 +45,9 @@ class ToolBox(Mapping[str, AtomicInvokable]):
     # Mapping protocol
     # ------------------------------------------------------------------ #
     def __getitem__(self, name: str) -> AtomicInvokable:
-        return self._tools[name]
+        if not isinstance(name, str):
+            raise KeyError(name)
+        return self._tools[normalize_name_key(name)]
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._tools)
@@ -147,7 +150,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
 
     def remove_tool(self, tool_id: str) -> bool:
         """Remove the tool stored under ``tool_id``; ``False`` if it was absent."""
-        return self._tools.pop(tool_id, None) is not None
+        return self._tools.pop(normalize_name_key(tool_id), None) is not None
 
     def clear_tools(self) -> None:
         """Remove every tool."""

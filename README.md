@@ -456,6 +456,26 @@ print(out.result, out.route, out.branch)  # 7 is odd odd parity_route_1
 
 ------------------------------------------------------------------------
 
+## Naming Rules
+
+Tool names, parameter names, context variables, graph nodes and conversation
+names all follow Python's own rule, so one name works the same everywhere:
+
+- Any valid Python identifier, international letters included (`క్లయింట్`, `имя`).
+- Not a Python keyword (`class`, `return`, ...) and not `__debug__`. Soft keywords such as `match` and `type` are fine.
+- NFKC-normalized: encodings of the same name are unified (a decomposed Telugu vowel sign, fullwidth letters). Names are never transliterated, and never stripped, so a padded name is rejected.
+- `_x`, `__x__` and `state` are legal.
+- Hub names and A2A remote names follow the same rule. Lookups by name (conversations, toolbox tools, A2A skills, input keys) match any NFKC-equivalent spelling.
+- An MCP tool's `remote_name` stays the server's raw spelling (not normalized); a padded one is rejected.
+- A remote tool whose name is not a valid identifier (`get-weather`) is rejected at registration with an error that names it; leave it out with the hub's `exclude_names`.
+
+A few kinds add their own limits: a toolbox tool name may not be one of the
+parser's sentinel names (`py_builtin`, `attr_call`) or an allowed Python
+builtin; a parameter may not be named `return_atomic_result_object`; a context
+variable may not start with `task_result_` when the caller writes it.
+
+------------------------------------------------------------------------
+
 ## What's New in v2
 
 v2 is a deliberate breaking-change line with two headline improvements:

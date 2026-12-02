@@ -30,14 +30,19 @@ def make_a2a(**overrides) -> A2AProxyToolResult:
 
 
 class TestMCPToolResult:
-    def test_fields_are_stripped(self) -> None:
-        result = make_mcp(location="  python  ", remote_name=" search ", transport_mode=" stdio ")
+    def test_transport_mode_and_location_are_stripped(self) -> None:
+        result = make_mcp(location="  python  ", transport_mode=" stdio ")
 
         assert (result.transport_mode, result.remote_name, result.location) == (
             "stdio",
             "search",
             "python",
         )
+
+    @pytest.mark.parametrize("padded", [" search ", " search", "search "])
+    def test_padded_remote_name_raises(self, padded: str) -> None:
+        with pytest.raises(ValueError, match="remote_name"):
+            make_mcp(remote_name=padded)
 
     def test_location_is_required(self) -> None:
         kwargs = dict(_envelope(), transport_mode="stdio", remote_name="search")
@@ -64,7 +69,11 @@ class TestMCPToolResult:
 class TestA2AProxyToolResult:
     def test_remote_name_optional(self) -> None:
         assert make_a2a().remote_name is None
-        assert make_a2a(remote_name=" add ").remote_name == "add"
+        assert make_a2a(remote_name="add").remote_name == "add"
+
+    def test_padded_remote_name_raises(self) -> None:
+        with pytest.raises(ValueError, match="remote_name"):
+            make_a2a(remote_name=" add ")
 
     def test_location_is_required(self) -> None:
         kwargs = dict(_envelope(), transport_mode="JSONRPC")

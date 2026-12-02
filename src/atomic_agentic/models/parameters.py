@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar, Mapping
 
-from ..constants.core import IDENTIFIER_PATTERN, NO_VAL
+from ..constants.core import NO_VAL
 from ..constants.parameters import (
     POSITIONAL_ONLY,
     POSITIONAL_OR_KEYWORD,
@@ -156,19 +156,10 @@ class ParamSpec:
         description: str | None = None,
     ) -> tuple[str, int, str, tuple[str, ...], str | None]:
         """Validate and normalize constructor fields before state is finalized."""
-        if not isinstance(name, str):
-            raise TypeError(
-                f"ParamSpec.name must be a str, got {name.__class__.__name__}"
-            )
+        # Deferred: ``utils`` imports this module at package-import time.
+        from ..utils.core import validate_name
 
-        cleaned_name = name.strip()
-        if not cleaned_name:
-            raise ValueError("ParamSpec.name must be a non-empty string")
-
-        if not IDENTIFIER_PATTERN.fullmatch(cleaned_name):
-            raise ValueError(
-                f"ParamSpec.name {cleaned_name!r} is not a valid identifier"
-            )
+        cleaned_name = validate_name(name, "ParamSpec.name")
 
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError(

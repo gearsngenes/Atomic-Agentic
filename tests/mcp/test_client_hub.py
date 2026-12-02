@@ -1333,8 +1333,24 @@ class TestName:
 
     @pytest.mark.parametrize("bad", ["", " ", " a", "a ", "a\n", "a-b", "1a"])
     def test_empty_whitespace_and_non_identifier_raise_value_error(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="name must be a valid identifier"):
+        with pytest.raises(ValueError, match="valid Python identifier"):
             MCPClientHub("python", "stdio", name=bad)
+
+    @pytest.mark.parametrize("bad", ["class", "return", "None"])
+    def test_keyword_raises_value_error(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="must not be a Python keyword"):
+            MCPClientHub("python", "stdio", name=bad)
+
+    def test_unicode_name_stored_and_in_to_dict(self) -> None:
+        hub = MCPClientHub("python", "stdio", name="имя")
+
+        assert hub.name == "имя"
+        assert hub.to_dict()["name"] == "имя"
+
+    def test_name_is_nfkc_normalized(self) -> None:
+        hub = MCPClientHub("python", "stdio", name="ｈｕｂ")
+
+        assert hub.name == "hub"
 
     def test_name_has_no_setter(self) -> None:
         hub = MCPClientHub("python", "stdio", name="files")
@@ -2043,3 +2059,40 @@ class TestConnectCancellation:
             assert len(_ExitRecordingCM.exits) == 1
         finally:
             hub.close()
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class _BadParamSession(FakeSession):
+    async def list_tools(self) -> Any:
+        good = SimpleNamespace(
+            name="good",
+            description="ok",
+            inputSchema={"type": "object", "properties": {"q": {"type": "string"}}},
+            outputSchema=None,
+        )
+        bad = SimpleNamespace(
+            name="bad",
+            description="keyword parameter",
+            inputSchema={"type": "object", "properties": {"class": {"type": "string"}}},
+            outputSchema=None,
+        )
+        return SimpleNamespace(tools=[good, bad])
+
+
+class TestFilterBeforeBuild:
+    @pytest.mark.live_catalog
+    def test_excluding_a_bad_tool_lets_the_hub_construct(self) -> None:
+        hub = FakeHub(_BadParamSession(), "python", "stdio", exclude_names=["bad"])
+        assert list(hub.list_tools()) == ["good"]
+
+    @pytest.mark.live_catalog
+    def test_include_list_skips_the_bad_tool_too(self) -> None:
+        hub = FakeHub(_BadParamSession(), "python", "stdio", include_names=["good"])
+        assert list(hub.list_tools()) == ["good"]
+
+    @pytest.mark.live_catalog
+    def test_keeping_the_bad_tool_raises_the_clear_error(self) -> None:
+        with pytest.raises(ValueError, match="MCP tool 'bad': parameter 'class'"):
+            FakeHub(_BadParamSession(), "python", "stdio")

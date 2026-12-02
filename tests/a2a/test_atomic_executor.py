@@ -468,3 +468,24 @@ class TestHubNameFiltering:
             assert data["exclude_names"] is None
         finally:
             hub.close()
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestRemoteNameNormalization:
+    def test_mapping_key_is_stored_composed(self) -> None:
+        executor = A2AtomicExecutor({DEC: make_add_invokable("add")})
+        assert set(executor._invokables) == {COMP}
+
+    def test_keys_that_normalize_equal_are_a_duplicate(self) -> None:
+        with pytest.raises(ValueError, match="Duplicate"):
+            A2AtomicExecutor({COMP: make_add_invokable("a"), DEC: make_add_invokable("b")})
+
+    def test_keyword_key_raises(self) -> None:
+        with pytest.raises(ValueError, match="keyword"):
+            A2AtomicExecutor({"class": make_add_invokable()})
+
+    def test_non_str_key_raises_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            A2AtomicExecutor({3: make_add_invokable()})  # type: ignore[dict-item]

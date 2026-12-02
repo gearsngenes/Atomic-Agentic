@@ -28,12 +28,12 @@ from ..exceptions import MCPConnectionError, MCPToolError
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
-    normalize_optional_identifier,
     normalize_timeout_seconds,
     run_coro_async,
     run_coro_sync,
     start_background_loop,
     stop_background_loop,
+    validate_name,
     validate_name_filter,
 )
 from ..utils.mcp import (
@@ -150,7 +150,7 @@ class MCPClientHub:
         normalized_headers = normalize_headers(headers)
         self._validate_headers_for_transport(mode, normalized_headers)
 
-        normalized_name = normalize_optional_identifier(name)
+        normalized_name = None if name is None else validate_name(name, "name")
 
         normalized_read_timeout_seconds: float | None = (
             normalize_timeout_seconds(read_timeout_seconds, "read_timeout_seconds")
@@ -249,11 +249,10 @@ class MCPClientHub:
 
     def _fetch_tools(self) -> Dict[str, Dict[str, Any]]:
         """List the remote tools (on the live session when persistent, one
-        throwaway connection otherwise) and apply the name filters."""
-        result = run_coro_sync(
+        throwaway connection otherwise); the list operation applies the name filters."""
+        return run_coro_sync(
             self._do_operation(self._list_tools_op()), loop=self._bg_loop
         )
-        return apply_name_filter(result, self._include_names, self._exclude_names)
 
     @classmethod
     async def async_create(
@@ -566,10 +565,9 @@ class MCPClientHub:
         name-filtered catalog. Commits nothing."""
         stack, session = await self._connect_session(headers, client_kwargs, session_kwargs)
         try:
-            result = await self._run_operation(self._list_tools_op(), session)
+            return await self._run_operation(self._list_tools_op(), session)
         finally:
             await stack.aclose()
-        return apply_name_filter(result, self._include_names, self._exclude_names)
 
     async def _do_refresh(
         self,
@@ -598,11 +596,7 @@ class MCPClientHub:
             )
 
             try:
-                new_tools = apply_name_filter(
-                    await self._run_operation(self._list_tools_op(), new_session),
-                    self._include_names,
-                    self._exclude_names,
-                )
+                new_tools = await self._run_operation(self._list_tools_op(), new_session)
             except BaseException:
                 # Roll back: retire the candidate session, commit nothing.
                 new_close_event.set()
@@ -940,10 +934,15 @@ class MCPClientHub:
         self.close()
 
     def _list_tools_op(self) -> Callable[[ClientSession], Awaitable[Dict[str, Dict[str, Any]]]]:
-        """The list-tools operation shared by the construction fetch and refresh()."""
+        """The list-tools operation shared by the construction fetch and refresh().
+
+        Filter first, build second: the name filters run on the raw tool names
+        and metadata is built only for the kept tools, so a tool the user
+        excluded can never fail the refresh.
+        """
 
         async def _op(session: ClientSession) -> Dict[str, Dict[str, Any]]:
-            result: dict[str, dict[str, Any]] = {}
+            raw: dict[str, Any] = {}
             cursor: str | None = None
             while True:
                 try:
@@ -960,13 +959,14 @@ class MCPClientHub:
                 raw_tools = getattr(tools_result, "tools", tools_result)
                 if raw_tools is not None:
                     for raw_tool in raw_tools:
-                        result[raw_tool.name] = _build_mcp_tool_metadata(raw_tool)
+                        raw[raw_tool.name] = raw_tool
 
                 cursor = getattr(tools_result, "next_cursor", None)
                 if not cursor:
                     break
 
-            return result
+            kept = apply_name_filter(raw, self._include_names, self._exclude_names)
+            return {name: _build_mcp_tool_metadata(tool) for name, tool in kept.items()}
 
         return _op
 
@@ -977,9 +977,11 @@ class MCPClientHub:
     ) -> Callable[[ClientSession], Awaitable[Dict[str, Any]]]:
         """Validate the call arguments and return the call-tool operation
         shared by call_tool()/async_call_tool()."""
-        resolved_remote_name = str(remote_name).strip()
-        if not resolved_remote_name:
+        if not isinstance(remote_name, str) or not remote_name:
             raise ValueError("remote_name must be a non-empty string.")
+        if remote_name != remote_name.strip():
+            raise ValueError(f"remote_name must not have surrounding whitespace; got {remote_name!r}.")
+        resolved_remote_name = remote_name
         if not isinstance(inputs, Mapping):
             raise ValueError("inputs must be a mapping.")
 

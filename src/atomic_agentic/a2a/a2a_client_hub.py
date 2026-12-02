@@ -33,12 +33,13 @@ from ..models.a2a_sdk import A2AtomicSkillMetadata
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
-    normalize_optional_identifier,
+    normalize_name_key,
     normalize_timeout_seconds,
     run_coro_async,
     run_coro_sync,
     start_background_loop,
     stop_background_loop,
+    validate_name,
     validate_name_filter,
 )
 
@@ -157,7 +158,7 @@ class A2AClientHub:
         if not isinstance(persistent, bool):
             raise TypeError("persistent must be a bool.")
 
-        self._name: str | None = normalize_optional_identifier(name)
+        self._name: str | None = None if name is None else validate_name(name, "name")
         self._headers: Mapping[str, str] | None = normalize_headers(headers)
         self._timeout_seconds: float = normalize_timeout_seconds(
             timeout_seconds, "timeout_seconds"
@@ -521,11 +522,12 @@ class A2AClientHub:
         """The stored metadata for one remote skill; raises A2AProxyError
         naming the skill when it is not in the cached skills."""
         skills = self.list_skills()
-        if name not in skills:
+        key = normalize_name_key(name)
+        if key not in skills:
             raise A2AProxyError(
                 f"A2AClientHub: skill {name!r} not found; available: {sorted(skills)!r}."
             )
-        return skills[name]
+        return skills[key]
 
     def call_atomic_skill(self, remote_name: str, inputs: Mapping[str, Any]) -> Any:
         """
@@ -548,12 +550,11 @@ class A2AClientHub:
     @staticmethod
     def _prepare_atomic_call(remote_name: str, inputs: Mapping[str, Any]) -> tuple[Part, dict[str, str]]:
         """Shared validation + Part/metadata construction for both call_atomic_skill entry points."""
-        if not isinstance(remote_name, str) or not remote_name.strip():
-            raise ValueError("remote_name must be a non-empty string.")
+        remote_name = validate_name(remote_name, "remote_name")
         if not isinstance(inputs, Mapping):
             raise TypeError("inputs must be a Mapping.")
 
-        return new_data_part(dict(inputs)), {SKILL_ROUTING_KEY: remote_name.strip()}
+        return new_data_part(dict(inputs)), {SKILL_ROUTING_KEY: remote_name}
 
     @staticmethod
     def _unwrap_atomic_result(parts: tuple[Part, ...]) -> Any:

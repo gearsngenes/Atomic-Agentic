@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Any
 
 from ...constants.agents import RENDER_MODES, TASK_RESULT_PREFIX
-from ...utils.core import is_reserved_name
+from ...utils.core import is_reserved_name, normalize_name_key
 from .context import ContextVariable
 from .records import AgentRecord
 
@@ -168,9 +168,11 @@ class Conversation:
         """
         Replace only ``key``'s value, keeping its description, flags and
         limits. Raises ``KeyError`` on an unknown key. A readonly variable is
-        left untouched: returns ``False``; otherwise ``True``.
+        left untouched: returns ``False``; otherwise ``True``. ``key`` matches
+        any NFKC-equivalent spelling.
         """
         with self._lock:
+            key = normalize_name_key(key)
             existing = self.context[key]
             if existing.readonly:
                 return False
@@ -181,9 +183,11 @@ class Conversation:
         """
         Replace only ``key``'s description, keeping its value and flags.
         Raises ``KeyError`` on an unknown key. A readonly variable is left
-        untouched: returns ``False``; otherwise ``True``.
+        untouched: returns ``False``; otherwise ``True``. ``key`` matches any
+        NFKC-equivalent spelling.
         """
         with self._lock:
+            key = normalize_name_key(key)
             existing = self.context[key]
             if existing.readonly:
                 return False
@@ -191,7 +195,11 @@ class Conversation:
             return True
 
     def forget(self, key: str) -> None:
-        """Remove ``key``. Raises ``KeyError`` on an unknown key; ``readonly`` has no effect."""
+        """
+        Remove ``key`` (any NFKC-equivalent spelling). Raises ``KeyError`` on an
+        unknown key; ``readonly`` has no effect.
+        """
+        key = normalize_name_key(key)
         with self._lock:
             if key not in self.context:
                 raise KeyError(key)
@@ -225,8 +233,11 @@ class Conversation:
             self._swap({**self.context, **{v.name: v for v in items}})
 
     def forget_many(self, keys: Iterable[str]) -> None:
-        """Atomic removal. Raises ``KeyError`` if any key is unknown, removing nothing."""
-        keys = list(keys)
+        """
+        Atomic removal (keys match any NFKC-equivalent spelling). Raises
+        ``KeyError`` if any key is unknown, removing nothing.
+        """
+        keys = [normalize_name_key(k) for k in keys]
         with self._lock:
             missing = [k for k in keys if k not in self.context]
             if missing:

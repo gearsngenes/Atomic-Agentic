@@ -10,6 +10,7 @@ from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.tools.mcp import MCPProxyTool
+from atomic_agentic.utils.core import normalize_name_key
 from atomic_agentic.constants.core import NO_VAL
 
 def param(
@@ -621,3 +622,14 @@ class TestPackage:
             tool._package({"structuredContent": {"result": "x"}, "isError": True})
 
         assert tool._package({"structuredContent": {"result": "x"}})["result"] == "x"
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestProxyNameNormalization:
+    def test_joined_name_is_normalized_and_remote_name_stays_raw(self) -> None:
+        hub = FakeMCPClientHub(tools={DEC: search_metadata()}, hub_name=DEC)
+        tool = MCPProxyTool(hub, DEC)
+        assert tool.name == normalize_name_key(f"{COMP}_{COMP}")
+        assert tool.remote_name == DEC

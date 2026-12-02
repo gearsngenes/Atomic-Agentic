@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import keyword
 from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -525,7 +524,8 @@ def dispatch_inputs(
 
 def check_script_tool_name(name: str) -> None:
     """Raise ``ToolRegistrationError`` for a tool name script source cannot
-    reach: a parser sentinel, an allowed Python builtin, or a Python keyword."""
+    reach: a parser sentinel or an allowed Python builtin. Keywords never
+    arrive here; the invokable name door rejects them."""
     if name in (PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS):
         raise ToolRegistrationError(
             f"tool name {name!r} is reserved for the parser's own "
@@ -539,23 +539,13 @@ def check_script_tool_name(name: str) -> None:
             "permanently unreachable (the builtin always resolves "
             "first). Build the tool with a different name via to_tool."
         )
-    if keyword.iskeyword(name):
-        raise ToolRegistrationError(
-            f"tool name {name!r} is a Python keyword; a script could "
-            "never call it. Build the tool with a different name via "
-            "to_tool."
-        )
 
 
-def script_context_clashes(names: Iterable[str], tool_ids: Collection[str]) -> dict[str, str]:
-    """Context-variable names a script could not use unambiguously, mapped to
-    the reason: a Python keyword, or a registered tool id (a name in call
-    position would resolve to the tool)."""
-    return {
-        n: ("a Python keyword" if keyword.iskeyword(n) else "a registered tool id")
-        for n in sorted(names)
-        if keyword.iskeyword(n) or n in tool_ids
-    }
+def script_context_clashes(names: Iterable[str], tool_ids: Collection[str]) -> list[str]:
+    """Sorted context-variable names that are also registered tool ids: a name
+    in call position would resolve to the tool, so a script could not use the
+    variable unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
+    return sorted(n for n in names if n in tool_ids)
 
 
 def parse_generation(raw_text: str, *, start_ordinal: int = 0) -> list[Statement]:

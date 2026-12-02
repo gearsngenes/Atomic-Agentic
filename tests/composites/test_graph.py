@@ -93,7 +93,7 @@ class TestConstruction:
 
     @pytest.mark.parametrize("bad", ["a-b", "1st", "a b"])
     def test_rejects_invalid_invokable_name(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="alphanumeric/underscore"):
+        with pytest.raises(ValueError, match="valid Python identifier"):
             Graph("g", "d", {bad: echo})
 
     def test_rejects_wrong_tuple_length(self) -> None:
@@ -515,3 +515,97 @@ class TestSurface:
         assert composites.__all__ == ["Graph", "Pipeline", "Router"]
         assert composites.Graph is Graph
         assert composites.Pipeline is Pipeline
+
+COMP = "\u0c15\u0c48"
+DEC = "\u0c15\u0c46\u0c56"
+
+
+class TestUnicodeNodeNames:
+    def test_decomposed_node_name_is_stored_composed(self) -> None:
+        g = Graph("g", "d", nodes={DEC: echo}, start=DEC)
+        assert list(g.nodes) == [COMP]
+        assert g.start == (COMP,)
+
+    def test_edges_and_start_accept_either_spelling(self) -> None:
+        g = Graph("g", "d", nodes={DEC: echo, "b": echo}, edges=[(COMP, "b")], start=[COMP])
+        assert g.nodes[COMP].outgoing == ("b",)
+        assert g.add_edge("b", DEC) is True
+        assert g.nodes["b"].outgoing == (COMP,)
+        assert g.add_edge("b", COMP) is False
+
+    def test_collision_order_is_normalized(self) -> None:
+        g = Graph("g", "d", nodes={COMP: echo}, collision_handling_order=[DEC])
+        assert g.collision_handling_order == (COMP,)
+
+    def test_two_spellings_of_one_node_are_a_duplicate(self) -> None:
+        with pytest.raises(ValueError, match="duplicate"):
+            Graph("g", "d", nodes={COMP: echo, DEC: echo})
+
+    def test_keyword_node_name_raises(self) -> None:
+        with pytest.raises(ValueError, match="keyword"):
+            Graph("g", "d", nodes={"class": echo})
+
+    def test_add_node_normalizes_and_detects_existing(self) -> None:
+        g = Graph("g", "d", nodes={COMP: echo})
+        with pytest.raises(ValueError, match="already"):
+            g.add_node(DEC, echo)
+        g.add_node("x", echo)
+        assert list(g.nodes) == [COMP, "x"]
+
+
+def _receiver() -> Any:
+    """A node whose only parameter is the composed spelling ``COMP``."""
+    namespace: dict[str, Any] = {}
+    exec(
+        f"def recv({COMP}):\n"
+        '    """Report what the composed parameter received."""\n'
+        f'    return {{"got": {COMP}}}\n',
+        namespace,
+    )
+    return namespace["recv"]
+
+
+class TestStateKeyNormalization:
+    def test_bound_decomposed_destination_feeds_a_composed_parameter(self) -> None:
+        graph = build(
+            {"a": (five, DEC), "b": _receiver()}, [("a", "b")], "a", returns="got"
+        )
+        assert graph.invoke({}).result == 5
+
+    def test_returns_str_selects_the_composed_key(self) -> None:
+        graph = build({"a": (five, COMP)}, [], "a", returns=DEC)
+        assert graph.invoke({}).result == 5
+
+    def test_returns_list_is_keyed_composed(self) -> None:
+        graph = build({"a": (five, COMP)}, [], "a", returns=[DEC])
+        assert graph.invoke({}).result == {COMP: 5}
+
+    def test_set_returns_normalizes(self) -> None:
+        graph = build({"a": (five, DEC)}, [], "a")
+        graph.set_returns(DEC)
+        assert graph.returns == COMP
+        assert graph.invoke({}).result == 5
+
+    def test_unbound_decomposed_response_key_is_written_composed(self) -> None:
+        graph = build({"a": writer({DEC: 1})}, [], "a")
+        assert graph.invoke({}).result == {COMP: 1}
+
+    def test_kwargs_input_key_seeds_the_composed_key(self) -> None:
+        graph = build({"a": writer({})}, [], "a")
+        assert graph.invoke({DEC: 1}).result == {COMP: 1}
+
+    def test_repeat_until_key_is_normalized(self) -> None:
+        def tick(**kwargs: Any) -> dict[str, int]:
+            """Count up in the composed key."""
+            return {DEC: kwargs.get(COMP, 0) + 1}
+
+        graph = build({"seed": echo}, [], "seed")
+        graph.add_sequence(
+            {"tick": tick}, start_from="seed", repeat_until={DEC: 3}
+        )
+        assert graph.invoke({}).result[COMP] == 3
+
+    def test_two_spellings_in_one_response_raise(self) -> None:
+        graph = build({"a": writer({COMP: 1, DEC: 2})}, [], "a")
+        with pytest.raises(ValueError, match="normalize to the same state key"):
+            graph.invoke({})

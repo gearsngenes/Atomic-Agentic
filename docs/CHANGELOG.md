@@ -5,6 +5,35 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a38.post2] - 2026-12-02
+
+Naming. Parameters, context variables, tools, graph nodes, conversations, hubs and A2A skills now follow one name rule, Python's own, enforced by a single `validate_name` util: any valid Python identifier (international letters included), not a keyword or `__debug__`, NFKC-normalized and never stripped. Names are stored in their NFKC form and every lookup matches any NFKC-equivalent spelling. This release carries breaking changes: names that used to be accepted (keywords as parameter or context names, padded names) now raise, and the three ASCII name patterns are removed.
+
+### Added
+
+- `validate_name(name, what="name")` in `atomic_agentic.utils.core`: one check for every package name. A non-`str` raises `TypeError`; an empty, non-identifier, keyword or `__debug__` name raises `ValueError`; the NFKC form is returned and stored. Soft keywords (`match`, `case`, `type`, `_`) stay legal, and so do `state`, `_x` and `__x__`.
+- `normalize_name_key(name)` in `atomic_agentic.utils.core`: the NFKC form of a name, for keys that need not be identifiers.
+- International names work end to end: a tool, parameter or context variable named in Telugu, Hindi, Cyrillic or CJK runs through PlanAct and ReAct scripts, prompts, JSON schemas and `Graph`/`Pipeline` state, whether typed composed or decomposed.
+- A "Naming Rules" section in the README, and offline tests for international names with a fake engine.
+
+### Changed
+
+- breaking: parameter names, context variable names, graph node names, conversation names, A2A skill names and hub names must pass `validate_name`. A Python keyword (`class`, `return`, `None`, ...) or `__debug__` is rejected for all of them; `return`, `class` and the like were accepted as parameter and context names before.
+- breaking: names are never stripped. A padded name raises instead of being repaired, for `ParamSpec` and schema names, context variables and their bindings, `Tool(name=...)`, and hub names. Descriptions, locations and transport settings still strip.
+- breaking: padded remote names are rejected: the MCP `call_tool` remote name, `ToolResult.remote_name`, the A2A `call_atomic_skill` name, and `include_names`/`exclude_names` entries (which are now matched exactly after NFKC).
+- breaking: names are stored NFKC-normalized. Two spellings of one name are one name: two spellings of one context variable in a binding are a duplicate, two spellings of one `Graph` or `Pipeline` state key in one write raise `ValueError`, and two spellings of one input key in a call raise `ValueError`. A `Graph` or `Pipeline` result keyed by a decomposed spelling comes back under its composed form.
+- breaking: a caller's input key spelled in a non-NFKC form now reaches the matching parameter (it was dropped as an unknown key), and `**kwargs` extras arrive normalized.
+- breaking: a prompt-template field named after a keyword, such as `{class}` or `{None}`, is literal text; it used to become a parameter.
+- breaking: `script_context_clashes` returns a sorted list of tool-id clashes (it returned a mapping and had a keyword clause), and a toolbox tool name is now checked only against the parser sentinels and allowed builtins, because keywords are rejected earlier.
+- breaking: a remote tool that declares a keyword or otherwise invalid parameter name is rejected at registration with an error naming the tool and the parameter. An MCP or A2A tool whose own name is not a valid identifier (`get-weather`) is rejected with an error that names it and suggests `exclude_names`; MCP hubs apply their name filter first, so excluding the tool keeps the hub usable.
+- breaking: `import_conversation` raises `TypeError` for a non-`str` name, with one error message; `get_skill` and `normalize_name_key` raise `TypeError` for a non-`str`. The runtime-context key error is reworded.
+- Lookups match any NFKC-equivalent spelling: conversation `get`, `switch` and `remove`, `Conversation.update`/`describe`/`forget`, `ToolBox` lookups and removal, A2A skill routing, and `PromptTemplate` `parameters` entries.
+
+### Removed
+
+- breaking: `IDENTIFIER_PATTERN` and `IDENTIFIER_PATTERN_TEXT` (`constants.core`) and `CONVERSATION_NAME_PATTERN` (`constants.agents`), with no alias.
+- breaking: `normalize_optional_identifier` in `utils.core`, replaced by `validate_name`.
+
 ## [2.0.0a38.post1] - 2026-11-29
 
 Tool-agent rework (Stage 11, parts A and C). `PlanActAgent` and `ReActAgent` now write tool calls as restricted Python statements instead of the JSON `$`-sigil grammar: `PlanActAgent` plans a whole script and runs it in dependency batches, and `ReActAgent` produces one statement per round and sees each outcome before the next. Both run on one shared statement core, and the tool registry moves out of `ToolAgent` into a `ToolBox`. The JSON agents, `ScriptActAgent`, `to_invokable` and `to_invokables` are removed. The release is breaking for every tool-agent constructor, record and registry call; each breaking change is marked `breaking:` below. `SelfAskAgent` and `CodeActAgent` are not part of this release.
