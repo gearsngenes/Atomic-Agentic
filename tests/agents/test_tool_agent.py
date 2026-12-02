@@ -14,6 +14,7 @@ from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
 from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import (
+    AgentError,
     AgentInvocationError,
     ToolAgentError,
     ToolDefinitionError,
@@ -29,7 +30,7 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import BUILTINS_PREAMBLE, INSTRUCTIONS_PRECEDENCE, TOOLS_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content
-from atomic_agentic.utils.statements import compile_statements, run_statement
+from atomic_agentic.utils.statements import check_statements, compile_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, make_stub_tool_agent, multiply
@@ -1009,10 +1010,8 @@ class TestTaskResultEntries:
             _new_task(agent)
 
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
-        agent = make_stub_tool_agent(inputs_to_context={"prompt": "class"})
-
-        with pytest.raises(AgentInvocationError, match="Python keyword"):
-            _new_task(agent)
+        with pytest.raises(AgentError, match="Python keyword"):
+            make_stub_tool_agent(inputs_to_context={"prompt": "class"})
 
     def test_user_stored_readonly_variable_renders_with_value_and_is_passed_by_reference(self) -> None:
         agent = make_stub_tool_agent()
@@ -1046,6 +1045,39 @@ class TestTaskResultEntries:
 
         assert "name: region" in block
         assert "value:\nEU" in block
+
+
+COMP = "కై"
+DEC = "కై"
+
+
+class TestContextNamesAcrossDoors:
+    def test_every_door_reaches_one_variable(self) -> None:
+        agent = make_stub_tool_agent(
+            use_runtime_context=True, inputs_to_context={"prompt": COMP}
+        )
+        agent.get_conversation().remember(DEC, "stored")
+
+        task = _new_task(agent, "from-input", **{DEC: "from-runtime"})
+
+        assert list(task.context) == [COMP]
+        assert task.context[COMP].value == "from-input"
+
+        statements, _ = compile_statements(f"answer = {DEC}", limit=1)
+        issues = check_statements(
+            statements, agent.toolbox, frozenset(task.context), frozenset()
+        )
+        assert issues == []
+
+    def test_runtime_key_alone_lands_on_the_stored_variable(self) -> None:
+        agent = make_stub_tool_agent(use_runtime_context=True)
+        agent.get_conversation().remember(COMP, "stored", "kept")
+
+        task = _new_task(agent, **{DEC: "from-runtime"})
+
+        assert list(task.context) == [COMP]
+        assert task.context[COMP].value == "from-runtime"
+        assert task.context[COMP].description == "kept"
 
 
 class TestRenderTurn:

@@ -30,7 +30,6 @@ from ..models.agents.context import ContextVariable
 from ..models.agents.tasks import AgentTask
 from ..models.agents.conversations import Conversation
 
-from ..constants.core import IDENTIFIER_PATTERN
 from ..constants.agents import (
     DEFAULT_CONVERSATION_NAME,
     TASK_RESULT_PREFIX,
@@ -448,14 +447,16 @@ class Agent(AtomicInvokable, ABC):
         """Validate one binding knob and return its normalized form.
 
         1. ``None`` raises (pass an empty collection for no binding).
-        2. The shape rules (str / iterable of names / mapping, empty, stripping,
+        2. The shape rules (str / iterable of names / mapping, empty,
            duplicates) are ``normalize_binding``'s; its ``TypeError``/``ValueError``
            surface here as ``AgentError``.
-        3. Each destination must be an identifier string and must not start with
-           ``TASK_RESULT_PREFIX``.
-        4. ``inputs_to_context`` only: the selectors (sources) are stripped and
-           must be identifier strings; membership in the agent's schema is
-           checked by ``__init__``.
+        3. Each destination must be a valid, non-keyword Python identifier,
+           stored NFKC-normalized and never stripped, and must not start with
+           ``TASK_RESULT_PREFIX``; two spellings of one destination are a
+           duplicate.
+        4. ``inputs_to_context`` only: the selectors (sources) are validated
+           the same way and stored normalized; membership in the agent's
+           schema is checked by ``__init__``.
         """
         if value is None:
             raise AgentError(
@@ -471,27 +472,31 @@ class Agent(AtomicInvokable, ABC):
             return binding
 
         names = [binding] if isinstance(binding, str) else list(binding.values())
+        checked: list[str] = []
         for n in names:
-            if not (isinstance(n, str) and IDENTIFIER_PATTERN.fullmatch(n)):
-                raise AgentError(
-                    f"{route} destination {n!r} must be a valid identifier string."
-                )
-            if is_reserved_name(n):
+            try:
+                checked.append(validate_name(n, f"{route} destination"))
+            except (TypeError, ValueError) as exc:
+                raise AgentError(str(exc)) from exc
+            if is_reserved_name(checked[-1]):
                 raise AgentError(
                     f"{route} destination {n!r} is reserved (a "
                     f"{TASK_RESULT_PREFIX!r} name)."
                 )
+        if len(set(checked)) != len(checked):  # two spellings of one name
+            raise AgentError(f"{route} has duplicate destinations.")
+        if isinstance(binding, str):
+            return checked[0]
 
+        selectors = list(binding)
         if route == "inputs_to_context":
-            selectors = [s.strip() if isinstance(s, str) else s for s in binding]
-            for s in selectors:
-                if not (isinstance(s, str) and IDENTIFIER_PATTERN.fullmatch(s)):
-                    raise AgentError(
-                        f"{route} source {s!r} must be a valid identifier string."
-                    )
-            binding = dict(zip(selectors, names))
-
-        return binding
+            try:
+                selectors = [validate_name(s, f"{route} source") for s in selectors]
+            except (TypeError, ValueError) as exc:
+                raise AgentError(str(exc)) from exc
+            if len(set(selectors)) != len(selectors):
+                raise AgentError(f"{route} has duplicate sources.")
+        return dict(zip(selectors, checked))
 
     # ------------------------------------------------------------------ #
     # Agent Properties
@@ -703,8 +708,9 @@ class Agent(AtomicInvokable, ABC):
         """Seed ``task.context`` from the caller's values, once per call.
 
         1. With ``use_runtime_context``, the call's ``runtime_context`` dict
-           contributes its entries by their own keys; every key must be an
-           identifier string not starting with ``TASK_RESULT_PREFIX``, else
+           contributes its entries by their own keys; every key must be a valid
+           Python identifier (not a keyword) not starting with
+           ``TASK_RESULT_PREFIX``, stored NFKC-normalized, else
            ``AgentInvocationError`` (before anything is written).
         2. ``inputs_to_context`` then contributes each source present in
            ``task.inputs`` (a defaulted one counts, since ``filter_inputs``
@@ -717,15 +723,21 @@ class Agent(AtomicInvokable, ABC):
         bound: dict[str, Any] = {}
         if self._use_runtime_context:
             runtime = task.inputs[RUNTIME_PARAM.name]
-            for key in runtime:
-                if not (
-                    isinstance(key, str) and IDENTIFIER_PATTERN.fullmatch(key)
-                ) or is_reserved_name(key):
+            for key, value in runtime.items():
+                try:
+                    name = validate_name(key, f"{RUNTIME_PARAM.name} key")
+                except (TypeError, ValueError) as exc:
                     raise AgentInvocationError(
-                        f"{RUNTIME_PARAM.name} key {key!r} must be an identifier string "
-                        f"not starting with {TASK_RESULT_PREFIX!r}."
+                        f"{RUNTIME_PARAM.name} key {key!r} must be a valid Python "
+                        f"identifier not starting with {TASK_RESULT_PREFIX!r}: {exc}"
+                    ) from exc
+                if is_reserved_name(name) or name in bound:
+                    raise AgentInvocationError(
+                        f"{RUNTIME_PARAM.name} key {key!r} must be a valid Python "
+                        f"identifier not starting with {TASK_RESULT_PREFIX!r}, "
+                        "and unique after normalization."
                     )
-            bound.update(runtime)
+                bound[name] = value
         bound.update(
             {dest: task.inputs[src] for src, dest in self._inputs_to_context.items()
              if src in task.inputs}

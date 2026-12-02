@@ -1,7 +1,8 @@
 """Shared binding grammar: shape normalization and response slicing.
 
 ``normalize_binding`` applies only the shape rules (str / iterable of names /
-mapping, empty, stripping, duplicates). Identifier and reserved-name rules,
+mapping, empty, duplicates). Names are kept as written, never stripped or
+normalized. Identifier and reserved-name rules,
 selector contents and destination checks belong to the caller. ``None`` is
 passed through so a caller can give it a meaning distinct from the empty
 binding ``{}``.
@@ -35,8 +36,8 @@ def normalize_binding(
     3. ``Mapping`` -> ``{selector: destination}``; any other non-bytes iterable
        of names -> ``{n: n}`` (sorted when unordered); anything else raises
        ``TypeError``.
-    4. No names -> ``{}``; names are stripped; duplicate names raise
-       ``ValueError``.
+    4. No names -> ``{}``; duplicate names raise ``ValueError``. Names are
+       kept as written; the caller validates them.
     """
     if value is None:
         return None
@@ -66,7 +67,6 @@ def normalize_binding(
     if not names:
         return {}
 
-    names = [n.strip() if isinstance(n, str) else n for n in names]
     if any(n in names[:i] for i, n in enumerate(names)):  # names may be unhashable
         raise ValueError(f"{label} has duplicate destinations.")
 

@@ -61,7 +61,7 @@ class TestContextVariable:
         value = {"items": [1, 2]}
 
         spec = ContextVariable(
-            name=" PAYLOAD ",
+            name="PAYLOAD",
             value=value,
             description=" Runtime payload. ",
         )
@@ -131,10 +131,18 @@ class TestContextVariable:
 
     @pytest.mark.parametrize(
         "name",
-        ["", " ", "1VALUE", "bad-name", "bad name", None],
+        [
+            "", " ", "1VALUE", "bad-name", "bad name",
+            " x", "x ", "class", "return", "None", "__debug__",
+        ],
     )
     def test_rejects_invalid_name(self, name: Any) -> None:
         with pytest.raises(ValueError, match="ContextVariable.name"):
+            ContextVariable(name=name, value=1)
+
+    @pytest.mark.parametrize("name", [None, 1, b"x"])
+    def test_non_str_name_raises_type_error(self, name: Any) -> None:
+        with pytest.raises(TypeError, match="ContextVariable.name must be a string"):
             ContextVariable(name=name, value=1)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("description", [1, True, object()])
@@ -170,6 +178,30 @@ class TestContextVariable:
         assert replace(spec, value=2).readonly is True
         assert spec.to_dict()["readonly"] is True
         assert spec != ContextVariable(name="X", value=1)
+
+
+COMP = "కై"
+DEC = "కై"
+
+
+class TestContextVariableUnicodeName:
+    def test_unicode_name_is_stored_unchanged(self) -> None:
+        name = "క్లయింట్"
+
+        assert ContextVariable(name=name, value=1).name == name
+
+    def test_decomposed_name_is_stored_composed(self) -> None:
+        var = ContextVariable(DEC, 1)
+
+        assert var.name == COMP
+        assert var == ContextVariable(COMP, 1)
+
+    def test_fullwidth_name_is_stored_ascii(self) -> None:
+        assert ContextVariable("ｘ", 1).name == "x"
+
+    @pytest.mark.parametrize("name", ["state", "task_result_0"])
+    def test_prefix_neutral_names_are_accepted(self, name: str) -> None:
+        assert ContextVariable(name, 1).name == name
 
 
 class TestLLMRecord:

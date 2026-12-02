@@ -78,16 +78,17 @@ class TestRemember:
         assert conv.context["x"] == cv("x", 5, description="five")
         assert conv.context["x"].readonly is False
 
-    def test_readonly_creation_and_key_normalization(self) -> None:
+    def test_readonly_creation(self) -> None:
         conv = Conversation()
 
-        conv.remember(" x ", 1, readonly=True)
+        conv.remember("x", 1, readonly=True)
 
         assert conv.context["x"].readonly is True
-        with pytest.raises(ValueError):
-            conv.remember("1bad", 1)
+        for bad in ("1bad", " x ", "class"):
+            with pytest.raises(ValueError):
+                conv.remember(bad, 1)
 
-    @pytest.mark.parametrize("key", ["task_result_0", " task_result_x "])
+    @pytest.mark.parametrize("key", ["task_result_0", "task_result_x"])
     def test_reserved_task_result_name_raises_and_leaves_context(self, key: str) -> None:
         conv = make_conv(x=cv("x"))
         before = conv.context
@@ -254,6 +255,74 @@ class TestBulk:
             conv.forget_many(["x", "nope"])
 
         assert conv.context is before
+
+
+COMP = "కై"
+DEC = "కై"
+
+
+class TestNameNormalization:
+    def test_remember_stores_the_composed_name(self) -> None:
+        conv = Conversation()
+
+        conv.remember(DEC, 1)
+
+        assert list(conv.context) == [COMP]
+        assert conv.context[COMP].name == COMP
+
+    def test_update_finds_the_variable_by_either_spelling(self) -> None:
+        conv = make_conv(**{COMP: cv(COMP, 1)})
+
+        assert conv.update(DEC, 2) is True
+
+        assert conv.context[COMP].value == 2
+        assert len(conv.context) == 1
+
+    def test_describe_finds_the_variable_by_either_spelling(self) -> None:
+        conv = make_conv(**{COMP: cv(COMP, 1)})
+
+        assert conv.describe(DEC, "d") is True
+
+        assert conv.context[COMP].description == "d"
+        assert len(conv.context) == 1
+
+    def test_forget_finds_the_variable_by_either_spelling(self) -> None:
+        conv = make_conv(**{COMP: cv(COMP, 1)})
+
+        conv.forget(DEC)
+
+        assert len(conv.context) == 0
+
+    def test_forget_many_finds_the_variable_by_either_spelling(self) -> None:
+        conv = make_conv(**{COMP: cv(COMP, 1), "y": cv("y")})
+
+        conv.forget_many([DEC])
+
+        assert list(conv.context) == ["y"]
+
+    def test_two_spellings_of_one_name_are_one_variable(self) -> None:
+        conv = Conversation()
+        conv.remember(DEC, 1)
+
+        with pytest.raises(ValueError, match="already exists"):
+            conv.remember(COMP, 2)
+
+    def test_keyword_name_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="Python keyword"):
+            Conversation().remember("class", 1)
+
+    @pytest.mark.parametrize("spelling", ["missing", DEC])
+    def test_unknown_key_still_raises_key_error(self, spelling: str) -> None:
+        conv = Conversation()
+
+        with pytest.raises(KeyError):
+            conv.update(spelling, 1)
+        with pytest.raises(KeyError):
+            conv.describe(spelling, "d")
+        with pytest.raises(KeyError):
+            conv.forget(spelling)
+        with pytest.raises(KeyError):
+            conv.forget_many([spelling])
 
 
 class TestPreviewLimits:

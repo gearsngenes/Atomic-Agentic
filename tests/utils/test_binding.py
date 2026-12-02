@@ -16,8 +16,8 @@ class TestNormalizeBinding:
     def test_str(self):
         assert _norm("raw") == "raw"
 
-    def test_str_is_stripped(self):
-        assert _norm("  raw  ") == "raw"
+    def test_str_is_kept_as_written(self):
+        assert _norm("  raw  ") == "  raw  "
 
     def test_list(self):
         assert _norm(["a", "b"]) == {"a": "a", "b": "b"}
@@ -46,9 +46,9 @@ class TestNormalizeBinding:
         assert result == {}
         assert result is not None
 
-    def test_names_are_stripped(self):
-        assert _norm([" a ", "b "]) == {"a": "a", "b": "b"}
-        assert _norm({"k": " d "}) == {"k": "d"}
+    def test_names_are_kept_as_written(self):
+        assert _norm([" a ", "b "]) == {" a ": " a ", "b ": "b "}
+        assert _norm({"k": " d "}) == {"k": " d "}
 
     def test_non_str_name_passes_through(self):
         assert _norm([1, "a"]) == {1: 1, "a": "a"}
@@ -61,9 +61,8 @@ class TestNormalizeBinding:
         with pytest.raises(ValueError, match="duplicate"):
             _norm({"k1": "d", "k2": "d"})
 
-    def test_duplicate_after_stripping(self):
-        with pytest.raises(ValueError, match="duplicate"):
-            _norm(["a", " a"])
+    def test_padded_name_is_not_a_duplicate(self):
+        assert _norm(["a", " a "]) == {"a": "a", " a ": " a "}
 
     def test_bare_str_rejected_when_not_allowed(self):
         with pytest.raises(TypeError, match="bare str"):
