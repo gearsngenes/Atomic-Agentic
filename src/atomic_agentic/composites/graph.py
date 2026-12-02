@@ -27,8 +27,8 @@ class Graph(AtomicInvokable):
     - ``nodes`` is an optional dict of name to entry (an invokable, a
       callable, or ``(entry, binding)``); a graph may start empty. A callable
       is wrapped by ``to_tool`` and named by its dict key.
-      A node name must be a valid invokable name (alphanumeric/underscore, no
-      leading digit) or ``ValueError`` is raised.
+      A node name must satisfy the package name rule (a valid Python
+      identifier, Unicode allowed, not a keyword) or ``ValueError`` is raised.
     - ``edges`` are ``(source, target)`` pairs: a ``str`` target is a node name
       (fixed edge); a callable or invokable target is a router attached to
       ``source``. A node with no outgoing edges is terminal.

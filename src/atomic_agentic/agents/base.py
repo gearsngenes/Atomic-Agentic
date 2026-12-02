@@ -727,15 +727,11 @@ class Agent(AtomicInvokable, ABC):
                 try:
                     name = validate_name(key, f"{RUNTIME_PARAM.name} key")
                 except (TypeError, ValueError) as exc:
-                    raise AgentInvocationError(
-                        f"{RUNTIME_PARAM.name} key {key!r} must be a valid Python "
-                        f"identifier not starting with {TASK_RESULT_PREFIX!r}: {exc}"
-                    ) from exc
+                    raise AgentInvocationError(str(exc)) from exc
                 if is_reserved_name(name) or name in bound:
                     raise AgentInvocationError(
-                        f"{RUNTIME_PARAM.name} key {key!r} must be a valid Python "
-                        f"identifier not starting with {TASK_RESULT_PREFIX!r}, "
-                        "and unique after normalization."
+                        f"{RUNTIME_PARAM.name} key {key!r} must not start with "
+                        f"{TASK_RESULT_PREFIX!r} and must be unique after normalization."
                     )
                 bound[name] = value
         bound.update(
