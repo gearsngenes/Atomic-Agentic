@@ -37,7 +37,7 @@ from ..constants.agents import (
 )
 from ..constants.prompts import DEFAULT_PRE_INVOKE
 from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.core import is_reserved_name, validate_name
+from ..utils.core import is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
     semantically_identical,
     insert_by_category,
@@ -1168,13 +1168,8 @@ class Agent(AtomicInvokable, ABC):
         return Conversation()
 
     def _check_new_conversation_name(self, name: str) -> str:
-        """Return the normalized ``name``; ``ValueError`` if badly shaped or already taken."""
-        try:
-            normalized = validate_name(name, "import_conversation: conversation name")
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"import_conversation: invalid conversation name {name!r}: {exc}"
-            ) from exc
+        """Return the normalized ``name``; ``TypeError`` if not a ``str``; ``ValueError`` if badly shaped or already taken."""
+        normalized = validate_name(name, "import_conversation: conversation name")
         if normalized in self._conversations:
             raise ValueError(
                 f"import_conversation: conversation {normalized!r} already exists."
@@ -1193,10 +1188,14 @@ class Agent(AtomicInvokable, ABC):
         single ``AgentRecord`` can belong to more than one conversation's
         list, and one conversation object can be registered in several agents.
 
-        ``conversation_id=None`` resolves to the active conversation. An
-        unknown key raises ``AgentInvocationError``.
+        ``conversation_id=None`` resolves to the active conversation; any
+        other id matches any NFKC-equivalent spelling. An unknown key raises
+        ``AgentInvocationError``.
         """
-        key = self._active_conversation if conversation_id is None else conversation_id
+        if conversation_id is None:
+            key = self._active_conversation
+        else:
+            key = normalize_name_key(conversation_id)
         if key not in self._conversations:
             raise AgentInvocationError(f"get_conversation: unknown conversation {key!r}.")
         return self._conversations[key]
@@ -1229,7 +1228,8 @@ class Agent(AtomicInvokable, ABC):
         self._conversations[name] = conversation
 
     def switch_conversation(self, key: str) -> None:
-        """Switch the active conversation. Unknown key raises ``AgentInvocationError``."""
+        """Switch the active conversation (any NFKC-equivalent spelling of ``key``). Unknown key raises ``AgentInvocationError``."""
+        key = normalize_name_key(key)
         if key not in self._conversations:
             raise AgentInvocationError(
                 f"switch_conversation: unknown conversation {key!r}."
@@ -1237,7 +1237,7 @@ class Agent(AtomicInvokable, ABC):
         self._active_conversation = key
 
     def remove_conversation(self, key: str) -> Conversation:
-        """Unregister ``key`` and return the popped conversation.
+        """Unregister ``key`` (any NFKC-equivalent spelling) and return the popped conversation.
 
         Other agents that share the conversation keep it. ``"default"`` is
         never actually removed -- regardless of whether it is currently
@@ -1247,6 +1247,7 @@ class Agent(AtomicInvokable, ABC):
         conversation (switch first); otherwise it is popped and returned. An
         unknown key raises ``AgentInvocationError``.
         """
+        key = normalize_name_key(key)
         if key not in self._conversations:
             raise AgentInvocationError(
                 f"remove_conversation: unknown conversation {key!r}."

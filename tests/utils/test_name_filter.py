@@ -5,31 +5,35 @@ import pytest
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 
 
-class TestValidateNameFilterStripsNames:
-    def test_include_names_are_stored_stripped(self) -> None:
-        include, exclude = validate_name_filter(["  a "], None)
+class TestValidateNameFilterNeverStripsNames:
+    def test_include_names_are_stored_as_given(self) -> None:
+        include, exclude = validate_name_filter(["a", "ｂ"], None)
 
-        assert include == frozenset({"a"})
+        assert include == frozenset({"a", "b"})
         assert exclude is None
 
-    def test_exclude_names_are_stored_stripped(self) -> None:
-        include, exclude = validate_name_filter(None, [" b", "c  "])
+    def test_exclude_names_are_stored_as_given(self) -> None:
+        include, exclude = validate_name_filter(None, ["b", "c"])
 
         assert include is None
         assert exclude == frozenset({"b", "c"})
 
-    def test_padded_include_matches_the_bare_name(self) -> None:
-        include, exclude = validate_name_filter([" a"], None)
+    @pytest.mark.parametrize("padded", ["  a ", " a", "a  "])
+    def test_padded_entry_raises(self, padded: str) -> None:
+        with pytest.raises(ValueError, match="without surrounding whitespace"):
+            validate_name_filter([padded], None)
+        with pytest.raises(ValueError, match="without surrounding whitespace"):
+            validate_name_filter(None, [padded])
 
-        assert apply_name_filter({"a": 1, "b": 2}, include, exclude) == {"a": 1}
-
-    def test_overlap_is_detected_after_stripping(self) -> None:
+    def test_overlap_is_detected_on_normalized_names(self) -> None:
         with pytest.raises(ValueError, match="overlap"):
-            validate_name_filter(["a"], [" a "])
+            validate_name_filter(["a"], ["ａ"])
 
     def test_blank_entries_still_rejected(self) -> None:
         with pytest.raises(ValueError, match="non-empty strings"):
             validate_name_filter(["  "], None)
+        with pytest.raises(ValueError, match="non-empty strings"):
+            validate_name_filter([""], None)
 
 COMP = "\u0c15\u0c48"
 DEC = "\u0c15\u0c46\u0c56"

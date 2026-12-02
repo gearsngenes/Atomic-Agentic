@@ -120,6 +120,8 @@ def validate_name(name: str, what: str = "name") -> str:
 
 def normalize_name_key(name: str) -> str:
     """NFKC form of ``name`` for comparing or keying names that need not be identifiers."""
+    if not isinstance(name, str):
+        raise TypeError(f"name must be a string; got {type(name).__name__}.")
     return unicodedata.normalize("NFKC", name)
 
 
@@ -338,7 +340,7 @@ def validate_name_filter(
     pair, shared by MCPClientHub and A2AClientHub.
 
     ``None`` disables that side of the filter. A non-``None`` list must be
-    non-empty and contain only non-empty (after stripping) strings -- an
+    non-empty and contain only non-empty strings without surrounding whitespace (names are never stripped) -- an
     explicit empty list is rejected rather than silently treated as "match/
     exclude nothing", since that's almost certainly a caller mistake. The
     two resolved sides may not share a name.
@@ -375,10 +377,12 @@ def _validate_name_list(
         )
 
     for item in value:
-        if not isinstance(item, str) or not item.strip():
-            raise ValueError(f"{param_name} entries must be non-empty strings.")
+        if not isinstance(item, str) or not item or item != item.strip():
+            raise ValueError(
+                f"{param_name} entries must be non-empty strings without surrounding whitespace; got {item!r}."
+            )
 
-    return frozenset(normalize_name_key(item.strip()) for item in value)
+    return frozenset(normalize_name_key(item) for item in value)
 
 
 def apply_name_filter(

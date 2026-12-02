@@ -827,8 +827,12 @@ class TestConversationManagement:
         assert agent.active_conversation == "default"
 
     def test_import_conversation_bad_shape_message(self) -> None:
-        with pytest.raises(ValueError, match="invalid conversation name"):
+        with pytest.raises(ValueError, match="import_conversation: conversation name must be a valid Python identifier"):
             make_agent().import_conversation(Conversation(), name="bad name")
+
+    def test_import_conversation_non_str_name_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            make_agent().import_conversation(Conversation(), name=5)  # type: ignore[arg-type]
 
     def test_trailing_digits_names_are_valid(self) -> None:
         agent = make_agent()
@@ -1024,7 +1028,7 @@ class TestImportConversation:
         target = make_agent()
         target.import_conversation(Conversation(), name="taken")
 
-        with pytest.raises(ValueError, match="invalid conversation name 'bad name'"):
+        with pytest.raises(ValueError, match="conversation name must be a valid Python identifier; got 'bad name'"):
             target.import_conversation(conv, name="bad name")
         with pytest.raises(ValueError, match="conversation 'taken' already exists"):
             target.import_conversation(conv, name="taken")
@@ -3725,7 +3729,7 @@ class TestRuntimeContext:
     def test_two_spellings_of_one_key_raise(self) -> None:
         agent = make_value_agent("r", use_runtime_context=True)
 
-        with pytest.raises(AgentInvocationError, match="runtime_context key"):
+        with pytest.raises(ValueError, match="normalize to the same name"):
             self._create(agent, {"prompt": "p", COMP: 1, DEC: 2})
 
     @pytest.mark.parametrize("bad", ["a b", "task_result_x", "1x", "class", " x"])
@@ -4167,5 +4171,5 @@ class TestConversationNameUnicode:
 
     def test_keyword_name_raises(self) -> None:
         target = make_agent()
-        with pytest.raises(ValueError, match="invalid conversation name 'class'"):
+        with pytest.raises(ValueError, match="conversation name .*'class'"):
             target.import_conversation(Conversation(), name="class")

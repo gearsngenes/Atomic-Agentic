@@ -1230,7 +1230,7 @@ class TestCallAtomicSkillRemoteName:
         assert hub.call_atomic_skill(remote_name="add", inputs={"a": 1}) == 5
         assert sent == [{"skill_id": "add"}]
 
-        with pytest.raises(ValueError, match="remote_name must be a non-empty string."):
+        with pytest.raises(ValueError, match="remote_name must be a valid Python identifier"):
             hub.call_atomic_skill(remote_name="  ", inputs={})
 
         async def fake_async_send_parts(parts: Any, metadata: Any = None) -> Any:
@@ -1481,8 +1481,12 @@ class TestAsyncCloseAndIsConnected:
         assert persistent_hub.is_connected is False
 
 
-class TestPrepareAtomicCallStrips:
-    def test_padded_remote_name_routes_stripped(self) -> None:
-        _, metadata = A2AClientHub._prepare_atomic_call(" add ", {})
+class TestPrepareAtomicCallNames:
+    def test_padded_remote_name_raises(self) -> None:
+        with pytest.raises(ValueError, match="remote_name"):
+            A2AClientHub._prepare_atomic_call(" add ", {})
 
-        assert metadata == {SKILL_ROUTING_KEY: "add"}
+    def test_decomposed_remote_name_routes_to_the_composed_skill(self) -> None:
+        _, metadata = A2AClientHub._prepare_atomic_call("కై", {})
+
+        assert metadata == {SKILL_ROUTING_KEY: "కై"}

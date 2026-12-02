@@ -8,7 +8,7 @@ import logging
 
 from ..constants.core import DEFAULT_LOG_LEVEL, NO_VAL
 from ..models.parameters import ParamSpec, normalize_type_tuple
-from ..utils.core import validate_name
+from ..utils.core import normalize_name_key, validate_name
 from ..utils.parameters import _validate_parameter_order
 from ..models.results import AtomicResult
 
@@ -476,6 +476,7 @@ class AtomicInvokable(ABC):
         Behavior
         --------
         - Inputs must be a Mapping.
+        - Keys are NFKC-normalized first; two spellings of one key raise ``ValueError``.
         - Known parameter keys are retained.
         - Explicit *args payloads must be list or tuple.
         - Explicit **kwargs payloads must be a Mapping.
@@ -488,6 +489,16 @@ class AtomicInvokable(ABC):
                 f"{type(self).__name__}.invoke: inputs must be a mapping, "
                 f"got {type(inputs)!r}"
             )
+
+        normalized: Dict[Any, Any] = {}
+        for key, value in inputs.items():
+            name = normalize_name_key(key) if isinstance(key, str) else key
+            if name in normalized:
+                raise ValueError(
+                    f"{self.full_name}: input keys that normalize to the same name: {name!r}."
+                )
+            normalized[name] = value
+        inputs = normalized
 
         parameters = self.parameters
         param_specs = {param.name: param for param in parameters}

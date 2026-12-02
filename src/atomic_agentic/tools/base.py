@@ -115,11 +115,7 @@ class Tool(AtomicInvokable):
         self._function: AtomicInvokable | Callable[..., Any] = function
         self._module, self._qualname = self._get_mod_qual(function)
 
-        inferred_name = (
-            name.strip()
-            if isinstance(name, str) and name.strip()
-            else None
-        )
+        inferred_name = name if isinstance(name, str) and name.strip() else None
         inferred_description = (
             description.strip()
             if isinstance(description, str) and description.strip()
@@ -136,9 +132,7 @@ class Tool(AtomicInvokable):
             source_doc = getattr(function, "__doc__", None)
 
         inferred_name = inferred_name or (
-            source_name.strip()
-            if isinstance(source_name, str) and source_name.strip()
-            else None
+            source_name if isinstance(source_name, str) and source_name.strip() else None
         )
         if inferred_name is None:
             raise ToolDefinitionError(

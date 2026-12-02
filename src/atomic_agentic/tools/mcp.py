@@ -45,7 +45,13 @@ class MCPProxyTool(Tool):
         self._mcpdata: Dict[str, Any] = dict(client_hub.get_tool(name))
         # Normalized here (not only by AtomicInvokable) so the description text agrees.
         joined = f"{client_hub.name}_{name}" if client_hub.name is not None else name
-        tool_name = validate_name(joined, "proxy tool name")
+        try:
+            tool_name = validate_name(joined, "proxy tool name")
+        except ValueError as exc:
+            raise ValueError(
+                f"MCP remote tool {name!r} cannot become a tool name: {exc} "
+                "Exclude it with the hub's exclude_names."
+            ) from exc
         description = (
             str(self._mcpdata.get("description") or "").strip()
             or f"MCP proxy tool '{tool_name}'"

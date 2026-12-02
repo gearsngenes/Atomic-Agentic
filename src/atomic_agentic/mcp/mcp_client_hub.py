@@ -977,9 +977,11 @@ class MCPClientHub:
     ) -> Callable[[ClientSession], Awaitable[Dict[str, Any]]]:
         """Validate the call arguments and return the call-tool operation
         shared by call_tool()/async_call_tool()."""
-        resolved_remote_name = str(remote_name).strip()
-        if not resolved_remote_name:
+        if not isinstance(remote_name, str) or not remote_name:
             raise ValueError("remote_name must be a non-empty string.")
+        if remote_name != remote_name.strip():
+            raise ValueError(f"remote_name must not have surrounding whitespace; got {remote_name!r}.")
+        resolved_remote_name = remote_name
         if not isinstance(inputs, Mapping):
             raise ValueError("inputs must be a mapping.")
 

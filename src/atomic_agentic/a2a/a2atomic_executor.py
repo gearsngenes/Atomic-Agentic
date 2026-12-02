@@ -11,7 +11,7 @@ from a2a.types import AgentCapabilities, AgentCard, AgentExtension, AgentInterfa
 from ..constants.a2a_sdk import ATOMIC_RESULT_KEY, PARAM_SCHEMA_EXT_URI, SKILL_ROUTING_KEY, VALID_TRANSPORT_MODES
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.a2a_sdk import A2AtomicSkillMetadata
-from ..utils.core import validate_name
+from ..utils.core import normalize_name_key, validate_name
 
 __all__ = ["A2AtomicExecutor"]
 
@@ -194,7 +194,8 @@ class A2AtomicExecutor(AgentExecutor):
         updater = TaskUpdater(event_queue, task.id, task.context_id)
 
         remote_name = context.metadata.get(SKILL_ROUTING_KEY)
-        if not isinstance(remote_name, str) or not remote_name or remote_name not in self._invokables:
+        key = normalize_name_key(remote_name) if isinstance(remote_name, str) else None
+        if key not in self._invokables:
             await updater.failed(
                 updater.new_agent_message(
                     [new_text_part(f"Unknown or missing {SKILL_ROUTING_KEY!r} metadata: {remote_name!r}.")]
@@ -210,7 +211,7 @@ class A2AtomicExecutor(AgentExecutor):
             return
 
         inputs = data_parts[0]
-        invokable = self._invokables[remote_name]
+        invokable = self._invokables[key]
 
         # Must be async_invoke, not a sync call -- that's what gives
         # cancel() below a real await point to interrupt.

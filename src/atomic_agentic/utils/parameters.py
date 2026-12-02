@@ -63,6 +63,7 @@ Private helpers
 from __future__ import annotations
 
 import inspect
+import keyword
 import warnings
 from collections.abc import Set as AbstractSet
 from types import UnionType
@@ -517,8 +518,8 @@ def _try_parse_clean_field(inner: str) -> str | None:
     top-level ``'}'``, already confirmed by the caller to contain no further
     nested braces. Accepts ``name``, ``name!conv`` (``conv`` one of ``r``/
     ``s``/``a``), ``name:spec``, or ``name!conv:spec``. Anything else (empty,
-    non-identifier leading text, invalid conversion flag, trailing garbage
-    after a recognized piece) returns ``None``.
+    non-identifier leading text, a keyword or ``__debug__``, invalid
+    conversion flag, trailing garbage after a recognized piece) returns ``None``.
     """
     end = 0
     while end < len(inner) and inner[: end + 1].isidentifier():
@@ -527,6 +528,8 @@ def _try_parse_clean_field(inner: str) -> str | None:
         return None
 
     name = inner[:end]
+    if keyword.iskeyword(key := normalize_name_key(name)) or key == "__debug__":
+        return None
     rest = inner[end:]
 
     if rest.startswith("!"):
@@ -557,7 +560,7 @@ def _normalize_prompt_template(
     a listed name that never appears is simply absent from the result (the
     caller compares). Every other brace
     region — non-identifier shapes (``{}``, ``{0}``, ``{obj.attr}``,
-    ``{x[0]}``), fields nested inside other fields, unbalanced/stray braces —
+    ``{x[0]}``), keywords (``{class}``, ``{None}``), fields nested inside other fields, unbalanced/stray braces —
     is escaped into inert literal text (whole-span, not partially recovered).
     Already-doubled literal escapes (``{{``/``}}``) pass through unchanged,
     so re-normalizing an already-normalized template is a no-op. Never raises
