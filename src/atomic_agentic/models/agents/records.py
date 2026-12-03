@@ -347,6 +347,8 @@ class ThinkingAgentRecord(AgentRecord):
     ``AgentRecord.llm_records``'s own pattern (the full artifact lives on the
     record, not a span into some agent-level accumulator). The tuple is
     shallow: the thought values are shared with the task, not copied.
+    ``to_dict`` serializes each thought through its own ``to_dict`` when it has
+    one (``QAThought``); any other thought is left as is.
     """
 
     thoughts: tuple[Any, ...] = ()
@@ -368,7 +370,6 @@ class ThinkingAgentRecord(AgentRecord):
 
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation."""
-        return {
-            **super(ThinkingAgentRecord, self).to_dict(),
-            "thoughts": list(self.thoughts),
-        }
+        d = super(ThinkingAgentRecord, self).to_dict()
+        d["thoughts"] = [t.to_dict() if hasattr(t, "to_dict") else t for t in self.thoughts]
+        return d

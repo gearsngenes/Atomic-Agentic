@@ -8,6 +8,7 @@ from .records import (
 from .conversations import Conversation
 from .statement_models import Statement, Step
 from .context import ContextVariable
+from .thoughts import QAThought
 from .tasks import (
     AgentTask,
     ToolAgentTask,
@@ -15,6 +16,8 @@ from .tasks import (
     ReActTask,
     ThinkingTask,
     ScratchpadTask,
+    PlanAskTask,
+    SelfAskTask,
 )
 
 __all__ = [
@@ -33,4 +36,7 @@ __all__ = [
     "ReActTask",
     "ThinkingTask",
     "ScratchpadTask",
+    "PlanAskTask",
+    "SelfAskTask",
+    "QAThought",
 ]

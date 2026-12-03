@@ -15,6 +15,8 @@ __all__ = [
     "ReActTask",
     "ThinkingTask",
     "ScratchpadTask",
+    "PlanAskTask",
+    "SelfAskTask",
 ]
 
 
@@ -310,3 +312,40 @@ class ScratchpadTask(ThinkingTask):
     """
     more_thinking_required: bool = True
     thinking_instructions: str = ""
+
+
+@dataclass(slots=True)
+class PlanAskTask(ThinkingTask):
+    """
+    PlanAskAgent task.
+
+    Fields
+    ------
+    questions : tuple[str, ...]
+        The question plan: resolved once per invoke by the agent's plan step
+        (the instructions render hook, the last step of ``pre_process``) and
+        never changed afterwards. A tuple snapshot, so a later edit to the
+        agent's list or generator cannot change a run. Empty until the plan
+        step runs, and empty when the plan is empty. The thinking round index
+        is ``len(thoughts)``; nothing else writes this field.
+    """
+    questions: tuple[str, ...] = ()
+
+
+@dataclass(slots=True)
+class SelfAskTask(ThinkingTask):
+    """
+    SelfAskAgent task.
+
+    Fields
+    ------
+    next_question : str | None
+        The question the next thinking round answers. ``pre_process`` seeds it
+        from the agent's opening question before the first ``think``; each
+        thinking round replaces it with the model's followup. ``None`` means no
+        question is pending: not yet seeded, or (under ``stop_early``) the model
+        ended thinking. The two meanings are safe to share only because
+        ``pre_process`` always seeds before the first ``think`` and the agent's
+        ``_thinking_done`` also checks the round count; revisit in P8.
+    """
+    next_question: Optional[str] = None
