@@ -115,22 +115,35 @@ RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 # - agents/thinking.py: THINKING_DIRECTIVE and REPLY_DIRECTIVE.
 # - agents/scratchpad.py: STOP_EARLY_PROMPT_SECTION (the stop_early system
 #   message; its schema is STOP_EARLY_SCHEMA_TEMPLATE in constants/agents.py).
-# - agents/planask.py, agents/selfask.py: QUESTION_DIRECTIVE (the last user
-#   message while thinking) and THINKING_INSTRUCTIONS_PRECEDENCE (between the
-#   fixed thinking preamble and the user's thinking-instructions frame).
+# - agents/planask.py: PLAN_ASK_PROMPT (the fixed thinking preamble, followed
+#   directly by the user's thinking-instructions frame; no precedence line).
+# - agents/planask.py, agents/selfask.py: QUESTION_LABEL (prefix of the current
+#   question in the last message while thinking).
+# - agents/selfask.py: THINKING_INSTRUCTIONS_PRECEDENCE (between its fixed
+#   preamble and the user's thinking-instructions frame).
 THINKING_DIRECTIVE = (
     "Think about the USER TASK PROMPT as preparation for the final reply, not "
     "the reply itself. Build on the THOUGHTS above, if there are any."
 )
 REPLY_DIRECTIVE = "Using the THOUGHTS above, complete the USER TASK PROMPT."
 
-QUESTION_DIRECTIVE = (
-    "Answer the question below as preparation for the USER TASK PROMPT, not "
-    "as the reply itself. Build on the THOUGHTS above, if there are any."
-)
-"""Instruction part of the last user message while an ask agent thinks; the
-current question follows it as plain text (built by concatenation in the
+QUESTION_LABEL = "QUESTION:"
+"""Prefix of the current question in the last message while an ask agent thinks;
+a space and the question follow as plain text (built by concatenation in the
 agent, never ``str.format``)."""
+
+PLAN_ASK_PROMPT = (
+    "Your job is to answer questions that help prepare for the USER TASK. Do "
+    "not complete the task itself. Each turn ends with one question, labeled "
+    "QUESTION:. Answer only that question, using the task, the RUNTIME CONTEXT "
+    "if there is one, and the earlier questions and answers under THOUGHTS if "
+    "there are any. If the question cannot be answered from these, say so "
+    "plainly instead of inventing facts. Reply with the answer alone, as plain "
+    "text, without Q: or A: labels. The user-defined thinking instructions below "
+    "set your role, tone and level of detail; they do not change these rules."
+)
+"""Fixed system-message preamble of ``PlanAskAgent`` while thinking, followed by a
+blank line and the ``USER-DEFINED THINKING INSTRUCTIONS`` frame."""
 
 STOP_EARLY_PROMPT_SECTION = (
     "While thinking, each of your replies is one structured object with two "
@@ -524,7 +537,8 @@ __all__ = [
     # Thinking prose
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
-    "QUESTION_DIRECTIVE",
+    "QUESTION_LABEL",
+    "PLAN_ASK_PROMPT",
     "STOP_EARLY_PROMPT_SECTION",
     "THINKING_INSTRUCTIONS_PRECEDENCE",
     # Instruction defaults
