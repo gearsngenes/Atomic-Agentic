@@ -29,6 +29,7 @@ it rebuilds a fresh default instead."""
 # - agents/thinking.py: the thoughts message framing (via frame_content).
 # - agents/scratchpad.py: the stop_early system-message frame (via frame_content)
 #   and output schema (STOP_EARLY_SCHEMA_TEMPLATE).
+# - agents/selfask.py: the three output schemas (SELF_ASK_*_SCHEMA_TEMPLATE).
 
 RENDER_MODES: tuple[str, ...] = ("s", "r", "a", "j", "p")
 """Valid ``ContextVariable.render_mode`` values: s = str, r = repr, a = ascii,
@@ -69,6 +70,60 @@ STOP_EARLY_SCHEMA_TEMPLATE: dict[str, Any] = {
     "required": ["thought", "more_thinking_required"],
     "additionalProperties": False,
 }
+
+SELF_ASK_ROUND_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "response": {
+            "type": "string",
+            "description": "Your answer to the question you were just asked.",
+        },
+        "followup": {
+            "type": "string",
+            "description": (
+                "The next question to ask yourself, as preparation for the "
+                "task. It must not be blank."
+            ),
+        },
+    },
+    "required": ["response", "followup"],
+    "additionalProperties": False,
+}
+"""``SelfAskAgent`` reply for every thinking round but the last. ``response``
+precedes ``followup`` so the answer is written before the next question."""
+
+SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "response": {
+            "type": "string",
+            "description": "Your answer to the question you were just asked.",
+        },
+        "followup": {
+            "type": ["string", "null"],
+            "description": (
+                "The next question to ask yourself, as preparation for the "
+                "task, or null if no further question is needed."
+            ),
+        },
+    },
+    "required": ["response", "followup"],
+    "additionalProperties": False,
+}
+"""The round schema under ``stop_early``: a null ``followup`` ends thinking."""
+
+SELF_ASK_FINAL_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "response": {
+            "type": "string",
+            "description": "Your answer to the question you were just asked.",
+        },
+    },
+    "required": ["response"],
+    "additionalProperties": False,
+}
+"""``SelfAskAgent`` reply for the last thinking round: no ``followup``."""
 
 # =============================================================================
 # Built-in agent parameters
@@ -246,6 +301,9 @@ __all__ = [
     "FRAME_SUBJECTS",
     "ALLOWED_PY_BUILTINS",
     "STOP_EARLY_SCHEMA_TEMPLATE",
+    "SELF_ASK_ROUND_SCHEMA_TEMPLATE",
+    "SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE",
+    "SELF_ASK_FINAL_SCHEMA_TEMPLATE",
     # Built-in agent parameters
     "RUNTIME_PARAM",
     # PlanActAgent code-statement reserved literals

@@ -328,8 +328,15 @@ class PlanAskTask(ThinkingTask):
         agent's list or generator cannot change a run. Empty until the plan
         step runs, and empty when the plan is empty. The thinking round index
         is ``len(thoughts)``; nothing else writes this field.
+
+    thinking_instructions : str
+        The user's thinking instructions, rendered once per invoke by the
+        agent's render hook after the plan step. Empty until then, and empty when
+        the plan is empty (thinking never runs). The thinking system message
+        reads it; nothing else writes it.
     """
     questions: tuple[str, ...] = ()
+    thinking_instructions: str = ""
 
 
 @dataclass(slots=True)
@@ -347,5 +354,12 @@ class SelfAskTask(ThinkingTask):
         ended thinking. The two meanings are safe to share only because
         ``pre_process`` always seeds before the first ``think`` and the agent's
         ``_thinking_done`` also checks the round count; revisit in P8.
+
+    thinking_instructions : str
+        The user's thinking instructions, rendered once per invoke by the
+        agent's render hook. Empty until then, and empty when ``thinking_rounds``
+        is 0 at pre-process time. The thinking system message reads it; nothing
+        else writes it.
     """
     next_question: Optional[str] = None
+    thinking_instructions: str = ""

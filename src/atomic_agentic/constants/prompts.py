@@ -115,11 +115,22 @@ RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 # - agents/thinking.py: THINKING_DIRECTIVE and REPLY_DIRECTIVE.
 # - agents/scratchpad.py: STOP_EARLY_PROMPT_SECTION (the stop_early system
 #   message; its schema is STOP_EARLY_SCHEMA_TEMPLATE in constants/agents.py).
+# - agents/planask.py, agents/selfask.py: QUESTION_DIRECTIVE (the last user
+#   message while thinking) and THINKING_INSTRUCTIONS_PRECEDENCE (between the
+#   fixed thinking preamble and the user's thinking-instructions frame).
 THINKING_DIRECTIVE = (
     "Think about the USER TASK PROMPT as preparation for the final reply, not "
     "the reply itself. Build on the THOUGHTS above, if there are any."
 )
 REPLY_DIRECTIVE = "Using the THOUGHTS above, complete the USER TASK PROMPT."
+
+QUESTION_DIRECTIVE = (
+    "Answer the question below as preparation for the USER TASK PROMPT, not "
+    "as the reply itself. Build on the THOUGHTS above, if there are any."
+)
+"""Instruction part of the last user message while an ask agent thinks; the
+current question follows it as plain text (built by concatenation in the
+agent, never ``str.format``)."""
 
 STOP_EARLY_PROMPT_SECTION = (
     "While thinking, each of your replies is one structured object with two "
@@ -132,19 +143,33 @@ STOP_EARLY_PROMPT_SECTION = (
     "The instructions above describe how to think; this object format is fixed."
 )
 
+THINKING_INSTRUCTIONS_PRECEDENCE = (
+    "The instructions below are the user's own role and process for thinking "
+    "about this task. Follow them within the instructions above; where they "
+    "conflict, the instructions above win."
+)
+"""One line between an ask agent's fixed thinking preamble and the user's
+``USER-DEFINED THINKING INSTRUCTIONS`` frame."""
+
 # =============================================================================
 # Instruction defaults
 # =============================================================================
 # Defaults for the required instructions. Module constants, not class
 # attributes, because a constructor default cannot read ``self``.
 # Used by: agents/basic.py (``instructions``), agents/scratchpad.py
-# (``instructions``, ``thinking_instructions``).
+# (``instructions``, ``thinking_instructions``), agents/planask.py and
+# agents/selfask.py (``thinking_instructions``: DEFAULT_ASK_THINKING_INSTRUCTIONS).
 DEFAULT_INSTRUCTIONS: str = "You are a helpful AI assistant"
 DEFAULT_THINKING_INSTRUCTIONS: str = (
     "You are a thinking assistant that produces various thoughts, "
     "questions, and task-enhancement clarifications to describe or "
     "enhance a user task prompt"
 )
+DEFAULT_ASK_THINKING_INSTRUCTIONS: str = (
+    "You are a careful assistant that answers questions in order to prepare "
+    "for a user task."
+)
+"""Default ``thinking_instructions`` of both ask agents."""
 # The identity pre stage; a template, so ``prompt`` is an ordinary discovered parameter.
 DEFAULT_PRE_INVOKE: str = "{prompt}"
 
@@ -499,10 +524,13 @@ __all__ = [
     # Thinking prose
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
+    "QUESTION_DIRECTIVE",
     "STOP_EARLY_PROMPT_SECTION",
+    "THINKING_INSTRUCTIONS_PRECEDENCE",
     # Instruction defaults
     "DEFAULT_INSTRUCTIONS",
     "DEFAULT_THINKING_INSTRUCTIONS",
+    "DEFAULT_ASK_THINKING_INSTRUCTIONS",
     "DEFAULT_PRE_INVOKE",
     # Family prompts
     "ONESHOT_PLANNER_PROMPT",

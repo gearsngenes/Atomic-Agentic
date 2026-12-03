@@ -32,6 +32,8 @@ __all__ = [
     "build_usage_report",
     "resolve_statement_args",
     "check_call_bindings",
+    "check_text",
+    "check_text_list",
 ]
 
 
@@ -211,6 +213,34 @@ def build_usage_report(statements: Iterable[Statement]) -> ToolUsageReport:
         total_dispatched=sum(counts.values()),
         total_failed=total_failed,
     )
+
+
+def check_text(value: Any, label: str) -> str:
+    """
+    Check one question, answer or response text and return it stripped.
+
+    A non-``str`` raises ``TypeError``; text that is empty after ``.strip()``
+    raises ``ValueError``. ``label`` names the value in the message.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a str, got {type(value).__name__}.")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{label} must not be blank.")
+    return text
+
+
+def check_text_list(value: Any, label: str) -> tuple[str, ...]:
+    """
+    Check a list or tuple of texts and return them stripped, as a tuple.
+
+    Anything else (a bare ``str`` included) raises ``TypeError``; the first bad
+    item raises through ``check_text`` with its position in the label. An empty
+    list is allowed: the caller decides what empty means.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f"{label} must be a list or tuple of str, got {type(value).__name__}.")
+    return tuple(check_text(item, f"{label}[{i}]") for i, item in enumerate(value))
 
 
 def resolve_statement_args(

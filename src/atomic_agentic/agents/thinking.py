@@ -50,11 +50,11 @@ class ThinkingAgent(BasicAgent):
     non-empty) then the wrapped prompt.
       * thoughts present: user task block, one assistant message holding the
         thoughts framed by the thoughts markers, user directive (``REPLY_DIRECTIVE``
-        in the reply phase, else ``THINKING_DIRECTIVE``).
+        in the reply phase, else ``_render_thinking_directive``).
       * no thoughts, reply phase: the task block alone as one user message,
         identical to ``BasicAgent``'s (no directive).
-      * no thoughts, thinking phase: the task block and ``THINKING_DIRECTIVE`` in
-        one user message.
+      * no thoughts, thinking phase: the task block and ``_render_thinking_directive``
+        in one user message.
     Absent ``additional_messages``, the list never holds two consecutive user
     messages and ends on a user message (several providers reject a request that
     ends on an assistant message).
@@ -67,6 +67,9 @@ class ThinkingAgent(BasicAgent):
         termination mechanism, so every implementation must guarantee it
         eventually returns True (the base counts nothing).
       * ``_generate_thoughts`` -- see its docstring.
+      * ``_render_thinking_directive`` -- concrete, default ``THINKING_DIRECTIVE``;
+        override to supply the thinking-phase directive (called only while
+        thinking; the base adds nothing around the returned text).
     """
 
     _TASK_CLS = ThinkingTask
@@ -127,6 +130,16 @@ class ThinkingAgent(BasicAgent):
             t if isinstance(t, str) else stringify_value(t, mode="j")
             for t in task.thoughts
         )
+
+    def _render_thinking_directive(self, task: ThinkingTask) -> str:
+        """Return the thinking-phase directive: the last instruction of a thinking
+        message (default ``THINKING_DIRECTIVE``; override to put the strategy's own
+        instruction there, e.g. a pending question).
+
+        Called only while thinking, never in the reply phase. Must return ``str``;
+        the base adds nothing around it.
+        """
+        return THINKING_DIRECTIVE
 
     # ------------------------------------------------------------------ #
     # Lifecycle (concrete)
@@ -189,8 +202,10 @@ class ThinkingAgent(BasicAgent):
         1. ``block = self._render_task_block(task)``
         2. thoughts present: user ``block``, one assistant message holding
            ``frame_content(self._render_thoughts(task), "THOUGHTS")``, user directive
+           (``REPLY_DIRECTIVE``, or the thinking one from ``_render_thinking_directive``)
         3. no thoughts, reply phase: user ``block`` alone
-        4. no thoughts, thinking phase: user ``block``, a blank line, directive
+        4. no thoughts, thinking phase: user ``block``, a blank line, the thinking
+           directive from ``_render_thinking_directive``
         5. ``task.task_messages = <the list>``; return that same list object
         """
         block = self._render_task_block(task)
@@ -200,12 +215,12 @@ class ThinkingAgent(BasicAgent):
             messages = [
                 {"role": "user", "content": block},
                 {"role": "assistant", "content": body},
-                {"role": "user", "content": REPLY_DIRECTIVE if replying else THINKING_DIRECTIVE},
+                {"role": "user", "content": REPLY_DIRECTIVE if replying else self._render_thinking_directive(task)},
             ]
         elif replying:
             messages = [{"role": "user", "content": block}]
         else:
-            messages = [{"role": "user", "content": f"{block}\n\n{THINKING_DIRECTIVE}"}]
+            messages = [{"role": "user", "content": f"{block}\n\n{self._render_thinking_directive(task)}"}]
         task.task_messages = messages
         return messages
 

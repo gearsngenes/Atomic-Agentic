@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pprint import pformat
 from typing import Any
 
 from ..constants.agents import FRAME_SUBJECTS
 from ..constants.prompts import CONTEXT_PREAMBLE
 from ..models.agents.context import ContextVariable
+from ..models.agents.thoughts import QAThought
 
 __all__ = [
     "stringify_value",
@@ -16,6 +17,7 @@ __all__ = [
     "frame_content",
     "render_context_entries",
     "render_task_block",
+    "render_qa_thoughts",
 ]
 
 _FRAME_MARKER = re.compile(
@@ -170,3 +172,15 @@ def render_task_block(prompt: str, entries_text: str) -> str:
         return task
     context = frame_content(f"{CONTEXT_PREAMBLE}\n\n{entries_text}", "RUNTIME CONTEXT")
     return f"{context}\n\n{task}"
+
+
+def render_qa_thoughts(thoughts: Sequence[QAThought]) -> str:
+    """Render question-and-answer thoughts as the body of the THOUGHTS frame.
+
+    Each thought is ``Q: <question>`` then ``A: <answer>`` on the next line,
+    pairs joined by a ``---`` line (none before the first or after the last).
+    Text passes through unchanged. Called only with a non-empty sequence; the
+    caller frames it with ``frame_content(..., "THOUGHTS")``, which elides forged
+    markers.
+    """
+    return "\n---\n".join(f"Q: {t.question}\nA: {t.answer}" for t in thoughts)
