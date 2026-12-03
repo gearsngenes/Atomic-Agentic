@@ -38,8 +38,11 @@ llama = [
   "huggingface-hub>=1.5,<3",
 ]
 
-# Every LLM provider (llama-cpp-python builds from source).
-all_llm = ["atomic-agentic[openai,anthropic,gemini,mistral,litellm,llama]"]
+# Every provider reached over an API: no local model, nothing compiled.
+remote_llms = ["atomic-agentic[openai,anthropic,gemini,mistral,litellm]"]
+
+# Every LLM provider (llama-cpp-python builds from source on Windows and macOS).
+all_llm = ["atomic-agentic[remote_llms,llama]"]
 
 # Development / test tooling only. Not required at runtime.
 dev = [

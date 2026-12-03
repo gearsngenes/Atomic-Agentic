@@ -47,12 +47,26 @@ pip install "atomic-agentic[anthropic]"   # AnthropicEngine
 pip install "atomic-agentic[gemini]"      # GeminiEngine
 pip install "atomic-agentic[mistral]"     # MistralEngine
 pip install "atomic-agentic[litellm]"     # LiteLLMEngine
-pip install "atomic-agentic[llama]"       # LlamaCppEngine (builds llama-cpp-python from source)
-pip install "atomic-agentic[all_llm]"     # every provider above
+pip install "atomic-agentic[remote_llms]" # every provider above that is reached over an API
+pip install "atomic-agentic[llama]"       # LlamaCppEngine (local models; see below)
+pip install "atomic-agentic[all_llm]"     # remote_llms plus llama
 ```
 
-Constructing an engine whose SDK is missing raises an error that names the
-extra to install. The only other extra is `dev` (test tooling).
+For a first install, use a virtual environment and one provider (or
+`remote_llms`). `llama` is the one extra that can fail: PyPI has no
+`llama-cpp-python` wheel for Windows or macOS, so pip compiles it, which needs
+CMake and a C++ toolchain (and, on Windows, long-path support). Install the
+prebuilt CPU wheel instead, then the rest:
+
+``` bash
+pip install "llama-cpp-python>=0.3.16,<0.4" huggingface-hub \
+    --only-binary=llama-cpp-python \
+    --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+```
+
+`all_llm` includes `llama`, so on Windows or macOS prefer `remote_llms` plus
+that command. Constructing an engine whose SDK is missing raises an error that
+names the extra to install. The only other extra is `dev` (test tooling).
 
 `LiteLLMEngine` can also talk to a LiteLLM proxy over HTTP (`base_url`). The
 proxy server is a separate program: install it with `litellm[proxy]`, ideally

@@ -5,6 +5,7 @@ from .react import ReActAgent
 from .thinking import ThinkingAgent
 from .scratchpad import ScratchpadAgent
 from .planact import PlanActAgent
+from .planask import PlanAskAgent
 
 __all__ = ["Agent",
            "BasicAgent",
@@ -13,4 +14,5 @@ __all__ = ["Agent",
            "ThinkingAgent",
            "ScratchpadAgent",
            "PlanActAgent",
+           "PlanAskAgent",
            ]
