@@ -71,7 +71,7 @@ class SelfAskAgent(ThinkingAgent):
         name: str,
         description: str,
         llm_engine: LLMEngine,
-        opening_question: str | Callable[..., Any] | AtomicInvokable,
+        opening_question: str | Callable[..., Any] | AtomicInvokable = "{opening_question}",
         instructions: str | Callable[..., Any] | AtomicInvokable = DEFAULT_INSTRUCTIONS,
         thinking_instructions: str | Callable[..., Any] | AtomicInvokable = DEFAULT_ASK_THINKING_INSTRUCTIONS,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
