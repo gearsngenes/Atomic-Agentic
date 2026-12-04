@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import string
 
 import pytest
 
@@ -231,3 +232,39 @@ class TestSlotDefaults:
     def test_instruction_defaults_are_distinct_and_non_blank(self) -> None:
         assert DEFAULT_INSTRUCTIONS.strip() and DEFAULT_THINKING_INSTRUCTIONS.strip()
         assert DEFAULT_INSTRUCTIONS != DEFAULT_THINKING_INSTRUCTIONS
+
+
+class TestAskPromptStructure:
+    NO_FIELD_PROMPTS = (
+        "PLAN_ASK_PROMPT",
+        "SELF_ASK_PROMPT",
+        "SELF_ASK_STOP_EARLY_SECTION",
+        "SELF_ASK_LAST_QUESTION_LINE",
+        "THINKING_INSTRUCTIONS_PRECEDENCE",
+        "DEFAULT_ASK_THINKING_INSTRUCTIONS",
+    )
+
+    @staticmethod
+    def _fields(text: str) -> set[str]:
+        return {name for _, name, _, _ in string.Formatter().parse(text) if name is not None}
+
+    def test_question_label_is_the_exact_label(self) -> None:
+        assert prompt_constants.QUESTION_LABEL == "QUESTION:"
+
+    def test_the_at_most_line_has_exactly_the_remaining_field(self) -> None:
+        line = prompt_constants.SELF_ASK_AT_MOST_REMAINING_LINE
+
+        assert self._fields(line) == {"remaining"}
+        assert "3" in line.format(remaining=3)
+
+    @pytest.mark.parametrize("name", NO_FIELD_PROMPTS)
+    def test_no_other_ask_prompt_has_a_format_field(self, name: str) -> None:
+        assert self._fields(getattr(prompt_constants, name)) == set()
+
+    def test_the_prompts_name_the_label_and_the_reply_keys_the_code_reads(self) -> None:
+        self_ask = prompt_constants.SELF_ASK_PROMPT
+
+        assert "QUESTION:" in self_ask and "response" in self_ask and "followup" in self_ask
+        assert "null" in prompt_constants.SELF_ASK_STOP_EARLY_SECTION
+        assert "QUESTION:" in prompt_constants.PLAN_ASK_PROMPT
+        assert "response" in prompt_constants.SELF_ASK_LAST_QUESTION_LINE

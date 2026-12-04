@@ -5,6 +5,8 @@ from typing import Any
 import json
 
 from atomic_agentic.agents.planact import PlanActAgent
+from atomic_agentic.agents.planask import PlanAskAgent
+from atomic_agentic.agents.selfask import SelfAskAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.thinking import ThinkingAgent
 from atomic_agentic.agents.toolagent import ToolAgent
@@ -337,3 +339,80 @@ def make_stub_tool_agent(**overrides: Any) -> StubToolAgent:
     }
     kwargs.update(overrides)
     return StubToolAgent(**kwargs)
+
+
+ROLE = "You are a careful assistant."
+THINK = "Think hard."
+NO_FOLLOWUP = object()  # sentinel: leave "followup" out of a scripted reply
+
+
+def qa_step(response: Any, followup: Any = NO_FOLLOWUP) -> dict[str, Any]:
+    """One scripted ``SelfAskAgent`` engine result; ``followup`` may be ``None``."""
+    step: dict[str, Any] = {"response": response}
+    if followup is not NO_FOLLOWUP:
+        step["followup"] = followup
+    return step
+
+
+def make_planask_agent(
+    responses: list[Any] | None = None,
+    *,
+    questions: Any = ("Q1?", "Q2?"),
+    instructions: Any = ROLE,
+    thinking_instructions: Any = THINK,
+    record_enabled: bool = False,
+    cls: type[PlanAskAgent] = PlanAskAgent,
+    **kwargs: Any,
+) -> PlanAskAgent:
+    """name="tests", engine=FakeLLMEngine(responses); scripted responses are
+    consumed one per question, then the reply."""
+    return cls(
+        name="tests",
+        description="PlanAskAgent under test.",
+        llm_engine=FakeLLMEngine(responses if responses is not None else []),
+        questions_supplier=questions,
+        instructions=instructions,
+        thinking_instructions=thinking_instructions,
+        record_enabled=record_enabled,
+        **kwargs,
+    )
+
+
+def make_selfask_agent(
+    responses: list[Any] | None = None,
+    *,
+    opening_question: Any = "Open?",
+    thinking_rounds: int = 3,
+    stop_early: bool = False,
+    instructions: Any = ROLE,
+    thinking_instructions: Any = THINK,
+    record_enabled: bool = False,
+    cls: type[SelfAskAgent] = SelfAskAgent,
+    **kwargs: Any,
+) -> SelfAskAgent:
+    """As ``make_planask_agent``, for ``SelfAskAgent``."""
+    return cls(
+        name="tests",
+        description="SelfAskAgent under test.",
+        llm_engine=FakeLLMEngine(responses if responses is not None else []),
+        opening_question=opening_question,
+        instructions=instructions,
+        thinking_instructions=thinking_instructions,
+        thinking_rounds=thinking_rounds,
+        stop_early=stop_early,
+        record_enabled=record_enabled,
+        **kwargs,
+    )
+
+
+def engine_calls(agent: Any) -> list[list[dict[str, str]]]:
+    return agent._llm_engine.calls
+
+
+def engine_structures(agent: Any) -> list[Any]:
+    """The ``output_structure`` each engine call was made with."""
+    return [p["output_structure"] for p in agent._llm_engine.payloads]
+
+
+def last_record(agent: Any) -> Any:
+    return agent.get_conversation().records[-1]

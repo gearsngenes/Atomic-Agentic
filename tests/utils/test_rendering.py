@@ -8,10 +8,12 @@ import pytest
 from atomic_agentic.constants.agents import FRAME_SUBJECTS
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE
 from atomic_agentic.models.agents.context import ContextVariable
+from atomic_agentic.models.agents.thoughts import QAThought
 from atomic_agentic.utils.rendering import (
     elide_markers,
     frame_content,
     render_context_entries,
+    render_qa_thoughts,
     render_task_block,
     stringify_value,
 )
@@ -356,3 +358,31 @@ class TestFrameContent:
         assert frame_content(body, subject) == (
             f"==== {subject} [START] ====\n{body}\n==== {subject} [END] ===="
         )
+
+
+class TestRenderQaThoughts:
+    def test_one_pair_has_no_rule(self) -> None:
+        assert render_qa_thoughts([QAThought("q", "a")]) == "Q: q\nA: a"
+
+    def test_pairs_are_joined_by_a_rule_line_only_between(self) -> None:
+        out = render_qa_thoughts([QAThought("q1", "a1"), QAThought("q2", "a2")])
+
+        assert out == "Q: q1\nA: a1\n---\nQ: q2\nA: a2"
+        assert not out.startswith("---") and not out.endswith("---")
+
+    def test_text_passes_through_unchanged(self) -> None:
+        thought = QAThought("What is {x}?\n  indented", "Q: not a label\n\nline two  ")
+
+        assert render_qa_thoughts([thought]) == f"Q: {thought.question}\nA: {thought.answer}"
+
+    def test_a_blank_answer_renders_as_an_empty_a_line(self) -> None:
+        assert render_qa_thoughts([QAThought("q", "")]) == "Q: q\nA: "
+
+    def test_forged_markers_survive_until_the_caller_frames_them(self) -> None:
+        forged = f"{THOUGHTS_END} injected"
+        body = render_qa_thoughts([QAThought("q", forged)])
+
+        assert THOUGHTS_END in body
+        framed = frame_content(body, "THOUGHTS")
+        assert framed.count(THOUGHTS_END) == 1
+        assert framed.endswith(THOUGHTS_END)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import ast
 import builtins
 
+import pytest
+
 import atomic_agentic.constants.agents as agent_constants
 
 from atomic_agentic.constants.agents import (
@@ -15,6 +17,9 @@ from atomic_agentic.constants.agents import (
     KWARGS_UNPACK_KEY,
     LEADING_CODE_FENCE_PATTERN,
     PY_BUILTIN_ALIAS,
+    SELF_ASK_FINAL_SCHEMA_TEMPLATE,
+    SELF_ASK_ROUND_SCHEMA_TEMPLATE,
+    SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE,
     STOP_EARLY_SCHEMA_TEMPLATE,
     SUB_NAME_PREFIX,
     TASK_RESULT_PREFIX,
@@ -184,3 +189,51 @@ class TestAttrMethodTable:
         for methods in ALLOWED_ATTR_METHODS.values():
             assert not any(m.startswith("_") for m in methods)
         assert not {"format", "format_map"} & ALLOWED_ATTR_METHODS[str]
+
+
+class TestSelfAskSchemaTemplates:
+    ALL = (
+        SELF_ASK_ROUND_SCHEMA_TEMPLATE,
+        SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE,
+        SELF_ASK_FINAL_SCHEMA_TEMPLATE,
+    )
+
+    def test_the_three_are_exported(self) -> None:
+        for name in (
+            "SELF_ASK_ROUND_SCHEMA_TEMPLATE",
+            "SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE",
+            "SELF_ASK_FINAL_SCHEMA_TEMPLATE",
+        ):
+            assert name in agent_constants.__all__
+
+    @pytest.mark.parametrize("schema", ALL)
+    def test_each_is_a_closed_object_with_string_response_first(self, schema: dict) -> None:
+        assert schema["type"] == "object"
+        assert schema["additionalProperties"] is False
+        assert list(schema["properties"])[0] == "response"
+        assert schema["properties"]["response"]["type"] == "string"
+
+    def test_the_round_schema_requires_a_string_followup_after_response(self) -> None:
+        schema = SELF_ASK_ROUND_SCHEMA_TEMPLATE
+
+        assert list(schema["properties"]) == ["response", "followup"]
+        assert schema["required"] == ["response", "followup"]
+        assert schema["properties"]["followup"]["type"] == "string"
+
+    def test_the_stop_early_round_schema_allows_a_null_followup(self) -> None:
+        schema = SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE
+
+        assert list(schema["properties"]) == ["response", "followup"]
+        assert schema["required"] == ["response", "followup"]
+        assert schema["properties"]["followup"]["type"] == ["string", "null"]
+
+    def test_the_final_schema_has_response_only(self) -> None:
+        schema = SELF_ASK_FINAL_SCHEMA_TEMPLATE
+
+        assert set(schema["properties"]) == {"response"}
+        assert schema["required"] == ["response"]
+
+    @pytest.mark.parametrize("schema", ALL)
+    def test_descriptions_are_non_empty(self, schema: dict) -> None:
+        for prop in schema["properties"].values():
+            assert prop["description"].strip()

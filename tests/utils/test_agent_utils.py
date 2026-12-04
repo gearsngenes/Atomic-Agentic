@@ -10,6 +10,8 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import (
     build_usage_report,
     check_call_bindings,
+    check_text,
+    check_text_list,
     evaluate_expr,
     resolve_statement_args,
     tool_identity,
@@ -182,3 +184,41 @@ class TestEvaluateExprAttributeError:
 
     def test_a_successful_evaluation_is_unchanged(self) -> None:
         assert evaluate_expr(ast.parse("a + 1", mode="eval").body, {"a": 2}) == 3
+
+
+class TestCheckText:
+    def test_returns_the_stripped_text(self) -> None:
+        assert check_text("  hi \n", "label") == "hi"
+
+    @pytest.mark.parametrize("bad", [None, 5, b"x", ["a"]])
+    def test_a_non_str_raises_type_error_with_the_label_and_type(self, bad: object) -> None:
+        with pytest.raises(TypeError, match=rf"my label.*{type(bad).__name__}"):
+            check_text(bad, "my label")
+
+    @pytest.mark.parametrize("bad", ["", "   ", "\n\t"])
+    def test_blank_text_raises_value_error_with_the_label(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="my label"):
+            check_text(bad, "my label")
+
+
+class TestCheckTextList:
+    def test_returns_a_tuple_of_stripped_texts(self) -> None:
+        assert check_text_list([" a ", "b"], "label") == ("a", "b")
+        assert check_text_list((" a ", "b"), "label") == ("a", "b")
+
+    @pytest.mark.parametrize("empty", [[], ()])
+    def test_an_empty_list_or_tuple_is_allowed(self, empty: object) -> None:
+        assert check_text_list(empty, "label") == ()
+
+    @pytest.mark.parametrize("bad", ["abc", None, 5, {"a"}, {"a": 1}])
+    def test_anything_but_a_list_or_tuple_raises_type_error(self, bad: object) -> None:
+        with pytest.raises(TypeError, match="my label"):
+            check_text_list(bad, "my label")
+
+    def test_a_non_str_item_raises_type_error_with_its_position(self) -> None:
+        with pytest.raises(TypeError, match=r"my label\[1\]"):
+            check_text_list(["ok", 5], "my label")
+
+    def test_a_blank_item_raises_value_error_with_its_position(self) -> None:
+        with pytest.raises(ValueError, match=r"my label\[1\]"):
+            check_text_list(["ok", " "], "my label")
