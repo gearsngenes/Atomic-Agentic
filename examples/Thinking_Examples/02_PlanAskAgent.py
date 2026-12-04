@@ -7,11 +7,10 @@ order. Every answer joins the context the final reply is written from. The
 questions come from ``questions_supplier``, either:
 
 1. a fixed list, or
-2. a callable, run once per call; here it asks a second agent to write the
-   questions for the task at hand.
+2. an agent, run once per call; here a second agent writes the questions for
+   the task at hand.
 """
 import sys
-import warnings
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -54,9 +53,15 @@ print("== 1. Fixed questions ==\n")
 show(fixed_agent, fixed_agent.invoke({"prompt": task}))
 
 # --- 2. questions written by another agent ---
-# The writer returns an object because OpenAI's structured output needs an
-# object at the top level; the supplier unwraps it into the list the
-# PlanAskAgent expects.
+# The writer's reply is an object, because OpenAI's structured output needs an
+# object at the top level. ``response_to_post`` slices the questions out of it
+# and ``post_invoke`` hands them on as the writer's result, so the writer
+# itself is a valid ``questions_supplier``.
+def pass_questions(questions: list[str]) -> list[str]:
+    """Make the questions list the writer's result."""
+    return questions
+
+
 question_writer = BasicAgent(
     name="Question_Writer",
     description="Writes preparatory questions for a decision.",
@@ -71,29 +76,21 @@ question_writer = BasicAgent(
         "required": ["questions"],
         "additionalProperties": False,
     },
+    post_invoke=pass_questions,
+    response_to_post=["questions"],
 )
 
 
-def write_questions(prompt: str) -> list[str]:
-    """Ask the question writer for the questions this task needs."""
-    return question_writer.invoke({"prompt": prompt}).result["questions"]
-
-
-# The supplier reads the same ``prompt`` input as the agent, which makes
-# the library warn that the two declarations are not identical. That is
-# intended here.
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", message=r"Parameter\(s\) \['prompt'\]")
-    generated_agent = PlanAskAgent(
-        name="Cafe_Advisor_Generated",
-        description="Advises a small cafe after answering questions another agent wrote.",
-        llm_engine=llm_engine,
-        questions_supplier=write_questions,
-        instructions="You are a pragmatic small-business advisor.",
-        thinking_instructions=(
-            "You are a pragmatic small-business advisor. Answer each question "
-            "in two or three sentences."
-        ),
-    )
+generated_agent = PlanAskAgent(
+    name="Cafe_Advisor_Generated",
+    description="Advises a small cafe after answering questions another agent wrote.",
+    llm_engine=llm_engine,
+    questions_supplier=question_writer,
+    instructions="You are a pragmatic small-business advisor.",
+    thinking_instructions=(
+        "You are a pragmatic small-business advisor. Answer each question "
+        "in two or three sentences."
+    ),
+)
 print("== 2. Questions written by another agent ==\n")
 show(generated_agent, generated_agent.invoke({"prompt": task}))

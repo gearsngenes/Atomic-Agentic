@@ -273,20 +273,13 @@ class SelfAskAgent(ThinkingAgent):
             followup = reply.get("followup")
             if self._stop_early and followup is None:
                 followup = ""
-            if not isinstance(followup, str):
+            if not isinstance(followup, str) or (not self._stop_early and not followup.strip()):
+                expected = "a string or null" if self._stop_early else "a non-blank string"
                 raise AgentInvocationError(
                     f"{self.full_name}: a self-ask thinking reply's 'followup' must be "
-                    f"a string or null, got {followup!r}."
-                    if self._stop_early else
-                    f"{self.full_name}: a self-ask thinking reply must carry a "
-                    f"non-blank string 'followup' before the last round, got {followup!r}."
+                    f"{expected} before the last round, got {followup!r}."
                 )
             next_question = followup.strip()
-            if not next_question and not self._stop_early:
-                raise AgentInvocationError(
-                    f"{self.full_name}: a self-ask thinking reply must carry a "
-                    f"non-blank string 'followup' before the last round, got {followup!r}."
-                )
 
         # 4. Record.
         task.thoughts.append(QAThought(question=question, answer=reply["response"].strip()))

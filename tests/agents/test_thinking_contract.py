@@ -15,6 +15,8 @@ import pytest
 from .conftest import (
     ROLE,
     THINK,
+    THOUGHTS_END,
+    THOUGHTS_START,
     FakeLLMEngine,
     engine_calls,
     last_record,
@@ -28,10 +30,6 @@ from atomic_agentic.agents.scratchpad import ScratchpadAgent
 from atomic_agentic.agents.thinking import ThinkingAgent
 from atomic_agentic.constants.prompts import REPLY_DIRECTIVE
 from atomic_agentic.models.results.agents import ThinkingAgentResult
-
-
-THOUGHTS_START = "==== THOUGHTS [START] ===="
-THOUGHTS_END = "==== THOUGHTS [END] ===="
 
 
 def build_scratchpad(*, thinking: bool, runs: int, first: str, record_enabled: bool) -> ThinkingAgent:

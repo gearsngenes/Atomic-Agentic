@@ -9,11 +9,17 @@ import pytest
 from .conftest import (
     ROLE,
     THINK,
+    THOUGHTS_END,
+    THOUGHTS_START,
+    USER_THINKING_END,
+    USER_THINKING_START,
     FakeLLMEngine,
     engine_calls,
     engine_structures,
     last_record,
     make_planask_agent,
+    spy_planask_agent,
+    wrap,
 )
 
 from atomic_agentic.agents.basic import BasicAgent
@@ -31,34 +37,10 @@ from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.models.results.agents import ThinkingAgentResult
 
 
-TASK_START = "==== USER TASK PROMPT [START] ===="
-TASK_END = "==== USER TASK PROMPT [END] ===="
-THOUGHTS_START = "==== THOUGHTS [START] ===="
-THOUGHTS_END = "==== THOUGHTS [END] ===="
 PLAN_ASK_START = "==== PLAN-ASK INSTRUCTIONS [START] ===="
 PLAN_ASK_END = "==== PLAN-ASK INSTRUCTIONS [END] ===="
-USER_THINKING_START = "==== USER-DEFINED THINKING INSTRUCTIONS [START] ===="
-USER_THINKING_END = "==== USER-DEFINED THINKING INSTRUCTIONS [END] ===="
 
 RESPONSES = ["a1", "a2", "REPLY"]
-
-
-def wrap(prompt: str) -> str:
-    return f"{TASK_START}\n{prompt}\n{TASK_END}"
-
-
-class _Spy(PlanAskAgent):
-    """Keeps every task ``_thinking_done`` sees."""
-
-    def _thinking_done(self, task: Any) -> bool:
-        self.tasks.append(task)
-        return super()._thinking_done(task)
-
-
-def spy_agent(responses: list[Any], **kwargs: Any) -> _Spy:
-    agent = make_planask_agent(responses, cls=_Spy, **kwargs)
-    agent.tasks = []
-    return agent
 
 
 class TestConstruction:
@@ -354,7 +336,7 @@ class TestSupplier:
         assert agent._llm_engine.call_count == 0
 
     def test_questions_land_on_the_task_as_a_tuple(self) -> None:
-        agent = spy_agent(list(RESPONSES))
+        agent = spy_planask_agent(list(RESPONSES))
 
         agent.invoke({"prompt": "hi"})
 

@@ -8,12 +8,18 @@ import pytest
 from .conftest import (
     ROLE,
     THINK,
+    THOUGHTS_END,
+    THOUGHTS_START,
+    USER_THINKING_END,
+    USER_THINKING_START,
     FakeLLMEngine,
     engine_calls,
     engine_structures,
     last_record,
     make_selfask_agent,
     qa_step,
+    spy_selfask_agent,
+    wrap,
 )
 
 from atomic_agentic.agents.selfask import SelfAskAgent
@@ -37,37 +43,12 @@ from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.models.results.agents import ThinkingAgentResult
 
 
-TASK_START = "==== USER TASK PROMPT [START] ===="
-TASK_END = "==== USER TASK PROMPT [END] ===="
-THOUGHTS_START = "==== THOUGHTS [START] ===="
-THOUGHTS_END = "==== THOUGHTS [END] ===="
 SELF_ASK_START = "==== SELF-ASK INSTRUCTIONS [START] ===="
 SELF_ASK_END = "==== SELF-ASK INSTRUCTIONS [END] ===="
-USER_THINKING_START = "==== USER-DEFINED THINKING INSTRUCTIONS [START] ===="
-USER_THINKING_END = "==== USER-DEFINED THINKING INSTRUCTIONS [END] ===="
-
-
-def wrap(prompt: str) -> str:
-    return f"{TASK_START}\n{prompt}\n{TASK_END}"
-
 
 def three_rounds() -> list[Any]:
     """Scripted run for ``thinking_rounds=3``: Open?, Q2?, Q3?, then the reply."""
     return [qa_step("a1", "Q2?"), qa_step("a2", "Q3?"), qa_step("a3"), "REPLY"]
-
-
-class _Spy(SelfAskAgent):
-    """Keeps every task ``_thinking_done`` sees."""
-
-    def _thinking_done(self, task: Any) -> bool:
-        self.tasks.append(task)
-        return super()._thinking_done(task)
-
-
-def spy_agent(responses: list[Any], **kwargs: Any) -> _Spy:
-    agent = make_selfask_agent(responses, cls=_Spy, **kwargs)
-    agent.tasks = []
-    return agent
 
 
 class TestConstruction:
@@ -261,7 +242,7 @@ class TestRoundFlow:
 
     def test_a_followup_on_the_last_round_is_ignored(self) -> None:
         responses = [qa_step("a1", "Q2?"), qa_step("a2", "extra?"), "REPLY"]
-        agent = spy_agent(responses, thinking_rounds=2, record_enabled=True)
+        agent = spy_selfask_agent(responses, thinking_rounds=2, record_enabled=True)
 
         agent.invoke({"prompt": "hi"})
 
@@ -481,7 +462,7 @@ class TestReplyErrors:
             agent.invoke({"prompt": "hi"})
 
     def test_a_bad_reply_leaves_the_task_unchanged(self) -> None:
-        agent = spy_agent([{"response": "a", "followup": ""}], thinking_rounds=2)
+        agent = spy_selfask_agent([{"response": "a", "followup": ""}], thinking_rounds=2)
 
         with pytest.raises(AgentInvocationError):
             agent.invoke({"prompt": "hi"})

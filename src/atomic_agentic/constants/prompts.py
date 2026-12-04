@@ -210,7 +210,7 @@ SELF_ASK_STOP_EARLY_SECTION = (
     "and will be asked as a question. Do not pad up to the limit."
 )
 SELF_ASK_AT_MOST_REMAINING_LINE = (
-    "At most {remaining} more questions after this one; this is a limit, not "
+    "At most {remaining} more question(s) after this one; this is a limit, not "
     "a target. If your answer leaves nothing the task still needs, set "
     "followup to null."
 )

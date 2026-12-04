@@ -256,6 +256,7 @@ class TestAskPromptStructure:
 
         assert self._fields(line) == {"remaining"}
         assert "3" in line.format(remaining=3)
+        assert "1 more questions" not in line.format(remaining=1)
 
     @pytest.mark.parametrize("name", NO_FIELD_PROMPTS)
     def test_no_other_ask_prompt_has_a_format_field(self, name: str) -> None:

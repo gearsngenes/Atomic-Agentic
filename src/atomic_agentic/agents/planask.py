@@ -84,7 +84,7 @@ class PlanAskAgent(ThinkingAgent):
         questions_supplier : list | tuple | Callable | AtomicInvokable
             Required. A non-empty list or tuple of non-blank question strings
             (stored stripped), or a callable or invokable returning such a list
-            (its return is checked each invoke, by a later pass). A bare ``str``
+            (its return is checked each invoke). A bare ``str``
             raises ``TypeError``. Its parameters become agent inputs.
         thinking_instructions : str | Callable | AtomicInvokable
             As on ``ScratchpadAgent``; defaults to

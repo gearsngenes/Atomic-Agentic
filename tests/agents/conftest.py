@@ -405,6 +405,47 @@ def make_selfask_agent(
     )
 
 
+TASK_START = "==== USER TASK PROMPT [START] ===="
+TASK_END = "==== USER TASK PROMPT [END] ===="
+THOUGHTS_START = "==== THOUGHTS [START] ===="
+THOUGHTS_END = "==== THOUGHTS [END] ===="
+USER_THINKING_START = "==== USER-DEFINED THINKING INSTRUCTIONS [START] ===="
+USER_THINKING_END = "==== USER-DEFINED THINKING INSTRUCTIONS [END] ===="
+
+
+def wrap(prompt: str) -> str:
+    """The task block ``render_task`` builds for a prompt with no context."""
+    return f"{TASK_START}\n{prompt}\n{TASK_END}"
+
+
+class _SpyMixin:
+    """Keeps every task ``_thinking_done`` sees in ``self.tasks``."""
+
+    def _thinking_done(self, task: Any) -> bool:
+        self.tasks.append(task)
+        return super()._thinking_done(task)
+
+
+class SpyPlanAsk(_SpyMixin, PlanAskAgent):
+    pass
+
+
+class SpySelfAsk(_SpyMixin, SelfAskAgent):
+    pass
+
+
+def spy_planask_agent(responses: list[Any], **kwargs: Any) -> SpyPlanAsk:
+    agent = make_planask_agent(responses, cls=SpyPlanAsk, **kwargs)
+    agent.tasks = []
+    return agent
+
+
+def spy_selfask_agent(responses: list[Any], **kwargs: Any) -> SpySelfAsk:
+    agent = make_selfask_agent(responses, cls=SpySelfAsk, **kwargs)
+    agent.tasks = []
+    return agent
+
+
 def engine_calls(agent: Any) -> list[list[dict[str, str]]]:
     return agent._llm_engine.calls
 
