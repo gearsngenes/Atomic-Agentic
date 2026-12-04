@@ -121,6 +121,8 @@ RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 #   question in the last message while thinking).
 # - agents/selfask.py: THINKING_INSTRUCTIONS_PRECEDENCE (between its fixed
 #   preamble and the user's thinking-instructions frame).
+# - agents/selfask.py: SELF_ASK_PROMPT, SELF_ASK_STOP_EARLY_SECTION and the three
+#   remaining-questions lines.
 THINKING_DIRECTIVE = (
     "Think about the USER TASK PROMPT as preparation for the final reply, not "
     "the reply itself. Build on the THOUGHTS above, if there are any."
@@ -163,6 +165,21 @@ THINKING_INSTRUCTIONS_PRECEDENCE = (
 )
 """One line between an ask agent's fixed thinking preamble and the user's
 ``USER-DEFINED THINKING INSTRUCTIONS`` frame."""
+
+# PLACEHOLDER wording (P8): replaced by the reviewed text in P8b; names and format fields are final.
+SELF_ASK_PROMPT = (
+    "You answer questions that help prepare for the USER TASK. Do not complete "
+    "the task itself. Each turn ends with one question, labeled QUESTION:. "
+    "Reply with one JSON object: response, your answer to that question, and, "
+    "unless told it is the last question, followup, the next question to ask "
+    "yourself."
+)
+SELF_ASK_STOP_EARLY_SECTION = (
+    "followup may be null when no further question is needed."
+)
+SELF_ASK_REMAINING_LINE = "Questions remaining after this one: {remaining}."
+SELF_ASK_AT_MOST_REMAINING_LINE = "At most {remaining} more questions after this one."
+SELF_ASK_LAST_QUESTION_LINE = "This is the last question. Reply with response only."
 
 # =============================================================================
 # Instruction defaults
@@ -541,6 +558,11 @@ __all__ = [
     "PLAN_ASK_PROMPT",
     "STOP_EARLY_PROMPT_SECTION",
     "THINKING_INSTRUCTIONS_PRECEDENCE",
+    "SELF_ASK_PROMPT",
+    "SELF_ASK_STOP_EARLY_SECTION",
+    "SELF_ASK_REMAINING_LINE",
+    "SELF_ASK_AT_MOST_REMAINING_LINE",
+    "SELF_ASK_LAST_QUESTION_LINE",
     # Instruction defaults
     "DEFAULT_INSTRUCTIONS",
     "DEFAULT_THINKING_INSTRUCTIONS",

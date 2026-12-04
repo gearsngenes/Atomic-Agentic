@@ -346,14 +346,13 @@ class SelfAskTask(ThinkingTask):
 
     Fields
     ------
-    next_question : str | None
-        The question the next thinking round answers. ``pre_process`` seeds it
-        from the agent's opening question before the first ``think``; each
-        thinking round replaces it with the model's followup. ``None`` means no
-        question is pending: not yet seeded, or (under ``stop_early``) the model
-        ended thinking. The two meanings are safe to share only because
-        ``pre_process`` always seeds before the first ``think`` and the agent's
-        ``_thinking_done`` also checks the round count; revisit in P8.
+    next_question : str
+        The question the next thinking round answers; ``""`` means no question
+        is pending. ``pre_process`` seeds it from the agent's opening question
+        before the first ``think``; each round replaces it with the model's
+        followup, or ``""`` when thinking ends (a null or blank followup under
+        ``stop_early``, or the last round). Empty by default, and empty when
+        ``thinking_rounds`` is 0 at pre-process time.
 
     thinking_instructions : str
         The user's thinking instructions, rendered once per invoke by the
@@ -361,5 +360,5 @@ class SelfAskTask(ThinkingTask):
         is 0 at pre-process time. The thinking system message reads it; nothing
         else writes it.
     """
-    next_question: Optional[str] = None
+    next_question: str = ""
     thinking_instructions: str = ""
