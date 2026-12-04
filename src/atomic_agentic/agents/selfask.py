@@ -91,9 +91,10 @@ class SelfAskAgent(ThinkingAgent):
         Parameters
         ----------
         opening_question : str | Callable | AtomicInvokable
-            Required, no default. The question of round 1. A string becomes a
-            prompt template, so its ``{placeholder}``s become agent inputs; its
-            rendered result is checked each invoke by a later pass.
+            The question of round 1; defaults to ``"{opening_question}"``, so
+            the caller passes the opener as the ``opening_question`` input.
+            A string becomes a prompt template, so its ``{placeholder}``s become
+            agent inputs; its rendered result must be a non-blank ``str``.
         thinking_instructions : str | Callable | AtomicInvokable
             As on ``PlanAskAgent``; defaults to ``DEFAULT_ASK_THINKING_INSTRUCTIONS``.
         thinking_rounds : int
