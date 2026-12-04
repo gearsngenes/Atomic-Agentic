@@ -6,6 +6,7 @@ from .thinking import ThinkingAgent
 from .scratchpad import ScratchpadAgent
 from .planact import PlanActAgent
 from .planask import PlanAskAgent
+from .selfask import SelfAskAgent
 
 __all__ = ["Agent",
            "BasicAgent",
@@ -15,4 +16,5 @@ __all__ = ["Agent",
            "ScratchpadAgent",
            "PlanActAgent",
            "PlanAskAgent",
+           "SelfAskAgent",
            ]

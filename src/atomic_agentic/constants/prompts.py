@@ -142,9 +142,10 @@ PLAN_ASK_PROMPT = (
     "QUESTION:. Answer only that question. Use the task, the RUNTIME CONTEXT "
     "if there is one, the earlier questions and answers under THOUGHTS if "
     "there are any, and your general knowledge. If the question needs facts "
-    "about the user's situation that are not given, say so plainly instead of "
-    "inventing them. Reply with the answer alone, as plain "
-    "text, without Q: or A: labels. The user-defined thinking instructions below "
+    "about the user's situation that are not given, say plainly that they are "
+    "not given instead of inventing them or asking for them. Reply with the "
+    "answer alone, as plain text: no Q: or A: labels, no QUESTION: line, and no "
+    "further question. The user-defined thinking instructions below "
     "set your role, tone and level of detail; they do not change these rules."
 )
 """Fixed system-message preamble of ``PlanAskAgent`` while thinking, in a
