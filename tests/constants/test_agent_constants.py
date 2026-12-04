@@ -108,6 +108,8 @@ class TestFrameSubjects:
             "STEPS",
             "TOOL-CALLING INSTRUCTIONS",
             "AVAILABLE TOOLS",
+            "PLAN-ASK INSTRUCTIONS",
+            "SELF-ASK INSTRUCTIONS",
             "USER-DEFINED INSTRUCTIONS",
             "USER-DEFINED THINKING INSTRUCTIONS",
         )

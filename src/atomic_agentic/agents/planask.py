@@ -43,7 +43,8 @@ class PlanAskAgent(ThinkingAgent):
     strings; a list or tuple is shorthand for a fixed supplier, wrapped at
     construction. ``thinking_instructions`` is the user's part of the thinking
     system message, as on ``ScratchpadAgent``: it follows the fixed
-    ``PLAN_ASK_PROMPT`` in a ``USER-DEFINED THINKING INSTRUCTIONS`` frame, and is
+    ``PLAN_ASK_PROMPT`` (itself in a ``PLAN-ASK INSTRUCTIONS`` frame), in a
+    ``USER-DEFINED THINKING INSTRUCTIONS`` frame, and is
     skipped when the plan is empty. Each question is the last message while
     thinking, as ``QUESTION: <question>``. The thinker does not see
     ``instructions``. Answers are stripped and otherwise kept as written.
@@ -290,13 +291,14 @@ class PlanAskAgent(ThinkingAgent):
     def _render_system_message(self, task: PlanAskTask) -> list[dict[str, str]]:
         """
         1. thinking finished: the inherited (instructions) message
-        2. otherwise ``PLAN_ASK_PROMPT``, a blank line, then the thinking
-           instructions in their ``USER-DEFINED THINKING INSTRUCTIONS`` frame
+        2. otherwise ``PLAN_ASK_PROMPT`` in a ``PLAN-ASK INSTRUCTIONS`` frame, a
+           blank line, then the thinking instructions in their
+           ``USER-DEFINED THINKING INSTRUCTIONS`` frame
         """
         if task.thinking_complete:
             return super()._render_system_message(task)
         content = (
-            PLAN_ASK_PROMPT
+            frame_content(PLAN_ASK_PROMPT, "PLAN-ASK INSTRUCTIONS")
             + "\n\n"
             + frame_content(task.thinking_instructions, "USER-DEFINED THINKING INSTRUCTIONS")
         )

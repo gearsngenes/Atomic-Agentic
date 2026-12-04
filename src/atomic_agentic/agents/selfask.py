@@ -26,7 +26,6 @@ from ..constants.prompts import (
     SELF_ASK_AT_MOST_REMAINING_LINE,
     SELF_ASK_LAST_QUESTION_LINE,
     SELF_ASK_PROMPT,
-    SELF_ASK_REMAINING_LINE,
     SELF_ASK_STOP_EARLY_SECTION,
     THINKING_INSTRUCTIONS_PRECEDENCE,
 )
@@ -298,22 +297,22 @@ class SelfAskAgent(ThinkingAgent):
 
     def _render_thinking_directive(self, task: SelfAskTask) -> str:
         """
-        The remaining-questions line, then the pending question under its label.
+        The pending question under its label, last; a budget line above it when
+        one applies.
 
         ``remaining = thinking_rounds - len(task.thoughts) - 1`` (questions after this
-        one): ``<= 0`` gives ``SELF_ASK_LAST_QUESTION_LINE``; otherwise
-        ``SELF_ASK_AT_MOST_REMAINING_LINE`` under ``stop_early`` or
-        ``SELF_ASK_REMAINING_LINE``, each ``.format(remaining=remaining)``. The
-        question is concatenated after the label, never formatted.
+        one): ``<= 0`` gives ``SELF_ASK_LAST_QUESTION_LINE``; otherwise, under
+        ``stop_early`` only, ``SELF_ASK_AT_MOST_REMAINING_LINE.format(remaining=...)``.
+        Without ``stop_early`` a non-final round has no line. The question is
+        concatenated after the label, never formatted.
         """
+        question = QUESTION_LABEL + " " + task.next_question
         remaining = self._thinking_rounds - len(task.thoughts) - 1
         if remaining <= 0:
-            line = SELF_ASK_LAST_QUESTION_LINE
-        elif self._stop_early:
-            line = SELF_ASK_AT_MOST_REMAINING_LINE.format(remaining=remaining)
-        else:
-            line = SELF_ASK_REMAINING_LINE.format(remaining=remaining)
-        return line + "\n" + QUESTION_LABEL + " " + task.next_question
+            return SELF_ASK_LAST_QUESTION_LINE + "\n" + question
+        if self._stop_early:
+            return SELF_ASK_AT_MOST_REMAINING_LINE.format(remaining=remaining) + "\n" + question
+        return question
 
     # ------------------------------------------------------------------ #
     # Rendering
@@ -383,19 +382,24 @@ class SelfAskAgent(ThinkingAgent):
     def _render_system_message(self, task: SelfAskTask) -> list[dict[str, str]]:
         """
         1. thinking finished: the inherited (instructions) message
-        2. otherwise, joined by blank lines: ``SELF_ASK_PROMPT``; under
-           ``stop_early``, ``SELF_ASK_STOP_EARLY_SECTION``;
-           ``THINKING_INSTRUCTIONS_PRECEDENCE``; the thinking instructions in their
-           ``USER-DEFINED THINKING INSTRUCTIONS`` frame
+        2. otherwise two sections joined by a blank line: ``SELF_ASK_PROMPT``
+           (plus ``SELF_ASK_STOP_EARLY_SECTION`` under ``stop_early``, after a
+           blank line) in a ``SELF-ASK INSTRUCTIONS`` frame; then
+           ``THINKING_INSTRUCTIONS_PRECEDENCE``, a newline and the thinking
+           instructions in their ``USER-DEFINED THINKING INSTRUCTIONS`` frame
         """
         if task.thinking_complete:
             return super()._render_system_message(task)
-        parts = [SELF_ASK_PROMPT]
+        fixed = SELF_ASK_PROMPT
         if self._stop_early:
-            parts.append(SELF_ASK_STOP_EARLY_SECTION)
-        parts.append(THINKING_INSTRUCTIONS_PRECEDENCE)
-        parts.append(frame_content(task.thinking_instructions, "USER-DEFINED THINKING INSTRUCTIONS"))
-        return [{"role": "system", "content": "\n\n".join(parts)}]
+            fixed += "\n\n" + SELF_ASK_STOP_EARLY_SECTION
+        sections = [
+            frame_content(fixed, "SELF-ASK INSTRUCTIONS"),
+            THINKING_INSTRUCTIONS_PRECEDENCE
+            + "\n"
+            + frame_content(task.thinking_instructions, "USER-DEFINED THINKING INSTRUCTIONS"),
+        ]
+        return [{"role": "system", "content": "\n\n".join(sections)}]
 
     # ------------------------------------------------------------------ #
     # Serialization

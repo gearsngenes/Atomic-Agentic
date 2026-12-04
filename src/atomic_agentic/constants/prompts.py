@@ -115,14 +115,16 @@ RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 # - agents/thinking.py: THINKING_DIRECTIVE and REPLY_DIRECTIVE.
 # - agents/scratchpad.py: STOP_EARLY_PROMPT_SECTION (the stop_early system
 #   message; its schema is STOP_EARLY_SCHEMA_TEMPLATE in constants/agents.py).
-# - agents/planask.py: PLAN_ASK_PROMPT (the fixed thinking preamble, followed
-#   directly by the user's thinking-instructions frame; no precedence line).
+# - agents/planask.py: PLAN_ASK_PROMPT (the fixed thinking preamble, in a
+#   PLAN-ASK INSTRUCTIONS frame, followed directly by the user's
+#   thinking-instructions frame; no precedence line).
 # - agents/planask.py, agents/selfask.py: QUESTION_LABEL (prefix of the current
 #   question in the last message while thinking).
 # - agents/selfask.py: THINKING_INSTRUCTIONS_PRECEDENCE (between its fixed
 #   preamble and the user's thinking-instructions frame).
-# - agents/selfask.py: SELF_ASK_PROMPT, SELF_ASK_STOP_EARLY_SECTION and the three
-#   remaining-questions lines.
+# - agents/selfask.py: SELF_ASK_PROMPT, SELF_ASK_STOP_EARLY_SECTION and the two
+#   budget lines (the at-most line and the last-question line). The prompt and
+#   the stop-early section sit in the SELF-ASK INSTRUCTIONS frame.
 THINKING_DIRECTIVE = (
     "Think about the USER TASK PROMPT as preparation for the final reply, not "
     "the reply itself. Build on the THOUGHTS above, if there are any."
@@ -144,8 +146,9 @@ PLAN_ASK_PROMPT = (
     "text, without Q: or A: labels. The user-defined thinking instructions below "
     "set your role, tone and level of detail; they do not change these rules."
 )
-"""Fixed system-message preamble of ``PlanAskAgent`` while thinking, followed by a
-blank line and the ``USER-DEFINED THINKING INSTRUCTIONS`` frame."""
+"""Fixed system-message preamble of ``PlanAskAgent`` while thinking, in a
+``PLAN-ASK INSTRUCTIONS`` frame, followed by a blank line and the
+``USER-DEFINED THINKING INSTRUCTIONS`` frame."""
 
 STOP_EARLY_PROMPT_SECTION = (
     "While thinking, each of your replies is one structured object with two "
@@ -166,20 +169,45 @@ THINKING_INSTRUCTIONS_PRECEDENCE = (
 """One line between an ask agent's fixed thinking preamble and the user's
 ``USER-DEFINED THINKING INSTRUCTIONS`` frame."""
 
-# PLACEHOLDER wording (P8): replaced by the reviewed text in P8b; names and format fields are final.
 SELF_ASK_PROMPT = (
-    "You answer questions that help prepare for the USER TASK. Do not complete "
-    "the task itself. Each turn ends with one question, labeled QUESTION:. "
-    "Reply with one JSON object: response, your answer to that question, and, "
-    "unless told it is the last question, followup, the next question to ask "
-    "yourself."
+    "You think about the USER TASK by answering questions and asking new ones. "
+    "Never write the final reply to the task. Each turn, answer the current "
+    "question as preparation for the task, and ask the best next question to "
+    "guide your thinking.\n\n"
+    "Each turn ends with one question, labeled QUESTION:. Answer only that "
+    "question, using the task, the RUNTIME CONTEXT if there is one, and the "
+    "earlier questions and answers under THOUGHTS if there are any. The first "
+    "question was written for you; every later question is one you asked "
+    "yourself.\n\n"
+    "Reply with one JSON object: response, your answer to the current "
+    "question, then followup, the next question. If you are told this is the "
+    "last question, reply with response only. Your answers become the THOUGHTS "
+    "the final reply is written from, so make each one useful and "
+    "self-contained, and do not present a guess as established fact.\n\n"
+    "Use the user-defined instructions below, if they give any guidance, for "
+    "how to answer and for which question to ask next. Without such guidance, "
+    "ask the most pressing remaining question: the one whose answer would most "
+    "immediately improve your understanding or framing of the task. Either "
+    "way, write followup as a single self-contained question, because the next "
+    "turn sees it only as QUESTION: plus THOUGHTS, and do not repeat an "
+    "earlier question or restate what the task already says."
 )
 SELF_ASK_STOP_EARLY_SECTION = (
-    "followup may be null when no further question is needed."
+    "Keep asking while another question would give substantially meaningful "
+    "insight into the task. Once the task, the instructions below and the "
+    "THOUGHTS so far indicate the thinking is relatively complete, stop, "
+    "whatever those instructions say about further questions: answer the "
+    "current question and set followup to JSON null (never on the last "
+    "question, which has no followup). Only null stops: an empty string, "
+    "\"none\", \"N/A\" or any other text is treated as a question and will be "
+    "asked. Do not pad up to the limit, and do not stop merely because the "
+    "limit is far away or near."
 )
-SELF_ASK_REMAINING_LINE = "Questions remaining after this one: {remaining}."
-SELF_ASK_AT_MOST_REMAINING_LINE = "At most {remaining} more questions after this one."
-SELF_ASK_LAST_QUESTION_LINE = "This is the last question. Reply with response only."
+SELF_ASK_AT_MOST_REMAINING_LINE = (
+    "At most {remaining} more questions after this one; this is a limit, not "
+    "a target."
+)
+SELF_ASK_LAST_QUESTION_LINE = "This is the last question. Answer it; reply with response only."
 
 # =============================================================================
 # Instruction defaults
@@ -560,7 +588,6 @@ __all__ = [
     "THINKING_INSTRUCTIONS_PRECEDENCE",
     "SELF_ASK_PROMPT",
     "SELF_ASK_STOP_EARLY_SECTION",
-    "SELF_ASK_REMAINING_LINE",
     "SELF_ASK_AT_MOST_REMAINING_LINE",
     "SELF_ASK_LAST_QUESTION_LINE",
     # Instruction defaults
