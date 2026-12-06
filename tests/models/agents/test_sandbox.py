@@ -211,6 +211,30 @@ class TestStatementStrict:
         assert None not in SandboxProfile.BASE_ATTRS
 
 
+class TestToDict:
+    def test_sorted_builtins_and_empty_extras(self) -> None:
+        assert SandboxProfile(builtins=["len", "abs"]).to_dict() == {
+            "builtins": ["abs", "len"],
+            "extra_attrs": {},
+        }
+
+    def test_extras_keyed_by_label_and_ordered(self) -> None:
+        profile = SandboxProfile(
+            builtins=["len"],
+            extra_attrs={_NoDefault: ["name"], None: ["zeta", "alpha"], str: ["format"]},
+        )
+
+        d = profile.to_dict()
+
+        assert list(d["extra_attrs"]) == sorted(d["extra_attrs"])
+        assert d["extra_attrs"]["str"] == ["format"]  # a builtin type keeps its bare name
+        assert d["extra_attrs"]["None"] == ["alpha", "zeta"]
+        assert d["extra_attrs"][f"{_NoDefault.__module__}.{_NoDefault.__qualname__}"] == ["name"]
+
+    def test_the_class_floor_is_not_included(self) -> None:
+        assert STATEMENT_STRICT.to_dict()["extra_attrs"] == {}
+
+
 class TestExports:
     def test_names_import_from_package(self) -> None:
         import atomic_agentic.models.agents as pkg

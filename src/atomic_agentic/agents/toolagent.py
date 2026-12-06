@@ -42,6 +42,7 @@ from .base import Agent
 from ..models.agents.statement_models import Statement
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
+from ..models.agents.sandbox import SandboxProfile
 from ..models.agents.tasks import AgentTask, ToolAgentTask
 from ..exceptions import (
     AgentInvocationError,
@@ -80,7 +81,10 @@ class ToolAgent(Agent, ABC):
       property; every registry call goes through it
       (``agent.toolbox.register_tool(...)``, ``name in agent.toolbox``). Tools
       are keyed by ``name``, never the dotted ``full_name``; the box rejects
-      names a statement could never reach.
+      names a statement could never reach. The box also holds the family's
+      sandbox profile (the class variable ``SANDBOX_PROFILE``) and swaps in
+      changed copies through its own mutators; the class profile is never
+      mutated.
     - ``instructions`` (construction-time only, read-only property returning
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
@@ -131,6 +135,12 @@ class ToolAgent(Agent, ABC):
     #: What the model is told when a draft is rejected; each family sets it
     #: from ``constants/prompts.py``. ``{issues}`` is filled by ``_reject_draft``.
     _REJECTION_NOTICE: ClassVar[str]
+    #: The sandbox level (the builtins and attribute names a statement may use).
+    #: A concrete family must set it; there is no default, so an omission
+    #: surfaces as an ``AttributeError`` when the toolbox is built. Shared by
+    #: every agent of the class and never mutated: ``agent.toolbox`` swaps in
+    #: changed copies of it.
+    SANDBOX_PROFILE: ClassVar[SandboxProfile]
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
 
     def __init__(
@@ -205,7 +215,7 @@ class ToolAgent(Agent, ABC):
             records_window=records_window,
         )
 
-        self._toolbox = ToolBox(tools)  # a duplicate name in the seed batch raises
+        self._toolbox = ToolBox(self.SANDBOX_PROFILE, tools)  # a duplicate name in the seed batch raises
 
         if type(regeneration_limit) is not int or regeneration_limit < 0:
             raise ToolAgentError(
@@ -556,9 +566,6 @@ class ToolAgent(Agent, ABC):
             "instructions": (
                 None if self._instructions is None else self._instructions.to_dict()
             ),
-            "tools": {
-                name: tool.to_dict()
-                for name, tool in self._toolbox.items()
-            },
+            "toolbox": self._toolbox.to_dict(),
         })
         return d

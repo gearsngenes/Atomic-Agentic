@@ -69,6 +69,7 @@ from ..exceptions import BlackboardParseError, ToolAgentError
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
+from ..models.agents.sandbox import STATEMENT_STRICT
 from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, ToolAgentRecord
 from ..models.agents.tasks import ReActTask
@@ -98,6 +99,7 @@ class ReActAgent(ToolAgent):
     _TASK_CLS = ReActTask
     TOOL_INSTRUCTIONS = REACTOR_PROMPT
     _REJECTION_NOTICE = STATEMENT_REJECTION_NOTICE
+    SANDBOX_PROFILE = STATEMENT_STRICT
 
     def __init__(
         self,

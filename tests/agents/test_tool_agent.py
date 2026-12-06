@@ -9,6 +9,7 @@ import pytest
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolbox import ToolBox
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
@@ -479,7 +480,7 @@ class TestToolRegistration:
         assert isinstance(agent.toolbox, ToolBox)
         assert agent.toolbox is agent.toolbox and "add" in agent.toolbox
         with pytest.raises(AttributeError):
-            agent.toolbox = ToolBox()  # type: ignore[misc]
+            agent.toolbox = ToolBox(STATEMENT_STRICT)  # type: ignore[misc]
 
     def test_dispatch_tools_is_the_toolbox_plus_the_two_dispatchers(self) -> None:
         agent = make_stub_tool_agent(tools=[add])
@@ -1157,16 +1158,49 @@ class TestToolAgentToDict:
         for removed in ("tool_calls_limit", "fail_fast", "tool_concurrency_limit"):
             assert removed not in d
 
-    def test_to_dict_includes_tools_mapping(self) -> None:
+    def test_to_dict_includes_the_toolbox_snapshot(self) -> None:
         agent = make_stub_tool_agent()
         agent.toolbox.register_tool(add)
 
         d = agent.to_dict()
 
-        assert set(d["tools"]) == {"add"}
+        assert set(d["toolbox"]["tools"]) == {"add"}
 
     def test_to_dict_has_no_constants_key(self) -> None:
         assert "constants" not in make_stub_tool_agent().to_dict()
+
+
+class TestSandboxProfile:
+    def test_a_subclass_without_a_profile_fails_when_the_toolbox_is_built(self) -> None:
+        namespace: dict[str, Any] = {hook: (lambda self, task: task) for hook in _HOOKS}
+        no_profile = type(ToolAgent)("_NoProfile", (ToolAgent,), namespace)
+
+        with pytest.raises(AttributeError, match="SANDBOX_PROFILE"):
+            no_profile(name="a", description="d", llm_engine=FakeLLMEngine([]))
+
+    def test_both_families_use_the_statement_level(self) -> None:
+        assert PlanActAgent.SANDBOX_PROFILE is STATEMENT_STRICT
+        assert ReActAgent.SANDBOX_PROFILE is STATEMENT_STRICT
+
+    def test_the_toolbox_starts_with_the_class_profile(self) -> None:
+        assert make_stub_tool_agent().toolbox.sandbox_profile is StubToolAgent.SANDBOX_PROFILE
+
+    def test_a_mutation_stays_on_that_agents_toolbox(self) -> None:
+        first, second = make_stub_tool_agent(), make_stub_tool_agent()
+
+        first.toolbox.revoke_builtins(["print"])
+
+        assert "print" not in first.toolbox.sandbox_profile.builtins
+        assert "print" in second.toolbox.sandbox_profile.builtins
+        assert "print" in StubToolAgent.SANDBOX_PROFILE.builtins
+
+    def test_to_dict_reports_the_profile_and_follows_a_mutation(self) -> None:
+        agent = make_stub_tool_agent()
+        assert agent.to_dict()["toolbox"]["sandbox_profile"] == STATEMENT_STRICT.to_dict()
+
+        agent.toolbox.allow_builtins(["vars"])
+
+        assert "vars" in agent.to_dict()["toolbox"]["sandbox_profile"]["builtins"]
 
 
 def _statement(source: str, agent: ToolAgent) -> Any:

@@ -9,21 +9,32 @@ go through ``register_tool``/``register_tools``, which pick the duplicate
 handling per call (``name_collision_policy``: ``"raise"`` (default), ``"skip"``
 or ``"replace"``).
 
-Every name is checked with ``check_script_tool_name``: a name a statement could
-never reach (a parser sentinel or an allowed Python builtin)
-is rejected before anything is added.
+A box also holds a ``SandboxProfile`` (the builtins and attribute names a
+statement may use), passed at construction by the owning agent class. The
+profile is immutable and shared: the four mutators (``allow_builtins``,
+``revoke_builtins``, ``allow_attrs``, ``revoke_attrs``) never change it, they
+swap a changed copy into this box only, so one agent's change cannot reach
+another's. Every mutator validates through the profile's own rules and raises
+before swapping, so a failure changes nothing. Attribute additions never
+include the class floor, which can never be revoked.
+
+Every name is checked with ``check_script_tool_name`` against the profile's
+current builtins: a name a statement could never reach (a parser sentinel or a
+current builtin) is rejected before anything is added.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import ClassVar, Literal, Optional
+from dataclasses import replace
+from typing import Any, ClassVar, Literal, Optional
 
 from ..adapters import to_tool, to_tools
 from ..a2a import A2AClientHub
 from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
+from ..models.agents.sandbox import SandboxProfile
 from ..utils.core import normalize_name_key
 from ..utils.script import check_script_tool_name
 
@@ -35,8 +46,13 @@ class ToolBox(Mapping[str, AtomicInvokable]):
 
     _COLLISION_POLICIES: ClassVar[tuple[str, ...]] = ("raise", "skip", "replace")
 
-    def __init__(self, tools: Optional[Iterable[_ToolSource]] = None) -> None:
+    def __init__(
+        self,
+        sandbox_profile: SandboxProfile,
+        tools: Optional[Iterable[_ToolSource]] = None,
+    ) -> None:
         """An empty box, or one seeded with ``tools`` under the ``"raise"`` policy."""
+        self._profile = sandbox_profile
         self._tools: dict[str, AtomicInvokable] = {}
         if tools is not None:
             self.register_tools(list(tools))
@@ -99,7 +115,8 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         unwrapped.
 
         1. Convert the whole batch (hubs expanded).
-        2. Check every candidate name with ``check_script_tool_name``.
+        2. Check every candidate name with ``check_script_tool_name`` against
+           the current profile's builtins.
         3. A duplicate name inside the batch raises, whatever the policy.
         4. Against the existing tools: ``"raise"`` raises, ``"skip"`` leaves the
            existing tool and reports it, ``"replace"`` overwrites.
@@ -119,7 +136,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
 
         candidates: list[tuple[str, AtomicInvokable]] = []
         for invokable in converted:
-            check_script_tool_name(invokable.name)
+            check_script_tool_name(invokable.name, self._profile.builtins)
             candidates.append((invokable.name, invokable))
 
         seen: set[str] = set()
@@ -155,6 +172,104 @@ class ToolBox(Mapping[str, AtomicInvokable]):
     def clear_tools(self) -> None:
         """Remove every tool."""
         self._tools.clear()
+
+    # ------------------------------------------------------------------ #
+    # Sandbox
+    # ------------------------------------------------------------------ #
+    @property
+    def sandbox_profile(self) -> SandboxProfile:
+        """The profile in force: the one passed at construction until a mutator
+        swaps in a changed copy. Read-only; the mutators are the whole API."""
+        return self._profile
+
+    def allow_builtins(self, names: Iterable[str]) -> None:
+        """
+        Add builtins beyond the profile's (a no-op for names already allowed).
+
+        1. Validate through the profile's rules (real builtins, identifiers,
+           no leading ``_``; a bare ``str`` is a ``TypeError``).
+        2. A name that is a registered tool raises ``ValueError`` (the tool
+           would become unreachable).
+        3. Swap in the changed profile.
+        """
+        added = replace(self._profile, builtins=names).builtins
+        clash = sorted(n for n in added if n in self)
+        if clash:
+            raise ValueError(f"ToolBox: builtin name(s) already registered as tools: {', '.join(clash)}.")
+        self._profile = replace(self._profile, builtins=self._profile.builtins | added)
+
+    def revoke_builtins(self, names: Iterable[str]) -> None:
+        """
+        Remove builtins, the profile's defaults included.
+
+        1. Validate through the profile's rules.
+        2. A name that is not currently allowed raises ``ValueError``.
+        3. Swap in the changed profile.
+        """
+        removing = replace(self._profile, builtins=names).builtins
+        absent = sorted(removing - self._profile.builtins)
+        if absent:
+            raise ValueError(f"ToolBox: not currently allowed builtins: {', '.join(absent)}.")
+        self._profile = replace(self._profile, builtins=self._profile.builtins - removing)
+
+    def allow_attrs(self, type_: type | None, names: Iterable[str]) -> None:
+        """
+        Add attribute names (methods or data attributes) for ``type_``;
+        ``None`` addresses the unknown-type box.
+
+        1. Validate through the profile's rules; names already in the class
+           floor are not recorded.
+        2. Nothing left: return. Otherwise swap in the changed profile.
+        """
+        floor = type(self._profile).BASE_ATTRS.get(type_, frozenset())
+        added = self._checked_attrs(type_, names) - floor
+        if not added:
+            return
+        current = self._profile.extra_attrs.get(type_, frozenset())
+        self._profile = replace(
+            self._profile, extra_attrs={**self._profile.extra_attrs, type_: current | added}
+        )
+
+    def revoke_attrs(self, type_: type | None, names: Optional[Iterable[str]] = None) -> None:
+        """
+        Remove added attribute names only; ``names=None`` removes every
+        addition for ``type_`` (a no-op when there is none).
+
+        1. Validate through the profile's rules.
+        2. A floor name raises ``ValueError`` (the floor cannot be dropped,
+           even if the profile's own extras repeat it); so does a name that
+           was never added.
+        3. Swap in the changed profile, dropping the key once it is empty.
+        """
+        floor = type(self._profile).BASE_ATTRS.get(type_, frozenset())
+        current = self._profile.extra_attrs.get(type_, frozenset())
+        removing = current - floor if names is None else self._checked_attrs(type_, names)
+        in_floor = sorted(removing & floor)
+        if in_floor:
+            raise ValueError(f"ToolBox: class-floor attribute(s) cannot be revoked: {', '.join(in_floor)}.")
+        never_added = sorted(removing - current)
+        if never_added:
+            raise ValueError(f"ToolBox: attribute(s) were never added: {', '.join(never_added)}.")
+        if not removing:
+            return
+        extras = {**self._profile.extra_attrs, type_: current - removing}
+        if not extras[type_]:
+            del extras[type_]
+        self._profile = replace(self._profile, extra_attrs=extras)
+
+    def _checked_attrs(self, type_: type | None, names: Iterable[str]) -> frozenset[str]:
+        """Names for ``type_`` normalized by the profile's own validation (raises before any swap)."""
+        return replace(self._profile, builtins=(), extra_attrs={type_: names}).extra_attrs[type_]
+
+    # ------------------------------------------------------------------ #
+    # Snapshot
+    # ------------------------------------------------------------------ #
+    def to_dict(self) -> dict[str, Any]:
+        """Debugging snapshot: each registered tool's snapshot by name, and the profile in force."""
+        return {
+            "tools": {name: tool.to_dict() for name, tool in self._tools.items()},
+            "sandbox_profile": self._profile.to_dict(),
+        }
 
     # ------------------------------------------------------------------ #
     # Rendering

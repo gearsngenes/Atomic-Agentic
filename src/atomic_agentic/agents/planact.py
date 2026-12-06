@@ -69,6 +69,7 @@ from ..constants.prompts import (
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
+from ..models.agents.sandbox import STATEMENT_STRICT
 from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
@@ -119,6 +120,7 @@ class PlanActAgent(ToolAgent):
     result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
     TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
     _REJECTION_NOTICE = PLAN_REJECTION_NOTICE
+    SANDBOX_PROFILE = STATEMENT_STRICT
 
     def __init__(
         self,

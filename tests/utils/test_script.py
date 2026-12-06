@@ -5,7 +5,7 @@ import ast
 import pytest
 
 from atomic_agentic.agents.tools import builtin_call_tool
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ALLOWED_PY_BUILTINS, ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
@@ -466,19 +466,31 @@ class TestDispatchInputs:
 
 class TestToolNameAndContextChecks:
     def test_registrable_name_passes(self) -> None:
-        check_script_tool_name("add")
+        check_script_tool_name("add", ALLOWED_PY_BUILTINS)
 
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len"])
     def test_sentinel_and_builtin_names_are_rejected(self, name: str) -> None:
         with pytest.raises(ToolRegistrationError):
-            check_script_tool_name(name)
+            check_script_tool_name(name, ALLOWED_PY_BUILTINS)
+
+    def test_custom_builtins_decide_which_names_collide(self) -> None:
+        custom = frozenset({"foo"})
+
+        with pytest.raises(ToolRegistrationError):
+            check_script_tool_name("foo", custom)
+        check_script_tool_name("len", custom)  # not one of this sandbox's builtins
+
+    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS])
+    def test_sentinels_are_reserved_whatever_the_builtins(self, name: str) -> None:
+        with pytest.raises(ToolRegistrationError):
+            check_script_tool_name(name, frozenset())
 
     def test_context_clashes_name_only_tool_ids(self) -> None:
         assert script_context_clashes(["class", "add", "ok"], {"add"}) == ["add"]
 
     @pytest.mark.parametrize("name", ["state", "_x", "__x__"])
     def test_state_and_underscore_names_pass(self, name: str) -> None:
-        check_script_tool_name(name)
+        check_script_tool_name(name, ALLOWED_PY_BUILTINS)
 
 
 def _stmt(kind: str, target, *steps: Step) -> Statement:

@@ -522,17 +522,18 @@ def dispatch_inputs(
     return tool._args_kwargs_to_dict(*positional, **keyword)
 
 
-def check_script_tool_name(name: str) -> None:
+def check_script_tool_name(name: str, builtins: Collection[str]) -> None:
     """Raise ``ToolRegistrationError`` for a tool name script source cannot
-    reach: a parser sentinel or an allowed Python builtin. Keywords never
-    arrive here; the invokable name door rejects them."""
+    reach: a parser sentinel or one of ``builtins`` (the sandbox's current
+    builtin names). Keywords never arrive here; the invokable name door
+    rejects them."""
     if name in (PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS):
         raise ToolRegistrationError(
             f"tool name {name!r} is reserved for the parser's own "
             "sentinel tool names and cannot be used as a registered "
             "tool name."
         )
-    if name in ALLOWED_PY_BUILTINS:
+    if name in builtins:
         raise ToolRegistrationError(
             f"tool name {name!r} collides with a real Python builtin "
             "of the same name -- a tool with this name would be "

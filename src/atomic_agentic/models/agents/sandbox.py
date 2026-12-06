@@ -12,8 +12,9 @@ from every table by construction. Data attributes (``result.name``,
 gate reads the table, so a data name is validated and stored but does not yet
 change what a read allows.
 
-The toolbox holds one profile for its life and owns the live, effective table
-(floor + profile extras + runtime additions). A profile is immutable and shareable across agents. It is not hashable (its
+A toolbox holds one profile and swaps in changed copies (it never mutates a
+profile); the effective table (floor + extras) will be a derived property of
+the profile (2a-3). A profile is immutable and shareable across agents. It is not hashable (its
 read-only mappings are not); nothing needs to hash one.
 """
 
@@ -24,7 +25,7 @@ import inspect
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from ...constants.agents import ALLOWED_ATTR_METHODS, ALLOWED_PY_BUILTINS
 
@@ -78,6 +79,15 @@ def _check_attr_table(
     return checked
 
 
+def _type_label(owner: type | None) -> str:
+    """A snapshot key: ``"None"`` for the box, the bare qualname for a builtin type, else ``module.qualname``."""
+    if owner is None:
+        return "None"
+    if owner.__module__ == "builtins":
+        return owner.__qualname__
+    return f"{owner.__module__}.{owner.__qualname__}"
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxProfile:
     """
@@ -110,6 +120,11 @@ class SandboxProfile:
 
         object.__setattr__(self, "builtins", names)
         object.__setattr__(self, "extra_attrs", MappingProxyType(extras))
+
+    def to_dict(self) -> dict[str, Any]:
+        """Debugging snapshot of this profile's own data (not the class floor); never used to rebuild one."""
+        extras = {_type_label(owner): sorted(names) for owner, names in self.extra_attrs.items()}
+        return {"builtins": sorted(self.builtins), "extra_attrs": dict(sorted(extras.items()))}
 
 
 STATEMENT_STRICT = SandboxProfile(builtins=ALLOWED_PY_BUILTINS)

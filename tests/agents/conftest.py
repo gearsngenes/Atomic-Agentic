@@ -15,6 +15,7 @@ from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, ToolResult
 from ..fake_engines import FakeLLMEngine
@@ -286,6 +287,7 @@ class StubToolAgent(ToolAgent):
     frame hooks; a test may reassign them between renders."""
 
     _TASK_CLS = ToolAgentTask
+    SANDBOX_PROFILE = STATEMENT_STRICT
     _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 
     def __init__(

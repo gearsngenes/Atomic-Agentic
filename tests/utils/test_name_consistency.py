@@ -18,6 +18,7 @@ from a2a.types import Message, Role, TaskState, TaskStatusUpdateEvent
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.agents.toolbox import ToolBox
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.constants.a2a_sdk import SKILL_ROUTING_KEY
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.conversations import Conversation
@@ -105,20 +106,20 @@ class TestConversationDoors:
 
 class TestToolBoxLookups:
     def test_decomposed_spelling_matches_a_composed_tool(self) -> None:
-        box = ToolBox([_tool_named(COMP)])
+        box = ToolBox(STATEMENT_STRICT, [_tool_named(COMP)])
 
         assert box[DEC] is box[COMP]
         assert DEC in box
         assert box.get(DEC) is box[COMP]
 
     def test_remove_tool_by_decomposed_spelling(self) -> None:
-        box = ToolBox([_tool_named(COMP)])
+        box = ToolBox(STATEMENT_STRICT, [_tool_named(COMP)])
 
         assert box.remove_tool(DEC) is True
         assert len(box) == 0
 
     def test_non_str_is_not_in_the_box(self) -> None:
-        box = ToolBox([_tool_named(COMP)])
+        box = ToolBox(STATEMENT_STRICT, [_tool_named(COMP)])
 
         assert 5 not in box
         with pytest.raises(KeyError):
