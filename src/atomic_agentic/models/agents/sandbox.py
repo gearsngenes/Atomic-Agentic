@@ -13,9 +13,10 @@ gate reads the table, so a data name is validated and stored but does not yet
 change what a read allows.
 
 A toolbox holds one profile and swaps in changed copies (it never mutates a
-profile); the effective table (floor + extras) will be a derived property of
-the profile (2a-3). A profile is immutable and shareable across agents. It is not hashable (its
-read-only mappings are not); nothing needs to hash one.
+profile). The effective table (floor + extras) is derived on read: ``attr_table``
+for the typed entries and ``unknown_attrs`` for the box. A profile is
+immutable and shareable across agents. It is not hashable (its read-only
+mappings are not); nothing needs to hash one.
 """
 
 from __future__ import annotations
@@ -120,6 +121,27 @@ class SandboxProfile:
 
         object.__setattr__(self, "builtins", names)
         object.__setattr__(self, "extra_attrs", MappingProxyType(extras))
+
+    @property
+    def attr_table(self) -> Mapping[type, frozenset[str]]:
+        """
+        The effective attribute table: the class floor plus this profile's
+        extras, read-only. The ``None`` key is never in it (see ``unknown_attrs``).
+
+        1. Start from ``type(self).BASE_ATTRS``.
+        2. Union each typed key of ``extra_attrs`` into that type's set.
+        3. Return a read-only view of the result.
+        """
+        merged = dict(type(self).BASE_ATTRS)
+        for owner, names in self.extra_attrs.items():
+            if owner is not None:
+                merged[owner] = merged.get(owner, frozenset()) | names
+        return MappingProxyType(merged)
+
+    @property
+    def unknown_attrs(self) -> frozenset[str]:
+        """Names allowed on a value whose type has no entry: the ``None`` extras, else empty."""
+        return self.extra_attrs.get(None, frozenset())
 
     def to_dict(self) -> dict[str, Any]:
         """Debugging snapshot of this profile's own data (not the class floor); never used to rebuild one."""

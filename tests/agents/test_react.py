@@ -499,6 +499,18 @@ class TestReActVetAndBudget:
 # --------------------------------------------------------------------------- #
 # Execution failure
 # --------------------------------------------------------------------------- #
+class TestReActVetProfile:
+    def test_a_method_allowed_on_one_toolbox_does_not_reach_another_agent(self) -> None:
+        agent, other = make_react_agent([]), make_react_agent([])
+        source = "z = 'ab'.zfill(5)"
+
+        assert isinstance(agent._vet(source, new_task(agent)), str)
+        agent.toolbox.allow_attrs(str, ["zfill"])
+
+        assert isinstance(agent._vet(source, new_task(agent)), Statement)
+        assert isinstance(other._vet(source, new_task(other)), str)
+
+
 class TestReActExecutionFailure:
     def test_failure_is_recorded_whole_and_the_run_continues(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "return 1"], record_enabled=True)

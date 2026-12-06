@@ -19,6 +19,7 @@ import pytest
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
@@ -50,7 +51,7 @@ def sources(batches: list[list[Statement]]) -> list[list[str]]:
 
 
 def run(agent: PlanActAgent, source: str) -> list[Statement]:
-    statements, _ = compile_statements(source, limit=None)
+    statements, _ = compile_statements(source, STATEMENT_STRICT, limit=None)
     return [run_statement(s, {}, agent._dispatch_tools) for s in statements]
 
 
@@ -1059,6 +1060,18 @@ class TestPlanActVet:
     def test_no_limit_means_no_budget_check(self) -> None:
         agent = make_planact_agent([])
         assert isinstance(agent._vet("a = add(1, 2)\nb = add(a, 1)", new_task(agent)), list)
+
+
+class TestPlanActVetProfile:
+    def test_a_method_allowed_on_one_toolbox_does_not_reach_another_agent(self) -> None:
+        agent, other = make_planact_agent([]), make_planact_agent([])
+        source = "z = 'ab'.zfill(5)"
+
+        assert isinstance(agent._vet(source, new_task(agent)), str)
+        agent.toolbox.allow_attrs(str, ["zfill"])
+
+        assert isinstance(agent._vet(source, new_task(agent)), list)
+        assert isinstance(other._vet(source, new_task(other)), str)
 
 
 class TestPlanActCommit:

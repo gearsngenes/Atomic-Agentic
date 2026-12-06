@@ -211,6 +211,40 @@ class TestStatementStrict:
         assert None not in SandboxProfile.BASE_ATTRS
 
 
+class TestEffectiveTable:
+    def test_no_extras_is_the_floor_and_an_empty_box(self) -> None:
+        profile = SandboxProfile(builtins=["len"])
+        assert dict(profile.attr_table) == dict(SandboxProfile.BASE_ATTRS)
+        assert profile.unknown_attrs == frozenset()
+
+    def test_extras_merge_into_a_floor_type_and_add_a_new_type(self) -> None:
+        profile = SandboxProfile(builtins=["len"], extra_attrs={str: ["zfill"], _NoDefault: ["name"]})
+        table = profile.attr_table
+        assert table[str] == SandboxProfile.BASE_ATTRS[str] | {"zfill"}
+        assert table[_NoDefault] == frozenset({"name"})
+        assert table[int] == SandboxProfile.BASE_ATTRS[int]
+        assert "zfill" not in SandboxProfile.BASE_ATTRS[str]
+
+    def test_the_none_extras_are_only_the_box(self) -> None:
+        profile = SandboxProfile(builtins=["len"], extra_attrs={None: ["status"]})
+        assert profile.unknown_attrs == frozenset({"status"})
+        assert None not in profile.attr_table
+
+    def test_the_table_is_read_only_and_holds_frozensets(self) -> None:
+        table = SandboxProfile(builtins=["len"], extra_attrs={str: ["zfill"]}).attr_table
+        with pytest.raises(TypeError):
+            table[int] = frozenset()  # type: ignore[index]
+        assert all(isinstance(names, frozenset) for names in table.values())
+
+    def test_a_subclass_merges_against_its_own_floor(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class Narrow(SandboxProfile):
+            BASE_ATTRS: ClassVar = {str: frozenset({"strip"})}
+
+        table = Narrow(builtins=["len"], extra_attrs={str: ["zfill"]}).attr_table
+        assert dict(table) == {str: frozenset({"strip", "zfill"})}
+
+
 class TestToDict:
     def test_sorted_builtins_and_empty_extras(self) -> None:
         assert SandboxProfile(builtins=["len", "abs"]).to_dict() == {

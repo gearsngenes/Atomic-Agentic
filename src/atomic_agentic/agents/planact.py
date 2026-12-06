@@ -354,7 +354,7 @@ class PlanActAgent(ToolAgent):
         # RULE: a parse error rejects the draft
         try:
             statements, _ = compile_statements(
-                raw_text, limit=None,
+                raw_text, self._toolbox.sandbox_profile, limit=None,
                 start_ordinal=len(task.completed) + len(task.failed_statements),
             )
         except BlackboardParseError as e:

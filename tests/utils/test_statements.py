@@ -6,6 +6,7 @@ Uses a scripted tool set (plain ``Tool``s over small functions); no model calls.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 import pytest
 
@@ -13,6 +14,7 @@ from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
 from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import (
     async_run_statement,
@@ -59,12 +61,12 @@ TOOLS = {**TOOLBOX, PY_BUILTIN_ALIAS: builtin_call_tool, ATTR_CALL_ALIAS: attr_c
 
 
 def one(text: str):
-    statements, _ = compile_statements(text, limit=1)
+    statements, _ = compile_statements(text, STATEMENT_STRICT, limit=1)
     return statements[0]
 
 
 def plan(text: str):
-    statements, _ = compile_statements(text, limit=None)
+    statements, _ = compile_statements(text, STATEMENT_STRICT, limit=None)
     return statements
 
 
@@ -103,28 +105,35 @@ def test_builtin_and_method_calls_are_tool_steps():
 
 
 def test_limit_one_keeps_the_first_statement_and_counts_dropped():
-    statements, dropped = compile_statements("a = add(1, 2)\nb = add(3, 4)\nreturn b", limit=1)
+    statements, dropped = compile_statements("a = add(1, 2)\nb = add(3, 4)\nreturn b", STATEMENT_STRICT, limit=1)
     assert len(statements) == 1 and statements[0].source == "a = add(1, 2)"
     assert dropped == 2
 
 
 def test_plan_mode_keeps_every_statement_with_its_source_and_ordinal():
-    statements, dropped = compile_statements("a = add(1, 2)\nb = add(a, 4)\nreturn b", limit=None, start_ordinal=5)
+    statements, dropped = compile_statements("a = add(1, 2)\nb = add(a, 4)\nreturn b", STATEMENT_STRICT, limit=None, start_ordinal=5)
     assert dropped == 0
     assert [s.ordinal for s in statements] == [5, 6, 7]
     assert [s.source for s in statements] == ["a = add(1, 2)", "b = add(a, 4)", "return b"]
 
 
+@pytest.mark.parametrize("limit", [1, None])
+def test_the_profile_reaches_the_parser(limit):
+    narrowed = dataclasses.replace(STATEMENT_STRICT, builtins=STATEMENT_STRICT.builtins - {"len"})
+    statements, _ = compile_statements("n = len(s)", narrowed, limit=limit)
+    assert statements[0].steps[-1].tool == "len"
+
+
 def test_parse_errors_raise():
     with pytest.raises(BlackboardParseError):
-        compile_statements("for x in y: pass", limit=1)
+        compile_statements("for x in y: pass", STATEMENT_STRICT, limit=1)
     with pytest.raises(BlackboardParseError):
-        compile_statements("x = a or b", limit=1)
+        compile_statements("x = a or b", STATEMENT_STRICT, limit=1)
 
 
 def test_bad_limit_raises():
     with pytest.raises(ValueError):
-        compile_statements("x = 1", limit=2)
+        compile_statements("x = 1", STATEMENT_STRICT, limit=2)
 
 
 # ----------------------------------------------------------------------- #

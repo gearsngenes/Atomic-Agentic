@@ -1070,7 +1070,7 @@ class TestContextNamesAcrossDoors:
         assert list(task.context) == [COMP]
         assert task.context[COMP].value == "from-input"
 
-        statements, _ = compile_statements(f"answer = {DEC}", limit=1)
+        statements, _ = compile_statements(f"answer = {DEC}", STATEMENT_STRICT, limit=1)
         issues = check_statements(
             statements, agent.toolbox, frozenset(task.context), frozenset()
         )
@@ -1205,7 +1205,7 @@ class TestSandboxProfile:
 
 def _statement(source: str, agent: ToolAgent) -> Any:
     """Compile one statement and run it against the agent's own tools."""
-    statement = compile_statements(source, limit=1)[0][0]
+    statement = compile_statements(source, STATEMENT_STRICT, limit=1)[0][0]
     return run_statement(statement, {}, agent._dispatch_tools)
 
 

@@ -271,7 +271,7 @@ class ReActAgent(ToolAgent):
         # RULE: a parse error rejects the draft
         try:
             statements, dropped = compile_statements(
-                raw_text, limit=1, start_ordinal=task.statements_used,
+                raw_text, self._toolbox.sandbox_profile, limit=1, start_ordinal=task.statements_used,
             )
         except BlackboardParseError as e:
             return str(e)

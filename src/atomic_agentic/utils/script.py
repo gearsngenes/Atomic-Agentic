@@ -6,11 +6,9 @@ from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..constants.agents import (
-    ALLOWED_ATTR_METHODS,
     MUTATING_ATTR_METHODS,
     ATTR_CALL_ALIAS,
     DUNDER_ATTRIBUTE_PATTERN,
-    ALLOWED_PY_BUILTINS,
     KWARGS_UNPACK_KEY,
     PY_BUILTIN_ALIAS,
     SUB_NAME_PREFIX,
@@ -27,6 +25,7 @@ from .agents import (
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
+    from ..models.agents.sandbox import SandboxProfile
 
 __all__ = [
     "parse_statement",
@@ -44,6 +43,7 @@ __all__ = [
 def _process_call_args(
     call_node: ast.Call,
     *,
+    profile: SandboxProfile,
     counter: list[int],
     start_index: int,
     hoisted: list[Step],
@@ -72,7 +72,8 @@ def _process_call_args(
     for arg_node in call_node.args:
         if isinstance(arg_node, ast.Starred):
             inner = _hoist_calls(
-                arg_node.value, counter=counter, start_index=start_index, hoisted=hoisted
+                arg_node.value, profile=profile, counter=counter,
+                start_index=start_index, hoisted=hoisted,
             )
             deps = extract_identifiers(inner)
             if not deps:
@@ -87,7 +88,8 @@ def _process_call_args(
             continue
 
         processed = _hoist_calls(
-            arg_node, counter=counter, start_index=start_index, hoisted=hoisted
+            arg_node, profile=profile, counter=counter,
+            start_index=start_index, hoisted=hoisted,
         )
         deps = extract_identifiers(processed)
         if not deps:
@@ -104,7 +106,8 @@ def _process_call_args(
     seen_unpack = False
     for kw in call_node.keywords:
         processed_value = _hoist_calls(
-            kw.value, counter=counter, start_index=start_index, hoisted=hoisted
+            kw.value, profile=profile, counter=counter,
+            start_index=start_index, hoisted=hoisted,
         )
         if kw.arg is None:
             if seen_unpack:
@@ -133,6 +136,7 @@ def _process_call_args(
 def _build_call_step(
     call_node: ast.Call,
     *,
+    profile: SandboxProfile,
     name: Optional[str],
     counter: list[int],
     start_index: int,
@@ -157,6 +161,8 @@ def _build_call_step(
     an embedded call (``x.y.method1()`` inside
     ``x.y.method1().z.method2()``) gets hoisted into its own prior step
     first, recursively, to any depth.
+
+    ``profile`` supplies the builtin names and the method names a call may use.
     """
     if isinstance(call_node.func, ast.Attribute):
         method_name = call_node.func.attr
@@ -165,13 +171,16 @@ def _build_call_step(
                 f"dunder (double-underscore) attribute access is not permitted: "
                 f"{ast.unparse(call_node.func)!r}."
             )
-        if not any(method_name in methods for methods in ALLOWED_ATTR_METHODS.values()):
+        # A name known to any type or to the unknown-type box passes; which
+        # type it is allowed on is the run-time gate's check.
+        if not any(method_name in names for names in (*profile.attr_table.values(), profile.unknown_attrs)):
             raise BlackboardParseError(
                 f"method {method_name!r} is not an allowed method call: "
                 f"{ast.unparse(call_node.func)!r}."
             )
         obj_expr = _hoist_calls(
-            call_node.func.value, counter=counter, start_index=start_index, hoisted=hoisted
+            call_node.func.value, profile=profile, counter=counter,
+            start_index=start_index, hoisted=hoisted,
         )
         # Same dependency-free dry-run validation every other argument
         # category gets in _process_call_args -- without this, a guaranteed-
@@ -188,7 +197,8 @@ def _build_call_step(
                     f"expression that failed to evaluate: {e!r}"
                 ) from e
         positional, keyword = _process_call_args(
-            call_node, counter=counter, start_index=start_index, hoisted=hoisted
+            call_node, profile=profile, counter=counter,
+            start_index=start_index, hoisted=hoisted,
         )
         return Step(
             kind="tool",
@@ -207,13 +217,14 @@ def _build_call_step(
     reject_unsupported_forms(call_node.func)
     tool_name = ast.unparse(call_node.func)
     positional, keyword = _process_call_args(
-        call_node, counter=counter, start_index=start_index, hoisted=hoisted
+        call_node, profile=profile, counter=counter,
+        start_index=start_index, hoisted=hoisted,
     )
-    # An allowed builtin dispatches through PY_BUILTIN_ALIAS with its name
-    # spliced in as the leading argument. A registered tool cannot share a
-    # name with an allowed builtin (check_script_tool_name), so there
+    # One of the profile's builtins dispatches through PY_BUILTIN_ALIAS with
+    # its name spliced in as the leading argument. A registered tool cannot
+    # share a name with a current builtin (check_script_tool_name), so there
     # is no precedence rule to apply.
-    if tool_name in ALLOWED_PY_BUILTINS:
+    if tool_name in profile.builtins:
         return Step(
             kind="tool", tool=PY_BUILTIN_ALIAS, name=name,
             args=(tool_name, *positional), kwargs=keyword,
@@ -241,6 +252,7 @@ def _reject_await(node: ast.expr) -> None:
 def _hoist_calls(
     node: ast.expr,
     *,
+    profile: SandboxProfile,
     counter: list[int],
     start_index: int,
     hoisted: list[Step],
@@ -281,6 +293,7 @@ def _hoist_calls(
         hoisted.append(
             _build_call_step(
                 call_node,
+                profile=profile,
                 name=hoisted_identifier,
                 counter=counter,
                 start_index=start_index,
@@ -306,7 +319,9 @@ def _hoist_calls(
     return _CallHoister().visit(node)
 
 
-def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> Statement:
+def parse_statement(
+    source: str, profile: SandboxProfile, *, ordinal: int = 0, start_index: int = 0,
+) -> Statement:
     """
     Parse one raw generated statement string into a ``Statement``: any
     auto-hoisted steps first (in discovery/post-order), the statement's own
@@ -318,6 +333,9 @@ def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> S
     ``target`` (nothing can reference either by name). An own step is a tool
     step when the statement's value is a call, else an eval step carrying the
     expression as ``args[0]``.
+
+    ``profile`` is the sandbox the statement is parsed for (its builtins and
+    method names).
 
     ``start_index`` keeps ``_SUB_N`` names unique across the statements of one
     generation: pass the running count of steps already emitted.
@@ -350,7 +368,9 @@ def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> S
         )
 
     def eval_step(expr: ast.expr, what: str) -> Step:
-        processed = _hoist_calls(expr, counter=counter, start_index=start_index, hoisted=hoisted)
+        processed = _hoist_calls(
+            expr, profile=profile, counter=counter, start_index=start_index, hoisted=hoisted
+        )
         if not extract_identifiers(processed):
             try:
                 evaluate_expr(processed, {})
@@ -379,7 +399,8 @@ def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> S
     # need a name for, still run and logged as a real statement.
     if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
         own = _build_call_step(
-            stmt.value, name=None, counter=counter, start_index=start_index, hoisted=hoisted
+            stmt.value, profile=profile, name=None, counter=counter,
+            start_index=start_index, hoisted=hoisted,
         )
         return build("call", None, own)
 
@@ -418,7 +439,8 @@ def parse_statement(source: str, *, ordinal: int = 0, start_index: int = 0) -> S
         # A call on the right: its own step is that call (plain tool,
         # builtin or method), shared with the bare-call shape above.
         own = _build_call_step(
-            rhs, name=None, counter=counter, start_index=start_index, hoisted=hoisted
+            rhs, profile=profile, name=None, counter=counter,
+            start_index=start_index, hoisted=hoisted,
         )
         return build("assign", identifier, own)
 
@@ -452,11 +474,11 @@ _MSG_NO_TERNARY = (
 
 
 def parse_first_statement(
-    raw_text: str, *, ordinal: int = 0, start_index: int = 0,
+    raw_text: str, profile: SandboxProfile, *, ordinal: int = 0, start_index: int = 0,
 ) -> tuple[Statement, int]:
     """
-    Parse one generation into the ``Statement`` of its FIRST statement. Raises
-    ``BlackboardParseError`` for every rejection.
+    Parse one generation into the ``Statement`` of its FIRST statement, for
+    the sandbox ``profile``. Raises ``BlackboardParseError`` for every rejection.
 
     Returns ``(statement, dropped)``: ``dropped`` is how many later statements
     were ignored.
@@ -494,7 +516,9 @@ def parse_first_statement(
         if isinstance(node, ast.IfExp):
             raise BlackboardParseError(_MSG_NO_TERNARY)
 
-    statement = parse_statement(ast.unparse(first), ordinal=ordinal, start_index=start_index)
+    statement = parse_statement(
+        ast.unparse(first), profile, ordinal=ordinal, start_index=start_index
+    )
     _compile_gate([first])
     return statement, dropped
 
@@ -549,12 +573,14 @@ def script_context_clashes(names: Iterable[str], tool_ids: Collection[str]) -> l
     return sorted(n for n in names if n in tool_ids)
 
 
-def parse_generation(raw_text: str, *, start_ordinal: int = 0) -> list[Statement]:
+def parse_generation(
+    raw_text: str, profile: SandboxProfile, *, start_ordinal: int = 0,
+) -> list[Statement]:
     """
     Parse one whole generation (a fresh plan, or a repair-triggered
     continuation -- both use this same grammar; there is no separate
     "continuation mode") into its ``Statement``s, ordinals from
-    ``start_ordinal``.
+    ``start_ordinal``, for the sandbox ``profile``.
 
     The entire generation is parsed statement by statement, with two special
     any-position cases: a bare string-literal statement (a reasoning note --
@@ -615,6 +641,7 @@ def parse_generation(raw_text: str, *, start_ordinal: int = 0) -> list[Statement
         try:
             statement = parse_statement(
                 ast.unparse(node),
+                profile,
                 ordinal=start_ordinal + len(statements),
                 start_index=hoist_index,
             )

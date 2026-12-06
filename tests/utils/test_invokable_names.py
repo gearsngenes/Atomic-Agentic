@@ -7,6 +7,7 @@ import pytest
 
 from atomic_agentic.adapters.toolification import to_tool
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import compile_statements, run_statement
@@ -88,7 +89,7 @@ class TestTelugu:
         agent = make_stub_tool_agent(tools=[tool])
         assert COMP in agent.toolbox
         for spelling in (COMP, DEC):
-            statement = compile_statements(f"r = {spelling}(1, 2)", limit=1)[0][0]
+            statement = compile_statements(f"r = {spelling}(1, 2)", STATEMENT_STRICT, limit=1)[0][0]
             assert run_statement(statement, {}, agent._dispatch_tools) is not None
 
     def test_telugu_parameter_name_on_a_callable_tool(self):

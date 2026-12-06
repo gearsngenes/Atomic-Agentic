@@ -39,6 +39,7 @@ from .script import (
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
+    from ..models.agents.sandbox import SandboxProfile
 
 __all__ = [
     "compile_statements",
@@ -57,18 +58,19 @@ __all__ = [
 # Compile
 # --------------------------------------------------------------------------- #
 def compile_statements(
-    raw_text: str, *, limit: Optional[int], start_ordinal: int = 0,
+    raw_text: str, profile: SandboxProfile, *, limit: Optional[int], start_ordinal: int = 0,
 ) -> tuple[list[Statement], int]:
     """
-    Parse a generation into ``Statement``s. ``limit=1`` keeps only the first
-    statement (the rest are dropped unparsed); ``limit=None`` keeps them all.
+    Parse a generation into ``Statement``s for the sandbox ``profile``.
+    ``limit=1`` keeps only the first statement (the rest are dropped
+    unparsed); ``limit=None`` keeps them all.
     Returns ``(statements, dropped)`` where ``dropped`` counts the ignored
     later statements. Raises ``BlackboardParseError`` for every rejection.
     """
     if limit is None:
-        return parse_generation(raw_text, start_ordinal=start_ordinal), 0
+        return parse_generation(raw_text, profile, start_ordinal=start_ordinal), 0
     if limit == 1:
-        statement, dropped = parse_first_statement(raw_text, ordinal=start_ordinal)
+        statement, dropped = parse_first_statement(raw_text, profile, ordinal=start_ordinal)
         return [statement], dropped
     raise ValueError(f"compile_statements: limit must be 1 or None; got {limit!r}.")
 

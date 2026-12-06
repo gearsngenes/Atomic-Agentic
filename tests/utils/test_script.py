@@ -7,18 +7,31 @@ import pytest
 from atomic_agentic.agents.tools import builtin_call_tool
 from atomic_agentic.constants.agents import ALLOWED_PY_BUILTINS, ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
+from atomic_agentic.models.agents import STATEMENT_STRICT
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import extract_identifiers
 from atomic_agentic.utils.script import (
     check_script_tool_name,
     dispatch_inputs,
-    parse_first_statement,
-    parse_generation,
-    parse_statement,
+    parse_first_statement as _parse_first_statement,
+    parse_generation as _parse_generation,
+    parse_statement as _parse_statement,
     script_context_clashes,
     validate_references,
 )
+
+
+def parse_statement(source: str, profile=STATEMENT_STRICT, **kw):
+    return _parse_statement(source, profile, **kw)
+
+
+def parse_first_statement(raw_text: str, profile=STATEMENT_STRICT, **kw):
+    return _parse_first_statement(raw_text, profile, **kw)
+
+
+def parse_generation(raw_text: str, profile=STATEMENT_STRICT, **kw):
+    return _parse_generation(raw_text, profile, **kw)
 
 
 def _name(identifier: str) -> ast.Name:
@@ -629,3 +642,69 @@ class TestValidateReferencesMutatorsOnReadonly:
         for setup in ("c = ro.copy()", "c = list(ro)", "c = ro.split(',')"):
             issues = self._check(setup + "\nc.append(1)")
             assert all("mutating" not in i for i in issues), setup
+
+
+class TestParserReadsProfile:
+    @staticmethod
+    def _profile(*, builtins=None, extra_attrs=None):
+        import dataclasses
+
+        changes = {}
+        if builtins is not None:
+            changes["builtins"] = builtins
+        if extra_attrs is not None:
+            changes["extra_attrs"] = extra_attrs
+        return dataclasses.replace(STATEMENT_STRICT, **changes)
+
+    def test_a_revoked_builtin_parses_as_a_plain_tool_call(self) -> None:
+        profile = self._profile(builtins=STATEMENT_STRICT.builtins - {"len"})
+
+        assert _own(parse_statement("n = len(s)", profile)).tool == "len"
+        assert _own(parse_statement("n = len(s)")).tool == PY_BUILTIN_ALIAS
+
+    def test_an_added_builtin_parses_as_a_builtin_step(self) -> None:
+        profile = self._profile(builtins=STATEMENT_STRICT.builtins | {"vars"})
+
+        step = _own(parse_statement("v = vars(x)", profile))
+
+        assert step.tool == PY_BUILTIN_ALIAS and step.args[0] == "vars"
+        assert _own(parse_statement("v = vars(x)")).tool == "vars"
+
+    def test_a_method_added_for_a_type_passes_the_preflight(self) -> None:
+        profile = self._profile(extra_attrs={str: ["zfill"]})
+
+        assert _own(parse_statement("z = s.zfill(5)", profile)).tool == ATTR_CALL_ALIAS
+        with pytest.raises(BlackboardParseError, match="not an allowed method call"):
+            parse_statement("z = s.zfill(5)")
+
+    def test_a_method_in_the_unknown_box_passes_and_an_unlisted_one_does_not(self) -> None:
+        profile = self._profile(extra_attrs={None: ["status"]})
+
+        assert _own(parse_statement("z = r.status()", profile)).tool == ATTR_CALL_ALIAS
+        with pytest.raises(BlackboardParseError, match="not an allowed method call"):
+            parse_statement("z = r.other()", profile)
+
+    def test_the_profile_reaches_a_nested_call(self) -> None:
+        profile = self._profile(builtins=STATEMENT_STRICT.builtins - {"len"}, extra_attrs={str: ["zfill"]})
+
+        statement = parse_statement("n = add(len(s), s.zfill(3))", profile)
+
+        tools = [step.tool for step in statement.steps]
+        assert tools == ["len", ATTR_CALL_ALIAS, "add"]
+
+    def test_the_profile_reaches_first_statement_and_generation(self) -> None:
+        profile = self._profile(extra_attrs={str: ["zfill"]})
+
+        first, _ = parse_first_statement("z = s.zfill(5)", profile)
+        statements = parse_generation("a = s.zfill(5)\nreturn a", profile)
+
+        assert _own(first).tool == ATTR_CALL_ALIAS
+        assert _own(statements[0]).tool == ATTR_CALL_ALIAS
+        with pytest.raises(BlackboardParseError, match="zfill"):
+            parse_generation("a = s.zfill(5)")
+
+    def test_a_dunder_method_is_still_rejected(self) -> None:
+        profile = self._profile(extra_attrs={None: ["status"]})
+
+        with pytest.raises(BlackboardParseError, match="dunder"):
+            parse_statement("z = s.__len__()", profile)
