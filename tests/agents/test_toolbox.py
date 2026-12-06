@@ -385,3 +385,56 @@ class TestToolBoxToDict:
         box.allow_attrs(str, ["format"])
 
         assert box.to_dict()["sandbox_profile"]["extra_attrs"] == {"str": ["format"]}
+
+
+class TestDispatchTools:
+    def test_is_the_tools_plus_the_two_gates_under_their_reserved_names(self) -> None:
+        box = ToolBox(STATEMENT_STRICT, [add])
+
+        tools = box.dispatch_tools
+
+        assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS}
+        assert tools["add"] is box["add"]
+        assert tools[PY_BUILTIN_ALIAS].name == PY_BUILTIN_ALIAS
+        assert tools[ATTR_CALL_ALIAS].name == ATTR_CALL_ALIAS
+        assert set(box) == {"add"}  # the gates are never registered tools
+
+    def test_the_gates_are_stable_until_the_profile_is_swapped(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        first = box.dispatch_tools
+
+        assert box.dispatch_tools[ATTR_CALL_ALIAS] is first[ATTR_CALL_ALIAS]
+        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is first[PY_BUILTIN_ALIAS]
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda box: box.allow_builtins(["vars"]),
+            lambda box: box.revoke_builtins(["len"]),
+            lambda box: box.allow_attrs(str, ["zfill"]),
+            lambda box: (box.allow_attrs(str, ["zfill"]), box.revoke_attrs(str)),
+        ],
+    )
+    def test_every_mutator_rebuilds_both_gates(self, mutate) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        before = box.dispatch_tools
+
+        mutate(box)
+
+        after = box.dispatch_tools
+        assert after[PY_BUILTIN_ALIAS] is not before[PY_BUILTIN_ALIAS]
+        assert after[ATTR_CALL_ALIAS] is not before[ATTR_CALL_ALIAS]
+
+    def test_a_failed_mutator_leaves_the_gates_alone(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        before = box.dispatch_tools
+
+        with pytest.raises(ValueError):
+            box.revoke_builtins(["not_allowed"])
+
+        assert box.dispatch_tools[ATTR_CALL_ALIAS] is before[ATTR_CALL_ALIAS]
+
+    def test_two_boxes_have_their_own_gates(self) -> None:
+        first, second = ToolBox(STATEMENT_STRICT), ToolBox(STATEMENT_STRICT)
+
+        assert first.dispatch_tools[ATTR_CALL_ALIAS] is not second.dispatch_tools[ATTR_CALL_ALIAS]

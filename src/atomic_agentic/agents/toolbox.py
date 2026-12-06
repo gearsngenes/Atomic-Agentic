@@ -18,6 +18,11 @@ another's. Every mutator validates through the profile's own rules and raises
 before swapping, so a failure changes nothing. Attribute additions never
 include the class floor, which can never be revoked.
 
+The box also owns the two gates that enforce the profile at run time (the
+builtin and method dispatchers, ``agents/tools.py``): every swap goes through
+``_set_profile``, which rebuilds both from the new profile, and ``dispatch_tools``
+returns the registered tools plus those gates under their reserved names.
+
 Every name is checked with ``check_script_tool_name`` against the profile's
 current builtins: a name a statement could never reach (a parser sentinel or a
 current builtin) is rejected before anything is added.
@@ -31,12 +36,14 @@ from typing import Any, ClassVar, Literal, Optional
 
 from ..adapters import to_tool, to_tools
 from ..a2a import A2AClientHub
+from ..constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
 from ..models.agents.sandbox import SandboxProfile
 from ..utils.core import normalize_name_key
 from ..utils.script import check_script_tool_name
+from .tools import make_attr_gate, make_builtin_gate
 
 _ToolSource = AtomicInvokable | Callable | MCPClientHub | A2AClientHub
 
@@ -52,7 +59,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         tools: Optional[Iterable[_ToolSource]] = None,
     ) -> None:
         """An empty box, or one seeded with ``tools`` under the ``"raise"`` policy."""
-        self._profile = sandbox_profile
+        self._set_profile(sandbox_profile)
         self._tools: dict[str, AtomicInvokable] = {}
         if tools is not None:
             self.register_tools(list(tools))
@@ -196,7 +203,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         clash = sorted(n for n in added if n in self)
         if clash:
             raise ValueError(f"ToolBox: builtin name(s) already registered as tools: {', '.join(clash)}.")
-        self._profile = replace(self._profile, builtins=self._profile.builtins | added)
+        self._set_profile(replace(self._profile, builtins=self._profile.builtins | added))
 
     def revoke_builtins(self, names: Iterable[str]) -> None:
         """
@@ -210,7 +217,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         absent = sorted(removing - self._profile.builtins)
         if absent:
             raise ValueError(f"ToolBox: not currently allowed builtins: {', '.join(absent)}.")
-        self._profile = replace(self._profile, builtins=self._profile.builtins - removing)
+        self._set_profile(replace(self._profile, builtins=self._profile.builtins - removing))
 
     def allow_attrs(self, type_: type | None, names: Iterable[str]) -> None:
         """
@@ -220,14 +227,18 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         1. Validate through the profile's rules; names already in the class
            floor are not recorded.
         2. Nothing left: return. Otherwise swap in the changed profile.
+
+        A subclass given its own entry does not inherit its parent's names; to
+        extend them, include the parent's, e.g.
+        ``allow_attrs(MyDict, [*profile.attr_table[dict], "extra"])``.
         """
         floor = type(self._profile).BASE_ATTRS.get(type_, frozenset())
         added = self._checked_attrs(type_, names) - floor
         if not added:
             return
         current = self._profile.extra_attrs.get(type_, frozenset())
-        self._profile = replace(
-            self._profile, extra_attrs={**self._profile.extra_attrs, type_: current | added}
+        self._set_profile(
+            replace(self._profile, extra_attrs={**self._profile.extra_attrs, type_: current | added})
         )
 
     def revoke_attrs(self, type_: type | None, names: Optional[Iterable[str]] = None) -> None:
@@ -255,7 +266,21 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         extras = {**self._profile.extra_attrs, type_: current - removing}
         if not extras[type_]:
             del extras[type_]
-        self._profile = replace(self._profile, extra_attrs=extras)
+        self._set_profile(replace(self._profile, extra_attrs=extras))
+
+    @property
+    def dispatch_tools(self) -> dict[str, AtomicInvokable]:
+        """The tools a statement step can dispatch to: the registered tools plus
+        this box's builtin and method gates under their reserved names. The gates
+        are rebuilt whenever a mutator swaps the profile, so they always enforce
+        the profile in force."""
+        return {**self._tools, PY_BUILTIN_ALIAS: self._builtin_gate, ATTR_CALL_ALIAS: self._attr_gate}
+
+    def _set_profile(self, profile: SandboxProfile) -> None:
+        """The one place the profile changes: store it and rebuild both gates from it."""
+        self._profile = profile
+        self._builtin_gate = make_builtin_gate(profile)
+        self._attr_gate = make_attr_gate(profile)
 
     def _checked_attrs(self, type_: type | None, names: Iterable[str]) -> frozenset[str]:
         """Names for ``type_`` normalized by the profile's own validation (raises before any swap)."""

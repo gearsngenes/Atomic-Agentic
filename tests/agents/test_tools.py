@@ -9,9 +9,11 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
-from atomic_agentic.constants.agents import ALLOWED_ATTR_METHODS
+from atomic_agentic.agents.toolbox import ToolBox
+from atomic_agentic.agents.tools import make_attr_gate, make_builtin_gate
+from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import ToolInvocationError
+from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 
 
 class _Node:
@@ -26,14 +28,24 @@ class _Node:
         return obj
 
 
+_DEFAULT_ATTR_GATE = make_attr_gate(STATEMENT_STRICT)
+_DEFAULT_BUILTIN_GATE = make_builtin_gate(STATEMENT_STRICT)
+
+
+def _attr_on(gate: Any, target: Any, method: str, *args: Any, **kwargs: Any) -> Any:
+    return gate.invoke({"obj": target, "method_name": method, "args": args, "kwargs": kwargs}).result
+
+
+def _builtin_on(gate: Any, name: str, *args: Any, **kwargs: Any) -> Any:
+    return gate.invoke({"name": name, "args": args, "kwargs": kwargs}).result
+
+
 def _attr(target: Any, method: str, *args: Any, **kwargs: Any) -> Any:
-    return attr_call_tool.invoke(
-        {"obj": target, "method_name": method, "args": args, "kwargs": kwargs}
-    ).result
+    return _attr_on(_DEFAULT_ATTR_GATE, target, method, *args, **kwargs)
 
 
 def _builtin(name: str, *args: Any, **kwargs: Any) -> Any:
-    return builtin_call_tool.invoke({"name": name, "args": args, "kwargs": kwargs}).result
+    return _builtin_on(_DEFAULT_BUILTIN_GATE, name, *args, **kwargs)
 
 
 class TestAttrCallTool:
@@ -96,10 +108,11 @@ class TestAttrCallTool:
         with pytest.raises(ToolInvocationError, match="callable arguments"):
             _attr([2, 1], "sort", key=bound)
 
-    def test_method_with_a_keyword_named_obj_dispatches(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setitem(ALLOWED_ATTR_METHODS, _Node, frozenset({"attach"}))
+    def test_method_with_a_keyword_named_obj_dispatches(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        box.allow_attrs(_Node, ["attach"])
 
-        assert _attr(_Node(), "attach", obj=5) == 5
+        assert _attr_on(box.dispatch_tools[ATTR_CALL_ALIAS], _Node(), "attach", obj=5) == 5
 
 
 class TestBuiltinCallTool:
@@ -127,3 +140,120 @@ class TestBuiltinCallTool:
 
     def test_keyword_arguments_dispatch(self) -> None:
         assert _builtin("sorted", [3, 1, 2], reverse=True) == [3, 2, 1]
+
+
+class _Plain:
+    """A type with no table entry."""
+
+    def state(self) -> str:
+        return "class"
+
+
+class _Proxy:
+    """Methods that exist only through ``__getattr__``."""
+
+    def __getattr__(self, name: str) -> Any:
+        return lambda: "proxied"
+
+
+class _MyDict(dict):
+    def extra(self) -> str:
+        return "extra"
+
+
+def _attr_gate(box: ToolBox) -> Any:
+    return box.dispatch_tools[ATTR_CALL_ALIAS]
+
+
+def _builtin_gate(box: ToolBox) -> Any:
+    return box.dispatch_tools[PY_BUILTIN_ALIAS]
+
+
+class TestGatesFollowTheToolBoxProfile:
+    def test_a_revoked_builtin_is_refused_by_the_toolbox_gate(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        assert _builtin_on(_builtin_gate(box), "len", [1]) == 1
+
+        box.revoke_builtins(["len"])
+
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _builtin_on(_builtin_gate(box), "len", [1])
+
+    def test_an_added_builtin_works_through_the_toolbox_gate(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _builtin_on(_builtin_gate(box), "vars", _Plain())
+
+        box.allow_builtins(["vars"])
+
+        assert _builtin_on(_builtin_gate(box), "vars", _Plain()) == {}
+
+    def test_a_method_added_is_per_toolbox(self) -> None:
+        box, other = ToolBox(STATEMENT_STRICT), ToolBox(STATEMENT_STRICT)
+
+        box.allow_attrs(str, ["zfill"])
+
+        assert _attr_on(_attr_gate(box), "ab", "zfill", 5) == "000ab"
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _attr_on(_attr_gate(other), "ab", "zfill", 5)
+
+    def test_a_gate_is_a_snapshot_of_the_profile_it_was_built_from(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        before = _attr_gate(box)
+
+        box.allow_attrs(str, ["zfill"])
+
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _attr_on(before, "ab", "zfill", 5)
+        assert _attr_on(_attr_gate(box), "ab", "zfill", 5) == "000ab"
+
+    def test_the_unknown_box_allows_a_listed_name_off_the_class(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _attr_on(_attr_gate(box), _Plain(), "state")
+
+        box.allow_attrs(None, ["state"])
+        value = _Plain()
+        value.state = lambda: "instance"  # type: ignore[method-assign]
+        gate = _attr_gate(box)
+
+        assert _attr_on(gate, value, "state") == "class"
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _attr_on(gate, value, "other")
+
+    def test_a_method_that_exists_only_through_getattr_is_not_found_in_the_box(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        box.allow_attrs(None, ["run"])
+
+        with pytest.raises(ToolInvocationError):
+            _attr_on(_attr_gate(box), _Proxy(), "run")
+
+    def test_a_subclass_entry_replaces_its_parents(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        assert _attr_on(_attr_gate(box), _MyDict(a=1), "get", "a") == 1
+
+        box.allow_attrs(_MyDict, ["extra"])
+        gate = _attr_gate(box)
+
+        assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _attr_on(gate, _MyDict(a=1), "get", "a")
+
+    def test_a_subclass_entry_composed_from_the_parents_keeps_both(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        box.allow_attrs(_MyDict, [*box.sandbox_profile.attr_table[dict], "extra"])
+        gate = _attr_gate(box)
+
+        assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
+        assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
+
+    def test_revoking_a_subclass_entry_restores_inheritance(self) -> None:
+        box = ToolBox(STATEMENT_STRICT)
+        box.allow_attrs(_MyDict, ["extra"])
+
+        box.revoke_attrs(_MyDict)
+        gate = _attr_gate(box)
+
+        assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
+        with pytest.raises(ToolInvocationError, match="not available here"):
+            _attr_on(gate, _MyDict(a=1), "extra")

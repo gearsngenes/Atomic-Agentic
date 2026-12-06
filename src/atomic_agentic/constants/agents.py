@@ -161,13 +161,13 @@ PY_BUILTIN_ALIAS = "py_builtin"
 """Reserved Step.tool sentinel for a Python builtin call -- a name no real
 registered tool name may ever equal (enforced by utils/script.py's
 check_script_tool_name, which agents/toolbox.py's ToolBox applies). A step
-with this tool dispatches through a real Tool (agents.tools.builtin_call_tool)."""
+with this tool dispatches through the toolbox's builtin gate (agents.tools.make_builtin_gate)."""
 
 ATTR_CALL_ALIAS = "attr_call"
 """Reserved Step.tool sentinel for an attribute/method call
 (`obj.method(...)`) on a value the plan already holds -- same treatment as
-PY_BUILTIN_ALIAS: reserved from real tool names, dispatches through a real
-Tool (agents.tools.attr_call_tool), counts toward tool-call budget
+PY_BUILTIN_ALIAS: reserved from real tool names, dispatches through the toolbox's
+method gate (agents.tools.make_attr_gate), counts toward tool-call budget
 accounting identically to a registered-tool call."""
 
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
@@ -184,7 +184,7 @@ ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
 explicit allowlist of value-in/value-out functions, never a blocklist over
 ``dir(builtins)`` (which also holds ``__loader__``, ``__spec__`` and the like).
 Checked by utils/script.py's _build_call_step (parse-time eligibility) and
-agents/tools.py's call_python_builtin (runtime enforcement -- the authoritative
+the builtin gate made by agents/tools.py's make_builtin_gate (runtime enforcement -- the authoritative
 gate; the parse-time check exists so a real-but-disallowed builtin name gets a
 specific regen-repair message instead of the generic "unregistered tool" one).
 ``type`` is single-argument only (enforced at dispatch)."""
@@ -233,8 +233,8 @@ DUNDER_ATTRIBUTE_PATTERN: re.Pattern[str] = re.compile(r"^__.*__$")
 _INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
 
 # Method calls (`obj.method(...)`) a PlanAct script may make, keyed by the
-# builtin class they belong to. agents.tools._call_attr_method resolves the
-# receiver's most specific class in this table (walking its MRO, so a
+# builtin class they belong to. the method gate made by agents.tools.make_attr_gate resolves the
+# receiver's most specific class in the profile's table (walking its MRO, so a
 # subclass resolves to its nearest table class) and calls the method off
 # that class itself, never off the instance. ``format``/``format_map`` are
 # deliberately absent from ``str`` (format-field syntax can traverse

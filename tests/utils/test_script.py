@@ -4,7 +4,7 @@ import ast
 
 import pytest
 
-from atomic_agentic.agents.tools import builtin_call_tool
+from atomic_agentic.agents.tools import make_builtin_gate
 from atomic_agentic.constants.agents import ALLOWED_PY_BUILTINS, ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
 from atomic_agentic.models.agents import STATEMENT_STRICT
@@ -471,9 +471,10 @@ class TestDispatchInputs:
 
     def test_builtin_step_packs_the_real_arguments(self) -> None:
         step = Step(kind="tool", tool=PY_BUILTIN_ALIAS)
+        gate = make_builtin_gate(STATEMENT_STRICT)
 
-        assert dispatch_inputs(step, builtin_call_tool, ["len", [1]], {}) == (
-            builtin_call_tool._args_kwargs_to_dict("len", ([1],), {})
+        assert dispatch_inputs(step, gate, ["len", [1]], {}) == (
+            gate._args_kwargs_to_dict("len", ([1],), {})
         )
 
 

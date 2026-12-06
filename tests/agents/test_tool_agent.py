@@ -12,11 +12,11 @@ from atomic_agentic.agents.toolbox import ToolBox
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
-from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
 from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import (
     AgentError,
     AgentInvocationError,
+    BlackboardParseError,
     ToolAgentError,
     ToolDefinitionError,
     ToolRegistrationError,
@@ -486,10 +486,11 @@ class TestToolRegistration:
         agent = make_stub_tool_agent(tools=[add])
 
         tools = agent._dispatch_tools
-        assert tools[PY_BUILTIN_ALIAS] is builtin_call_tool
-        assert tools[ATTR_CALL_ALIAS] is attr_call_tool
+        assert tools[PY_BUILTIN_ALIAS].name == PY_BUILTIN_ALIAS
+        assert tools[ATTR_CALL_ALIAS].name == ATTR_CALL_ALIAS
         assert tools["add"] is agent.toolbox["add"]
         assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS}
+        assert tools[PY_BUILTIN_ALIAS] is agent.toolbox.dispatch_tools[PY_BUILTIN_ALIAS]  # the toolbox's own
 
     def test_namespace_reads_the_context_values(self) -> None:
         agent = make_stub_tool_agent()
@@ -1201,6 +1202,24 @@ class TestSandboxProfile:
         agent.toolbox.allow_builtins(["vars"])
 
         assert "vars" in agent.to_dict()["toolbox"]["sandbox_profile"]["builtins"]
+
+    def test_each_agent_has_its_own_gates_and_a_mutation_reaches_only_its_own(self) -> None:
+        first, second = make_stub_tool_agent(), make_stub_tool_agent()
+        assert first._dispatch_tools[ATTR_CALL_ALIAS] is not second._dispatch_tools[ATTR_CALL_ALIAS]
+        assert first._dispatch_tools[PY_BUILTIN_ALIAS] is not second._dispatch_tools[PY_BUILTIN_ALIAS]
+
+        before = first._dispatch_tools[ATTR_CALL_ALIAS]
+        first.toolbox.allow_attrs(str, ["zfill"])
+        assert first._dispatch_tools[ATTR_CALL_ALIAS] is not before  # rebuilt with the new profile
+        source = "r = 'ab'.zfill(5)"
+
+        statement = compile_statements(source, first.toolbox.sandbox_profile, limit=1)[0][0]
+        assert run_statement(statement, {}, first._dispatch_tools).steps[-1].value == "000ab"
+        with pytest.raises(BlackboardParseError):
+            compile_statements(source, second.toolbox.sandbox_profile, limit=1)
+        # a statement parsed for `first` is still refused at run time by `second`'s own gate
+        failed = run_statement(statement, {}, second._dispatch_tools)
+        assert failed.steps[-1].error is not None
 
 
 def _statement(source: str, agent: ToolAgent) -> Any:

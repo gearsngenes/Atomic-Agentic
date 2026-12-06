@@ -48,7 +48,7 @@ from ..exceptions import (
     AgentInvocationError,
     ToolAgentError,
 )
-from ..constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS, TASK_RESULT_PREFIX
+from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     BUILTINS_PREAMBLE,
     DEFAULT_PRE_INVOKE,
@@ -64,7 +64,6 @@ from ..utils.agents import build_usage_report
 from ..utils.rendering import frame_content
 from ..utils.script import script_context_clashes
 from ..utils.statements import render_statements
-from .tools import attr_call_tool, builtin_call_tool
 from .toolbox import ToolBox
 
 
@@ -97,8 +96,8 @@ class ToolAgent(Agent, ABC):
       visible prior turn (``render_turn`` labels the history with the same
       names), then a check that no context name is one a statement could not
       use.
-    - ``_dispatch_tools`` (the toolbox plus the builtin and method dispatchers
-      under their reserved names) and ``_namespace`` (the context's current
+    - ``_dispatch_tools`` (the toolbox's ``dispatch_tools``: its tools plus its
+      builtin and method gates under their reserved names) and ``_namespace`` (the context's current
       values): what a statement runs against.
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
@@ -296,9 +295,9 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     @property
     def _dispatch_tools(self) -> dict[str, AtomicInvokable]:
-        """The tools a statement step can dispatch to: the registered toolbox plus
-        the builtin and method dispatchers under their reserved names."""
-        return {**self._toolbox, PY_BUILTIN_ALIAS: builtin_call_tool, ATTR_CALL_ALIAS: attr_call_tool}
+        """The tools a statement step can dispatch to: the toolbox's tools plus its
+        builtin and method gates under their reserved names."""
+        return self._toolbox.dispatch_tools
 
     @staticmethod
     def _namespace(task: ToolAgentTask) -> dict[str, Any]:

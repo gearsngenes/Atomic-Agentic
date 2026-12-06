@@ -10,7 +10,7 @@ import dataclasses
 
 import pytest
 
-from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
+from atomic_agentic.agents.toolbox import ToolBox
 from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
@@ -57,7 +57,7 @@ TOOLBOX = {
 }
 
 
-TOOLS = {**TOOLBOX, PY_BUILTIN_ALIAS: builtin_call_tool, ATTR_CALL_ALIAS: attr_call_tool}
+TOOLS = {**TOOLBOX, **{k: v for k, v in ToolBox(STATEMENT_STRICT).dispatch_tools.items() if k in (PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS)}}
 
 
 def one(text: str):
