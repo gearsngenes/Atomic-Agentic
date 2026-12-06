@@ -9,6 +9,7 @@ from .conversations import Conversation
 from .statement_models import Statement, Step
 from .context import ContextVariable
 from .thoughts import QAThought
+from .sandbox import SandboxProfile, STATEMENT_STRICT
 from .tasks import (
     AgentTask,
     ToolAgentTask,
@@ -39,4 +40,6 @@ __all__ = [
     "PlanAskTask",
     "SelfAskTask",
     "QAThought",
+    "SandboxProfile",
+    "STATEMENT_STRICT",
 ]
