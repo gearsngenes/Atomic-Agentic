@@ -188,6 +188,17 @@ class TestFamilyPromptContent:
         assert ".value" in prompt and ".result" in prompt
         assert "discarded" in prompt
 
+    @pytest.mark.parametrize(
+        ("prompt", "rule"),
+        [
+            (ONESHOT_PLANNER_PROMPT, "a tool name or any Python builtin name"),
+            (REACTOR_PROMPT, "assigning to a tool or any Python builtin name"),
+        ],
+        ids=["planner", "reactor"],
+    )
+    def test_teaches_builtin_assignment_ban(self, prompt: str, rule: str) -> None:
+        assert rule in " ".join(prompt.split())
+
     def test_reactor_teaches_rounds_budget_and_last_return(self) -> None:
         assert "Statements remaining: R of L" in REACTOR_PROMPT
         assert LAST_STATEMENT_NOTICE.strip() in REACTOR_PROMPT

@@ -292,7 +292,7 @@ class TestReActGenerationRetry:
             "return missing",                       # undefined name
             "x = nonexistent_tool(1)",              # unknown tool
             "x = add(1, zzz=2)",                    # bind mismatch
-            "x = a or b",                           # rejected form
+            "x = 1 if flag else add(1, 2)",       # rejected form
             "for i in y: pass",                     # not a statement form
             "x = (",                                # syntax error
             "add = 3",                              # assignment to a tool name

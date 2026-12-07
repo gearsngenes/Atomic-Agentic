@@ -4,15 +4,17 @@ import ast
 
 import pytest
 
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import (
     build_usage_report,
+    counts_as_call,
     check_call_bindings,
     check_text,
     check_text_list,
     evaluate_expr,
+    is_attr_read,
     resolve_statement_args,
     tool_identity,
 )
@@ -86,7 +88,7 @@ class TestCheckCallBindings:
     def test_builtin_method_eval_and_unregistered_steps_are_skipped(self) -> None:
         statements = [
             _statement(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1), _const(2)), "a"),
-            _statement(_tool_step(ATTR_CALL_ALIAS, _name("x"), "m", _const(1)), "b"),
+            _statement(_tool_step(ATTR_ALIAS, _name("x"), "m", _const(1)), "b"),
             _statement(Step(kind="eval", args=(_const(1),)), "c"),
             _statement(_tool_step("not_registered", _const(1)), "d"),
         ]
@@ -103,11 +105,34 @@ class TestCheckCallBindings:
         assert len(issues) == 1 and issues[0].startswith("statement producing _SUB_0 ")
 
 
+def _read_step() -> Step:
+    return Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None)
+
+
+class TestIsAttrRead:
+    def test_only_an_attr_step_with_no_kwargs_is_a_read(self) -> None:
+        assert is_attr_read(_read_step())
+        assert not is_attr_read(_tool_step(ATTR_ALIAS, _name("x"), "upper"))
+        assert not is_attr_read(_tool_step("add"))
+
+
 class TestToolIdentity:
     def test_registered_builtin_and_method(self) -> None:
         assert tool_identity(_tool_step("add")) == "add"
         assert tool_identity(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))) == "len"
-        assert tool_identity(_tool_step(ATTR_CALL_ALIAS, _name("x"), "upper")) == "upper"
+        assert tool_identity(_tool_step(ATTR_ALIAS, _name("x"), "upper")) == "upper"
+
+    def test_read_step_is_its_attribute_name(self) -> None:
+        assert tool_identity(_read_step()) == "y"
+
+
+class TestCountsAsCall:
+    def test_tool_steps_count_but_reads_and_evals_do_not(self) -> None:
+        assert counts_as_call(_tool_step("add"))
+        assert counts_as_call(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1)))
+        assert counts_as_call(_tool_step(ATTR_ALIAS, _name("x"), "upper"))
+        assert not counts_as_call(_read_step())
+        assert not counts_as_call(Step(kind="eval", args=(_const(1),)))
 
 
 def _ran(step: Step, status: str = "ran") -> Step:
@@ -130,6 +155,14 @@ class TestBuildUsageReport:
         assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2), ("len", 1)]
         assert report.total_dispatched == 3
         assert report.total_failed == 1
+
+    def test_a_read_step_is_ignored(self) -> None:
+        steps = [_ran(_tool_step("add")), _ran(_read_step()), _ran(_read_step(), "failed")]
+
+        report = build_usage_report(steps)
+
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 1)]
+        assert report.total_dispatched == 1 and report.total_failed == 0
 
     def test_empty_is_an_empty_report(self) -> None:
         report = build_usage_report([])

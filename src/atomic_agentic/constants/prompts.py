@@ -335,17 +335,20 @@ A name is the value itself, never a wrapper: after
 # STRICT RULES
 Check these before replying.
 1. Only the tools, builtins and methods listed in PYTHON SANDBOX may be
-   called. No module-qualified call is reachable. Attribute access on a value
-   you hold (`obj.attr`) is allowed; dunder names are not. Build strings with
-   f-strings and the listed methods.
+   called. No module-qualified call is reachable. Reading or calling an
+   attribute of a value you hold (`obj.attr`) is allowed only for the names
+   ATTRIBUTES BY TYPE lists for that value's type (or under Other values);
+   dunder names are not. Build strings with f-strings and the listed
+   methods.
 2. No `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
    comprehensions or lambdas. A ternary's branches may not contain a call;
    only its condition may.
 3. An assignment target is one bare name: no tuple unpacking, no `+=`, no
    chained assignment.
-4. Never assign to a readonly variable, a `task_result_i` or a tool name.
-   Never call a mutating method (`append`, `update`, `sort`, ...) on a
-   readonly name or one assigned from it: copy it first, e.g. `list(x)`.
+4. Never assign to a readonly variable, a `task_result_i`, a tool name or
+   any Python builtin name, listed or not (`id`, `input`). Never read or call
+   a mutating method (`append`, `update`, `sort`, ...) on a readonly name or
+   one assigned from it: copy it first, e.g. `list(x)`.
 5. Use declared names, and names already bound earlier in the plan, instead of
    hand-writing an equivalent value (`3.14159` is never `PI`) or calling again.
 6. The `return` is the last statement; anything after it is ignored. A plan
@@ -502,7 +505,9 @@ The statement is one of:
 
 An `<expr>` is an ordinary Python expression with calls at any depth --
 registered tools, allowed builtins (`len`, `round`, ...) and methods
-(`t.lower()`) -- except what NOT AVAILABLE lists. Every call in the
+(`t.lower()`) -- except what NOT AVAILABLE lists. An attribute (`t.lower`)
+must be one ATTRIBUTES BY TYPE lists for the value's type (or under Other
+values). Every call in the
 statement runs, innermost first and left to right; nothing is skipped or
 short-circuited. Use operators and literals for arithmetic and string
 building; call only for what an operator cannot do.
@@ -522,11 +527,12 @@ you hold. With no limit set there is no `Statements remaining` line and no
 forced return.
 
 # NOT AVAILABLE
-- `and`, `or`, conditional expressions (`a if b else c`)
+- a conditional expression (`a if b else c`) whose branches contain a call
 - `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, lambdas,
   comprehensions, `await`, dunder attributes
-- assigning to a tool name; a mutating method (`append`, ...) on a readonly
-  name: copy it first
+- assigning to a tool or any Python builtin name, listed or not (`id`)
+- reading or calling a mutating method (`append`, ...) on a readonly name or
+  one assigned from it: copy it first
 
 # EXAMPLE
 Task: "Where is Ana's loaned book shelved, and how many days late is it?"

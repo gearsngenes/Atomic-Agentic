@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.records import (
     AgentRecord,
     LLMRecord,
@@ -737,7 +737,7 @@ class TestPlanActAgentRecord:
             ),
             _statement("add", "y", ordinal=1, args=(_name("x"), _const(2))),
             _statement(PY_BUILTIN_ALIAS, "z", ordinal=2, args=("len", _name("y"))),
-            _statement(ATTR_CALL_ALIAS, "w", ordinal=3, args=(_name("y"), "method")),
+            _statement(ATTR_ALIAS, "w", ordinal=3, args=(_name("y"), "method")),
             Statement(
                 ordinal=4, source="return w", kind="return", target=None,
                 steps=(Step(kind="eval", args=(_name("w"),), output=5, status="ran"),),

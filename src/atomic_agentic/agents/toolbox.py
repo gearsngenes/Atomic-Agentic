@@ -19,13 +19,13 @@ before swapping, so a failure changes nothing. Attribute additions never
 include the class floor, which can never be revoked.
 
 The box also owns the two gates that enforce the profile at run time (the
-builtin and method dispatchers, ``agents/tools.py``): every swap goes through
-``_set_profile``, which rebuilds both from the new profile, and ``dispatch_tools``
+builtin and attribute dispatchers, ``agents/tools.py``): every swap goes
+through ``_set_profile``, which rebuilds both from the new profile, and ``dispatch_tools``
 returns the registered tools plus those gates under their reserved names.
 
-Every name is checked with ``check_script_tool_name`` against the profile's
-current builtins: a name a statement could never reach (a parser sentinel or a
-current builtin) is rejected before anything is added.
+Every name is checked with ``check_script_tool_name``: a name a statement could
+never reach (a framework name or any real Python builtin) is rejected before
+anything is added.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from typing import Any, ClassVar, Literal, Optional
 
 from ..adapters import to_tool, to_tools
 from ..a2a import A2AClientHub
-from ..constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from ..constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
@@ -122,8 +122,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
         unwrapped.
 
         1. Convert the whole batch (hubs expanded).
-        2. Check every candidate name with ``check_script_tool_name`` against
-           the current profile's builtins.
+        2. Check every candidate name with ``check_script_tool_name``.
         3. A duplicate name inside the batch raises, whatever the policy.
         4. Against the existing tools: ``"raise"`` raises, ``"skip"`` leaves the
            existing tool and reports it, ``"replace"`` overwrites.
@@ -143,7 +142,7 @@ class ToolBox(Mapping[str, AtomicInvokable]):
 
         candidates: list[tuple[str, AtomicInvokable]] = []
         for invokable in converted:
-            check_script_tool_name(invokable.name, self._profile.builtins)
+            check_script_tool_name(invokable.name)
             candidates.append((invokable.name, invokable))
 
         seen: set[str] = set()
@@ -195,14 +194,9 @@ class ToolBox(Mapping[str, AtomicInvokable]):
 
         1. Validate through the profile's rules (real builtins, identifiers,
            no leading ``_``; a bare ``str`` is a ``TypeError``).
-        2. A name that is a registered tool raises ``ValueError`` (the tool
-           would become unreachable).
-        3. Swap in the changed profile.
+        2. Swap in the changed profile.
         """
         added = replace(self._profile, builtins=names).builtins
-        clash = sorted(n for n in added if n in self)
-        if clash:
-            raise ValueError(f"ToolBox: builtin name(s) already registered as tools: {', '.join(clash)}.")
         self._set_profile(replace(self._profile, builtins=self._profile.builtins | added))
 
     def revoke_builtins(self, names: Iterable[str]) -> None:
@@ -271,10 +265,14 @@ class ToolBox(Mapping[str, AtomicInvokable]):
     @property
     def dispatch_tools(self) -> dict[str, AtomicInvokable]:
         """The tools a statement step can dispatch to: the registered tools plus
-        this box's builtin and method gates under their reserved names. The gates
-        are rebuilt whenever a mutator swaps the profile, so they always enforce
-        the profile in force."""
-        return {**self._tools, PY_BUILTIN_ALIAS: self._builtin_gate, ATTR_CALL_ALIAS: self._attr_gate}
+        this box's builtin and attribute gates under their reserved
+        names. The two gates are rebuilt whenever a mutator swaps the profile, so
+        they always enforce the profile in force."""
+        return {
+            **self._tools,
+            PY_BUILTIN_ALIAS: self._builtin_gate,
+            ATTR_ALIAS: self._attr_gate,
+        }
 
     def _set_profile(self, profile: SandboxProfile) -> None:
         """The one place the profile changes: store it and rebuild both gates from it."""

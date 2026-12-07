@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..constants.agents import ATTR_CALL_ALIAS
+from ..constants.agents import ALIAS_RETURNING_ATTR_METHODS, ATTR_ALIAS
 from ..constants.prompts import (
     FAILED_STATEMENT_NOTE,
     FAILED_SUBSTEP_NOTE,
@@ -27,7 +27,9 @@ from ..constants.prompts import (
 from ..models.agents.statement_models import Statement
 from .agents import (
     check_call_bindings,
+    counts_as_call,
     extract_identifiers,
+    is_attr_read,
     resolve_statement_args,
 )
 from .script import (
@@ -173,18 +175,19 @@ async def async_run_statement(
 # Cost
 # --------------------------------------------------------------------------- #
 def planned_calls(statement: Statement) -> int:
-    """Tool calls the statement makes if every step runs: its steps of kind "tool"."""
-    return sum(1 for step in statement.steps if step.kind == "tool")
+    """Tool calls the statement makes if every step runs: its steps that are
+    tool calls (not an eval step, not a read step)."""
+    return sum(1 for step in statement.steps if counts_as_call(step))
 
 
 def calls_used(statements: Iterable[Statement]) -> int:
-    """Tool calls spent: steps of kind "tool" whose status is not "not_run",
-    across all statements (a failed call counts)."""
+    """Tool calls spent: steps that are tool calls (not a read step) whose
+    status is not "not_run", across all statements (a failed call counts)."""
     return sum(
         1
         for statement in statements
         for step in statement.steps
-        if step.kind == "tool" and step.status != "not_run"
+        if counts_as_call(step) and step.status != "not_run"
     )
 
 
@@ -192,19 +195,39 @@ def calls_used(statements: Iterable[Statement]) -> int:
 # Concurrency batches
 # --------------------------------------------------------------------------- #
 def _reads_writes(statement: Statement) -> tuple[set[str], set[str]]:
-    """Names the statement reads and writes. Its own ``_SUB_`` scratch names
-    are excluded; a method call writes its receiver's names; the target is a
-    write."""
+    """
+    Names the statement reads and writes. Its own ``_SUB_`` scratch names are
+    excluded; the target is a write.
+
+    An attribute call (not a read) writes the names its receiver derives
+    from: a receiver that is a hoisted read's scratch name (or the result of
+    a ``get``/``pop``/``setdefault``) traces back through ``alias`` to the
+    context names, so ``x.y.append(1)`` writes ``x``. A step's own names are
+    always reads.
+    """
     own = {step.name for step in statement.steps if step.name is not None}
     reads: set[str] = set()
     writes: set[str] = set()
     if statement.target is not None:
         writes.add(statement.target)
+    alias: dict[str, set[str]] = {}
+
+    def expand(names: set[str]) -> set[str]:
+        return {base for n in names for base in alias.get(n, {n})}
+
     for step in statement.steps:
         reads.update(extract_identifiers(step.args))
-        reads.update(extract_identifiers(step.kwargs))
-        if step.tool == ATTR_CALL_ALIAS:
-            writes.update(extract_identifiers(step.args[0]))
+        reads.update(extract_identifiers(step.kwargs or {}))
+        if step.tool != ATTR_ALIAS:
+            continue
+        source = expand(set(extract_identifiers(step.args[0])))
+        is_call = not is_attr_read(step)
+        if is_call:
+            writes.update(source)
+        if step.name is not None and (
+            not is_call or step.args[1] in ALIAS_RETURNING_ATTR_METHODS
+        ):
+            alias[step.name] = source
     return reads - own, writes - own
 
 

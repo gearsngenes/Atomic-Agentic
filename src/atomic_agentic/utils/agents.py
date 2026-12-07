@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 
 from ..constants.agents import (
-    ATTR_CALL_ALIAS,
+    ATTR_ALIAS,
     CODE_FENCE_PATTERN,
     EMBEDDED_CODE_FENCE_PATTERN,
     DUNDER_ATTRIBUTE_PATTERN,
@@ -29,6 +29,8 @@ __all__ = [
     "reject_unsupported_forms",
     "strip_code_fence",
     "tool_identity",
+    "counts_as_call",
+    "is_attr_read",
     "build_usage_report",
     "resolve_statement_args",
     "check_call_bindings",
@@ -182,12 +184,24 @@ def reject_unsupported_forms(node: ast.expr) -> None:
 def tool_identity(step: Step) -> str:
     """The real tool name of a tool step: the builtin name (``args[0]``) for
     ``PY_BUILTIN_ALIAS``, the method name (``args[1]``) for
-    ``ATTR_CALL_ALIAS``, else ``step.tool``."""
+    ``ATTR_ALIAS`` (call or read), else ``step.tool``."""
     if step.tool == PY_BUILTIN_ALIAS:
         return step.args[0]
-    if step.tool == ATTR_CALL_ALIAS:
+    if step.tool == ATTR_ALIAS:
         return step.args[1]
     return step.tool
+
+
+def is_attr_read(step: Step) -> bool:
+    """Whether ``step`` is an attribute read (``obj.y``, not called): an
+    ``ATTR_ALIAS`` step with ``kwargs`` of ``None``."""
+    return step.tool == ATTR_ALIAS and step.kwargs is None
+
+
+def counts_as_call(step: Step) -> bool:
+    """Whether ``step`` is a tool call for budget and usage accounting: a tool
+    step other than an attribute read (a read step is not a tool call)."""
+    return step.kind == "tool" and not is_attr_read(step)
 
 
 def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
@@ -203,7 +217,7 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
     counts: dict[str, int] = {}
     total_failed = 0
     for step in steps:
-        if step.kind != "tool" or step.status == "not_run":
+        if not counts_as_call(step) or step.status == "not_run":
             continue
         identity = tool_identity(step)
         counts[identity] = counts.get(identity, 0) + 1
@@ -277,13 +291,14 @@ def resolve_statement_args(
             positional.append(resolve_one(entry))
 
     keyword: dict[str, Any] = {}
-    for name, value in step.kwargs.items():
+    step_kwargs = step.kwargs or {}
+    for name, value in step_kwargs.items():
         if name == KWARGS_UNPACK_KEY:
             continue
         keyword[name] = resolve_one(value)
 
-    if KWARGS_UNPACK_KEY in step.kwargs:
-        unpacked = resolve_one(step.kwargs[KWARGS_UNPACK_KEY])
+    if KWARGS_UNPACK_KEY in step_kwargs:
+        unpacked = resolve_one(step_kwargs[KWARGS_UNPACK_KEY])
         overlap = set(unpacked) & set(keyword)
         if overlap:
             raise TypeError(

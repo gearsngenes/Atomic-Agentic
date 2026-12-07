@@ -28,7 +28,7 @@ from ..exceptions import AgentInvocationError
 from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
 from ..utils.agents import build_usage_report
-from ..utils.script import script_context_clashes
+from ..utils.script import script_context_clashes, script_reserved_context_names
 from ..utils.statements import render_statements
 
 
@@ -85,9 +85,10 @@ class ToolStatementAgent(ToolAgent, ABC):
 
     def _seed_task(self, task: ToolStatementTask) -> None:
         """
-        ``ToolAgent._seed_task`` (the ``task_result_i`` entries), then the
-        check that no context name is also a registered tool id; a clash
-        raises ``AgentInvocationError`` before any model call.
+        ``ToolAgent._seed_task`` (the ``task_result_i`` entries), then two
+        context-name checks: no name is also a registered tool id, and none is
+        a framework name (``RESERVED_SCRIPT_NAMES``). Either raises ``AgentInvocationError``
+        before any model call.
         """
         super()._seed_task(task)
         clashes = script_context_clashes(task.context, self._toolbox)
@@ -96,6 +97,13 @@ class ToolStatementAgent(ToolAgent, ABC):
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {clashes!r} are also registered tool ids. "
                 "Rename or forget the variable, or rename the tool with to_tool."
+            )
+        reserved = script_reserved_context_names(task.context)
+        if reserved:
+            raise AgentInvocationError(
+                f"{type(self).__name__}.{self.name}: context variable name(s) "
+                f"unusable in a script: {reserved!r} are reserved parser names. "
+                "Rename or forget the variable."
             )
 
     def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:

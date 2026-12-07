@@ -8,7 +8,7 @@ import pytest
 import atomic_agentic.constants.agents as agent_constants
 
 from atomic_agentic.constants.agents import (
-    ATTR_CALL_ALIAS,
+    ATTR_ALIAS,
     CODE_FENCE_PATTERN,
     EMBEDDED_CODE_FENCE_PATTERN,
     DUNDER_ATTRIBUTE_PATTERN,
@@ -17,6 +17,8 @@ from atomic_agentic.constants.agents import (
     KWARGS_UNPACK_KEY,
     LEADING_CODE_FENCE_PATTERN,
     PY_BUILTIN_ALIAS,
+    PY_BUILTIN_NAMES,
+    RESERVED_SCRIPT_NAMES,
     SELF_ASK_FINAL_SCHEMA_TEMPLATE,
     SELF_ASK_ROUND_SCHEMA_TEMPLATE,
     SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE,
@@ -31,7 +33,15 @@ from atomic_agentic.constants.agents import (
 class TestScriptAgentSentinelLiterals:
     def test_reserved_call_sentinels(self) -> None:
         assert PY_BUILTIN_ALIAS == "py_builtin"
-        assert ATTR_CALL_ALIAS == "attr_call"
+        assert ATTR_ALIAS == "__attr__"
+
+    def test_reserved_script_names_are_the_framework_names(self) -> None:
+        assert RESERVED_SCRIPT_NAMES == {"py_builtin", "__attr__"}
+        assert "attr_call" not in RESERVED_SCRIPT_NAMES
+
+    def test_py_builtin_names_cover_every_real_builtin(self) -> None:
+        assert {"open", "__import__"} <= PY_BUILTIN_NAMES
+        assert "__class__" not in PY_BUILTIN_NAMES
 
     def test_reserved_name_prefixes(self) -> None:
         assert SUB_NAME_PREFIX == "_SUB_"

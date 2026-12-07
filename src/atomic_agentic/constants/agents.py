@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+import builtins
 import re
 from typing import Any
 from ..models.parameters import ParamSpec
@@ -149,10 +150,14 @@ RUNTIME_PARAM: ParamSpec = ParamSpec(
 #   addressing (TASK_RESULT_PREFIX); agents/toolagent.py: _seed_task
 #   seeds the same addressing as task_result_i context entries
 #
-# Reserved namespaces: PY_BUILTIN_ALIAS/ATTR_CALL_ALIAS can never be real
-# registered tool names; SUB_NAME_PREFIX/
-# TASK_RESULT_PREFIX can never be a model-chosen identifier. Enforcement
-# points live outside this file's scope.
+# Reserved namespaces: a script-reserved name is a framework name
+# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels) or a real
+# Python builtin (PY_BUILTIN_NAMES); SUB_NAME_PREFIX/TASK_RESULT_PREFIX can
+# never be a model-chosen identifier. Other dunder names stay legal. Enforced
+# in utils/script.py: check_script_tool_name (tool names: both sets),
+# parse_statement (assignment targets: both sets), _build_call_step (callee:
+# framework names); ToolStatementAgent._seed_task (context names: framework
+# names).
 
 SUB_NAME_PREFIX = "_SUB_"
 TASK_RESULT_PREFIX = "task_result_"
@@ -163,12 +168,22 @@ registered tool name may ever equal (enforced by utils/script.py's
 check_script_tool_name, which agents/toolbox.py's ToolBox applies). A step
 with this tool dispatches through the toolbox's builtin gate (agents.tools.make_builtin_gate)."""
 
-ATTR_CALL_ALIAS = "attr_call"
-"""Reserved Step.tool sentinel for an attribute/method call
-(`obj.method(...)`) on a value the plan already holds -- same treatment as
-PY_BUILTIN_ALIAS: reserved from real tool names, dispatches through the toolbox's
-method gate (agents.tools.make_attr_gate), counts toward tool-call budget
-accounting identically to a registered-tool call."""
+ATTR_ALIAS = "__attr__"
+"""Reserved Step.tool sentinel of an attribute step on a value the plan already
+holds: a call (`obj.method(...)`, ``Step.kwargs`` a dict, empty for a
+zero-argument call) or a plain read (`obj.y`, ``Step.kwargs`` is ``None``).
+Same treatment as PY_BUILTIN_ALIAS: reserved from real tool names, dispatches
+through the toolbox's attribute gate (agents.tools.make_attr_gate). A call
+counts toward tool-call budget accounting and the usage report; a read does
+not (a code node that is not a call is not a tool call)."""
+
+RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset({PY_BUILTIN_ALIAS, ATTR_ALIAS})
+"""Names the framework injects into a script's namespace; no tool, assignment
+target or context variable may carry one."""
+
+PY_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+"""Every real Python builtin, approved for the sandbox or not; no tool or
+assignment target may carry one."""
 
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
     {
@@ -278,6 +293,12 @@ MUTATING_ATTR_METHODS: frozenset[str] = frozenset({
     "reverse", "setdefault", "sort", "update",
 })
 
+# Method names whose result may be the very object they were read from, or a
+# part of it (so a mutation of the result mutates the receiver). Both
+# validate_references (readonly protection) and _reads_writes (concurrency
+# batches) follow an alias through these.
+ALIAS_RETURNING_ATTR_METHODS: frozenset[str] = frozenset({"get", "pop", "setdefault"})
+
 # Expression node types utils/agents.py's reject_unsupported_forms rejects
 # unconditionally (see its own docstring) -- each introduces a binding (or
 # a generator scope) that neither that function nor extract_identifiers
@@ -312,7 +333,9 @@ __all__ = [
     "SUB_NAME_PREFIX",
     "TASK_RESULT_PREFIX",
     "PY_BUILTIN_ALIAS",
-    "ATTR_CALL_ALIAS",
+    "ATTR_ALIAS",
+    "RESERVED_SCRIPT_NAMES",
+    "PY_BUILTIN_NAMES",
     "KWARGS_UNPACK_KEY",
     "CODE_FENCE_PATTERN",
     "EMBEDDED_CODE_FENCE_PATTERN",
@@ -321,5 +344,6 @@ __all__ = [
     "DUNDER_ATTRIBUTE_PATTERN",
     "ALLOWED_ATTR_METHODS",
     "MUTATING_ATTR_METHODS",
+    "ALIAS_RETURNING_ATTR_METHODS",
     "UNSUPPORTED_EXPR_LABELS",
 ]

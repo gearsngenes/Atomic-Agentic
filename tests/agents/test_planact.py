@@ -631,13 +631,13 @@ class TestPlanActFailureAndRepair:
 
     def test_resolution_failure_behaves_like_a_tool_failure_and_counts_a_call(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = add(a.nope, 1)\nreturn b", "return 1"],
+            ["a = add(1, 1)\nb = add(a['k'], 1)\nreturn b", "return 1"],
             replanning_limit=1, tool_calls_limit=5,
         )
         task = agent.act(agent.think(new_task(agent)))
         task = agent.act(task)
         assert task.round_failures
-        assert [s.source for s in task.failed_statements] == ["b = add(a.nope, 1)"]
+        assert [s.source for s in task.failed_statements] == ["b = add(a['k'], 1)"]
         assert task.failed_statements[0].steps[0].status == "failed"
         assert task.tool_calls_used == 2
 
@@ -651,14 +651,14 @@ class TestPlanActFailureAndRepair:
         assert len(task.failed_statements) == 1
 
     def test_a_non_tool_error_is_wrapped_with_the_replanning_limit_in_the_note(self) -> None:
-        agent = make_planact_agent(["x = add(a.nope, 1)", "return 1"])
+        agent = make_planact_agent(["x = add(a['k'], 1)", "return 1"])
         agent.get_conversation().remember("a", 1)
         task = agent.think(new_task(agent))
         with pytest.raises(ToolAgentError, match=r"replanning_limit=0") as info:
             agent.act(task)
         assert not isinstance(info.value, ToolInvocationError)
         assert info.value.__cause__ is not None
-        assert "x = add(a.nope, 1)" in str(info.value)
+        assert "x = add(a['k'], 1)" in str(info.value)
 
     def test_two_failures_in_one_batch_raise_one_tool_agent_error(self) -> None:
         agent = make_planact_agent(
@@ -1246,8 +1246,8 @@ class TestMutationAndSafety:
     @pytest.mark.parametrize(
         "script, expected",
         [
-            ("m = map(s.format, items)\nreturn list(m)", "callable arguments"),
-            ("r = sorted(items, key=s.format)\nreturn r", "callable arguments"),
+            ("m = map(s.format, items)\nreturn list(m)", "not in the currently available sandbox"),
+            ("r = sorted(items, key=s.format)\nreturn r", "not in the currently available sandbox"),
             ("t = type(x)\nm = t.mro()\nreturn m", "not in the currently available sandbox"),
             ("r = s.format(x)\nreturn r", "not in the currently available sandbox"),
             ('r = f"{x.__class__}"\nreturn r', "dunder"),

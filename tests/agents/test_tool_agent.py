@@ -12,7 +12,7 @@ from atomic_agentic.agents.toolbox import ToolBox
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import (
     AgentError,
     BlackboardParseError,
@@ -444,7 +444,7 @@ class TestToolRegistration:
         assert agent.toolbox.remove_tool("add") is True
         assert agent.toolbox.remove_tool("add") is False
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len", "sorted"])
+    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
     def test_names_a_statement_could_never_reach_are_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(ToolRegistrationError):
@@ -1192,12 +1192,12 @@ class TestSandboxProfile:
 
     def test_each_agent_has_its_own_gates_and_a_mutation_reaches_only_its_own(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        assert first.toolbox.dispatch_tools[ATTR_CALL_ALIAS] is not second.toolbox.dispatch_tools[ATTR_CALL_ALIAS]
+        assert first.toolbox.dispatch_tools[ATTR_ALIAS] is not second.toolbox.dispatch_tools[ATTR_ALIAS]
         assert first.toolbox.dispatch_tools[PY_BUILTIN_ALIAS] is not second.toolbox.dispatch_tools[PY_BUILTIN_ALIAS]
 
-        before = first.toolbox.dispatch_tools[ATTR_CALL_ALIAS]
+        before = first.toolbox.dispatch_tools[ATTR_ALIAS]
         first.toolbox.allow_attrs(str, ["zfill"])
-        assert first.toolbox.dispatch_tools[ATTR_CALL_ALIAS] is not before  # rebuilt with the new profile
+        assert first.toolbox.dispatch_tools[ATTR_ALIAS] is not before  # rebuilt with the new profile
         source = "r = 'ab'.zfill(5)"
 
         statement = compile_statements(source, first.toolbox.sandbox_profile, limit=1)[0][0]

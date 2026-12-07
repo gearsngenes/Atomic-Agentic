@@ -9,7 +9,7 @@ import pytest
 
 from atomic_agentic.agents.toolbox import ToolBox
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import ToolDefinitionError, ToolRegistrationError
 from atomic_agentic.tools import Tool
 
@@ -39,19 +39,27 @@ class TestConstruction:
         with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
             ToolBox(STATEMENT_STRICT, [add, add])
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len", "sorted"])
+    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
     def test_a_name_a_statement_could_never_reach_raises_at_seed(self, name: str) -> None:
         with pytest.raises(ToolRegistrationError):
             ToolBox(STATEMENT_STRICT, [_tool(name)])
+
+    def test_attr_call_is_a_legal_tool_name_now(self) -> None:
+        assert "attr_call" in ToolBox(STATEMENT_STRICT, [_tool("attr_call")])
 
     @pytest.mark.parametrize("name", ["for", "while"])
     def test_a_keyword_name_cannot_even_build_a_tool(self, name: str) -> None:
         with pytest.raises(ValueError, match="keyword"):
             ToolBox(STATEMENT_STRICT, [_tool(name)])
 
-    @pytest.mark.parametrize("name", ["state", "_x", "__x__"])
-    def test_state_and_underscore_names_register(self, name: str) -> None:
+    @pytest.mark.parametrize("name", ["state", "_x", "_hidden", "__x__"])
+    def test_state_underscore_and_other_dunder_names_register(self, name: str) -> None:
         assert list(ToolBox(STATEMENT_STRICT, [_tool(name)])) == [name]
+
+    @pytest.mark.parametrize("name", ["__attr__", "open", "input"])
+    def test_a_framework_or_builtin_name_raises_at_seed(self, name: str) -> None:
+        with pytest.raises(ToolRegistrationError):
+            ToolBox(STATEMENT_STRICT, [_tool(name)])
 
     def test_a_parameter_named_state_builds(self) -> None:
         def f(state: int) -> int:
@@ -236,14 +244,6 @@ class TestBuiltinMutators:
 
         assert box.sandbox_profile is STATEMENT_STRICT
 
-    def test_allow_rejects_a_name_that_is_a_registered_tool(self) -> None:
-        box = ToolBox(STATEMENT_STRICT, [_tool("vars")])
-
-        with pytest.raises(ValueError, match="vars"):
-            box.allow_builtins(["vars"])
-
-        assert box.sandbox_profile is STATEMENT_STRICT
-
     def test_revoke_removes_a_default_builtin(self) -> None:
         box = ToolBox(STATEMENT_STRICT)
 
@@ -261,15 +261,12 @@ class TestBuiltinMutators:
 
         assert box.sandbox_profile is STATEMENT_STRICT
 
-    def test_a_tool_named_like_a_revoked_builtin_registers(self) -> None:
+    def test_a_tool_named_like_a_revoked_builtin_is_still_rejected(self) -> None:
         box = ToolBox(STATEMENT_STRICT)
+        box.revoke_builtins(["len"])
+
         with pytest.raises(ToolRegistrationError):
             box.register_tool(_tool("len"))
-
-        box.revoke_builtins(["len"])
-        box.register_tool(_tool("len"))
-
-        assert "len" in box
 
     def test_a_tool_named_like_an_added_builtin_is_rejected(self) -> None:
         box = ToolBox(STATEMENT_STRICT)
@@ -393,17 +390,17 @@ class TestDispatchTools:
 
         tools = box.dispatch_tools
 
-        assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS}
+        assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_ALIAS}
         assert tools["add"] is box["add"]
         assert tools[PY_BUILTIN_ALIAS].name == PY_BUILTIN_ALIAS
-        assert tools[ATTR_CALL_ALIAS].name == ATTR_CALL_ALIAS
+        assert tools[ATTR_ALIAS].name == ATTR_ALIAS
         assert set(box) == {"add"}  # the gates are never registered tools
 
     def test_the_gates_are_stable_until_the_profile_is_swapped(self) -> None:
         box = ToolBox(STATEMENT_STRICT)
         first = box.dispatch_tools
 
-        assert box.dispatch_tools[ATTR_CALL_ALIAS] is first[ATTR_CALL_ALIAS]
+        assert box.dispatch_tools[ATTR_ALIAS] is first[ATTR_ALIAS]
         assert box.dispatch_tools[PY_BUILTIN_ALIAS] is first[PY_BUILTIN_ALIAS]
 
     @pytest.mark.parametrize(
@@ -423,7 +420,7 @@ class TestDispatchTools:
 
         after = box.dispatch_tools
         assert after[PY_BUILTIN_ALIAS] is not before[PY_BUILTIN_ALIAS]
-        assert after[ATTR_CALL_ALIAS] is not before[ATTR_CALL_ALIAS]
+        assert after[ATTR_ALIAS] is not before[ATTR_ALIAS]
 
     def test_a_failed_mutator_leaves_the_gates_alone(self) -> None:
         box = ToolBox(STATEMENT_STRICT)
@@ -432,9 +429,27 @@ class TestDispatchTools:
         with pytest.raises(ValueError):
             box.revoke_builtins(["not_allowed"])
 
-        assert box.dispatch_tools[ATTR_CALL_ALIAS] is before[ATTR_CALL_ALIAS]
+        assert box.dispatch_tools[ATTR_ALIAS] is before[ATTR_ALIAS]
 
     def test_two_boxes_have_their_own_gates(self) -> None:
         first, second = ToolBox(STATEMENT_STRICT), ToolBox(STATEMENT_STRICT)
 
-        assert first.dispatch_tools[ATTR_CALL_ALIAS] is not second.dispatch_tools[ATTR_CALL_ALIAS]
+        assert first.dispatch_tools[ATTR_ALIAS] is not second.dispatch_tools[ATTR_ALIAS]
+
+
+class TestAttrGateReadFollowsTheProfile:
+    def test_an_added_data_attribute_is_readable_and_a_revoked_one_is_refused(self) -> None:
+        class _Cfg:
+            level = 2
+
+        box = ToolBox(STATEMENT_STRICT)
+        before = box.dispatch_tools[ATTR_ALIAS]
+        with pytest.raises(Exception, match="not in the currently available sandbox"):
+            before.invoke({"obj": _Cfg(), "attr_name": "level"})
+
+        box.allow_attrs(_Cfg, ["level"])
+        assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"}).result == 2
+
+        box.revoke_attrs(_Cfg)
+        with pytest.raises(Exception, match="not in the currently available sandbox"):
+            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})

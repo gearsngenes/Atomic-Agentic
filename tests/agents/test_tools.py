@@ -5,13 +5,14 @@ allowed to reach."""
 from __future__ import annotations
 
 import builtins
+import dataclasses
 from typing import Any
 
 import pytest
 
 from atomic_agentic.agents.toolbox import ToolBox
 from atomic_agentic.agents.tools import make_attr_gate, make_builtin_gate
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.prompts import SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolInvocationError
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
@@ -34,7 +35,7 @@ _DEFAULT_BUILTIN_GATE = make_builtin_gate(STATEMENT_STRICT)
 
 
 def _attr_on(gate: Any, target: Any, method: str, *args: Any, **kwargs: Any) -> Any:
-    return gate.invoke({"obj": target, "method_name": method, "args": args, "kwargs": kwargs}).result
+    return gate.invoke({"obj": target, "attr_name": method, "args": args, "kwargs": kwargs}).result
 
 
 def _builtin_on(gate: Any, name: str, *args: Any, **kwargs: Any) -> Any:
@@ -104,16 +105,17 @@ class TestAttrCallTool:
 
         assert _attr(Loud(" x "), "strip") == "x"
 
-    def test_callable_argument_is_rejected(self) -> None:
-        bound = "{0.__globals__}".format
-        with pytest.raises(ToolInvocationError, match="callable arguments"):
-            _attr([2, 1], "sort", key=bound)
+    def test_callable_argument_passes_through(self) -> None:
+        items = [(2, "b"), (1, "a")]
+        _attr(items, "sort", key=lambda pair: pair[0])
+
+        assert items == [(1, "a"), (2, "b")]
 
     def test_method_with_a_keyword_named_obj_dispatches(self) -> None:
         box = ToolBox(STATEMENT_STRICT)
         box.allow_attrs(_Node, ["attach"])
 
-        assert _attr_on(box.dispatch_tools[ATTR_CALL_ALIAS], _Node(), "attach", obj=5) == 5
+        assert _attr_on(box.dispatch_tools[ATTR_ALIAS], _Node(), "attach", obj=5) == 5
 
 
 class TestRefusalSuffix:
@@ -122,7 +124,6 @@ class TestRefusalSuffix:
             lambda: _builtin("eval"),
             lambda: _attr([], "__class__"),
             lambda: _attr(object(), "strip"),
-            lambda: _attr([2, 1], "sort", key="{0}".format),
         ]
         for case in cases:
             with pytest.raises(ToolInvocationError) as info:
@@ -151,12 +152,9 @@ class TestBuiltinCallTool:
         with pytest.raises(ToolInvocationError):
             _builtin("type", "X", (), {})
 
-    def test_callable_arguments_are_rejected(self) -> None:
-        bound = "{0.__globals__}".format
-        with pytest.raises(ToolInvocationError, match="callable arguments"):
-            _builtin("map", bound, [len])
-        with pytest.raises(ToolInvocationError, match="callable arguments"):
-            _builtin("sorted", [1], key=bound)
+    def test_callable_arguments_pass_through(self) -> None:
+        assert list(_builtin("map", len, ["ab", "c"])) == [2, 1]
+        assert _builtin("sorted", ["bb", "a"], key=len) == ["a", "bb"]
 
     def test_keyword_arguments_dispatch(self) -> None:
         assert _builtin("sorted", [3, 1, 2], reverse=True) == [3, 2, 1]
@@ -182,7 +180,7 @@ class _MyDict(dict):
 
 
 def _attr_gate(box: ToolBox) -> Any:
-    return box.dispatch_tools[ATTR_CALL_ALIAS]
+    return box.dispatch_tools[ATTR_ALIAS]
 
 
 def _builtin_gate(box: ToolBox) -> Any:
@@ -277,3 +275,105 @@ class TestGatesFollowTheToolBoxProfile:
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
             _attr_on(gate, _MyDict(a=1), "extra")
+
+
+class _Point:
+    """Data attributes are class-level so a profile can list them."""
+
+    x = 3
+    shout = None
+
+    def __init__(self) -> None:
+        self.shout = lambda: "hi"
+
+    def move(self) -> str:
+        return "moved"
+
+
+class _SubPoint(_Point):
+    pass
+
+
+def _read_gate(extra: dict | None = None) -> Any:
+    profile = dataclasses.replace(STATEMENT_STRICT, extra_attrs=extra or {})
+    return make_attr_gate(profile)
+
+
+def _read(gate: Any, target: Any, name: str) -> Any:
+    return gate.invoke({"obj": target, "attr_name": name}).result
+
+
+class TestAttrGateRead:
+    def test_the_gate_carries_the_attr_sentinel_name(self) -> None:
+        assert _read_gate().name == ATTR_ALIAS
+
+    def test_a_listed_data_attribute_reads_its_value(self) -> None:
+        gate = _read_gate({_Point: frozenset({"x"})})
+
+        assert _read(gate, _Point(), "x") == 3
+
+    def test_a_name_outside_the_entry_is_refused(self) -> None:
+        gate = _read_gate({_Point: frozenset({"x"})})
+
+        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+            _read(gate, _Point(), "move")
+
+    def test_a_subclass_does_not_inherit_its_parents_entry_but_walks_the_mro(self) -> None:
+        gate = _read_gate({_Point: frozenset({"x"}), _SubPoint: frozenset({"move"})})
+
+        with pytest.raises(ToolInvocationError, match="_SubPoint.x"):
+            _read(gate, _SubPoint(), "x")
+        # without its own entry a subclass falls to the parent's entry
+        assert _read(_read_gate({_Point: frozenset({"x"})}), _SubPoint(), "x") == 3
+
+    def test_an_unknown_type_reads_only_a_box_name(self) -> None:
+        gate = _read_gate({None: frozenset({"x"})})
+
+        assert _read(gate, _Point(), "x") == 3
+        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+            _read(gate, _Point(), "move")
+
+    def test_an_unlisted_unknown_type_read_is_refused(self) -> None:
+        with pytest.raises(ToolInvocationError, match="_Point"):
+            _read(_read_gate(), _Point(), "x")
+
+    def test_a_method_read_returns_the_callable(self) -> None:
+        gate = _read_gate({str: frozenset({"upper"})})
+
+        assert _read(gate, "abc", "upper")() == "ABC"
+
+    def test_a_callable_instance_attribute_is_read(self) -> None:
+        gate = _read_gate({_Point: frozenset({"shout"})})
+
+        assert _read(gate, _Point(), "shout")() == "hi"
+
+    def test_an_instance_attribute_shadowing_a_class_name_is_read_as_a_value(self) -> None:
+        point = _Point()
+        point.move = 5  # type: ignore[method-assign]
+        gate = _read_gate({_Point: frozenset({"move"})})
+
+        assert _read(gate, point, "move") == 5
+
+
+class TestAttrGateCallVersusRead:
+    def test_a_call_with_empty_packed_arguments_calls(self) -> None:
+        gate = _read_gate()
+
+        assert gate.invoke({"obj": "abc", "attr_name": "upper", "args": (), "kwargs": {}}).result == "ABC"
+
+    def test_a_read_is_both_none_and_a_call_is_anything_else(self) -> None:
+        gate = _read_gate()
+
+        assert gate.invoke({"obj": "abc", "attr_name": "upper"}).result() == "ABC"
+        assert gate.invoke({"obj": "abc", "attr_name": "upper", "args": (), "kwargs": {}}).result == "ABC"
+
+    def test_a_none_side_of_a_call_is_simply_not_passed(self) -> None:
+        gate = _read_gate()
+
+        assert gate.invoke({"obj": "a-b", "attr_name": "split", "args": ("-",), "kwargs": None}).result == ["a", "b"]
+        assert gate.invoke({"obj": "abc", "attr_name": "upper", "args": None, "kwargs": {}}).result == "ABC"
+
+    def test_a_call_accepts_a_callable_argument(self) -> None:
+        items = [1, 3]
+        _attr(items, "sort", key=lambda v: -v)
+        assert items == [3, 1]

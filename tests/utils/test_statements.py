@@ -6,15 +6,17 @@ Uses a scripted tool set (plain ``Tool``s over small functions); no model calls.
 from __future__ import annotations
 
 import asyncio
+import ast
 import dataclasses
 
 import pytest
 
 from atomic_agentic.agents.toolbox import ToolBox
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
+from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import (
     async_run_statement,
@@ -57,7 +59,7 @@ TOOLBOX = {
 }
 
 
-TOOLS = {**TOOLBOX, **{k: v for k, v in ToolBox(STATEMENT_STRICT).dispatch_tools.items() if k in (PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS)}}
+TOOLS = {**TOOLBOX, **{k: v for k, v in ToolBox(STATEMENT_STRICT).dispatch_tools.items() if k in (PY_BUILTIN_ALIAS, ATTR_ALIAS)}}
 
 
 def one(text: str):
@@ -101,7 +103,7 @@ def test_kinds_and_targets():
 
 def test_builtin_and_method_calls_are_tool_steps():
     assert one("n = len(s)").steps[-1].tool == PY_BUILTIN_ALIAS
-    assert one("u = s.upper()").steps[-1].tool == ATTR_CALL_ALIAS
+    assert one("u = s.upper()").steps[-1].tool == ATTR_ALIAS
 
 
 def test_limit_one_keeps_the_first_statement_and_counts_dropped():
@@ -128,7 +130,7 @@ def test_parse_errors_raise():
     with pytest.raises(BlackboardParseError):
         compile_statements("for x in y: pass", STATEMENT_STRICT, limit=1)
     with pytest.raises(BlackboardParseError):
-        compile_statements("x = a or b", STATEMENT_STRICT, limit=1)
+        compile_statements("x = a.nope", STATEMENT_STRICT, limit=1)
 
 
 def test_bad_limit_raises():
@@ -313,6 +315,27 @@ def test_method_call_on_a_name_counts_as_a_write_to_it():
     assert ordinals(plan_batches(sts, None)) == [[0], [1]]
 
 
+def test_method_call_through_a_read_chain_writes_the_root_name():
+    sts = plan("a = len(items)\nitems.items.append(1)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_a_read_adds_the_object_names_to_the_statements_reads():
+    sts = plan("items.append(1)\nb = items.index")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_reads_writes_trace_aliases_through_reads_and_get():
+    from atomic_agentic.utils.statements import _reads_writes
+
+    through_read = _reads_writes(one("x = d.items.append(1)"))
+    assert through_read == ({"d"}, {"x", "d"})
+    through_get = _reads_writes(one("x = d.get(1).append(2)"))
+    assert through_get == ({"d"}, {"x", "d"})
+    plain_read = _reads_writes(one("x = d.index + 1"))
+    assert plain_read == ({"d"}, {"x"})
+
+
 def test_bare_calls_are_ordinary_statements_and_return_runs_alone():
     sts = plan("a = add(1, 2)\nlog('x')\nb = add(3, 4)\nreturn a")
     assert ordinals(plan_batches(sts, None)) == [[0, 1, 2], [3]]
@@ -394,3 +417,17 @@ def test_render_statements_done_and_failed():
     assert lines[0] == "a = add(1, 2)"
     assert lines[1].startswith("b = boom(1)  # FAILED")
     assert len(lines) == 2
+
+
+def _read_statement(status: str) -> Statement:
+    step = Step(
+        kind="tool", tool=ATTR_ALIAS, args=(ast.parse("x", mode="eval").body, "y"),
+        kwargs=None, status=status
+    )
+    return Statement(ordinal=0, source="x.y", kind="assign", target="z", steps=(step,))
+
+
+def test_a_read_step_is_not_a_planned_or_used_call():
+    assert planned_calls(_read_statement("not_run")) == 0
+    assert calls_used([_read_statement("ran")]) == 0
+    assert calls_used([_read_statement("failed")]) == 0
