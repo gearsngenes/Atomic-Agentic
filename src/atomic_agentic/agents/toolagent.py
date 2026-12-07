@@ -2,18 +2,19 @@
 ToolAgent: shared ancestor for every tool-registering Agent family.
 
 Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: the tool
-registry (a ``ToolBox`` on ``agent.toolbox``), the optional user-defined ``instructions``, the one execution knob common to
-every grammar (``regeneration_limit``; each family owns its own budget), the
+registry (a ``ToolBox`` on ``agent.toolbox``), the optional user-defined
+``instructions``, the one execution knob common to every grammar
+(``regeneration_limit``; each family owns its own budget), the
 lifecycle helper every family uses (``_reject_draft``, with the
 ``_exhaustion_detail`` hook a family overrides to show its failure state), the
 sandbox rendering, and the context-native task frame. The statement family
 (``PlanActAgent``, ``ReActAgent``) has its own ancestor,
 ``ToolStatementAgent``, which owns what is specific to Python-style
 statements: ``_commit``, ``_namespace``, the context-name clash check and the
-statement fields of the result. There are no registered constants: a value the model may reference lives in
-``task.context`` (conversation variables, runtime and input-bound values, and
-the ``task_result_i`` entries ``_seed_task`` adds), shown in the runtime
-context block like any other variable.
+statement fields of the result. There are no registered constants: a value the
+model may reference lives in ``task.context`` (conversation variables, runtime
+and input-bound values, and the ``task_result_i`` entries ``_seed_task`` adds),
+shown in the runtime context block like any other variable.
 
 The task-message frame is concrete here (``_render_task_messages``): the
 wrapped task block, then -- only when the family has steps to show -- an
