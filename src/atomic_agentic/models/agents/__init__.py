@@ -2,6 +2,7 @@ from .records import (
     AgentRecord,
     LLMRecord,
     ToolAgentRecord,
+    ToolStatementAgentRecord,
     PlanActAgentRecord,
     ThinkingAgentRecord,
 )
@@ -13,6 +14,7 @@ from .sandbox import SandboxProfile, STATEMENT_STRICT
 from .tasks import (
     AgentTask,
     ToolAgentTask,
+    ToolStatementTask,
     PlanActTask,
     ReActTask,
     ThinkingTask,
@@ -25,6 +27,7 @@ __all__ = [
     "AgentRecord",
     "LLMRecord",
     "ToolAgentRecord",
+    "ToolStatementAgentRecord",
     "PlanActAgentRecord",
     "ThinkingAgentRecord",
     "Conversation",
@@ -33,6 +36,7 @@ __all__ = [
     "ContextVariable",
     "AgentTask",
     "ToolAgentTask",
+    "ToolStatementTask",
     "PlanActTask",
     "ReActTask",
     "ThinkingTask",

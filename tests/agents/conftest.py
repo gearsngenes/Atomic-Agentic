@@ -16,7 +16,7 @@ from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
-from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask
+from atomic_agentic.models.agents.tasks import ThinkingTask, ToolStatementTask
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, ToolResult
 from ..fake_engines import FakeLLMEngine
 
@@ -286,7 +286,7 @@ class StubToolAgent(ToolAgent):
     the response ``"done"``. ``steps_text``/``directive_text`` feed the two
     frame hooks; a test may reassign them between renders."""
 
-    _TASK_CLS = ToolAgentTask
+    _TASK_CLS = ToolStatementTask
     SANDBOX_PROFILE = STATEMENT_STRICT
     _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 

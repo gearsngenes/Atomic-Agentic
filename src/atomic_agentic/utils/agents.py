@@ -190,23 +190,24 @@ def tool_identity(step: Step) -> str:
     return step.tool
 
 
-def build_usage_report(statements: Iterable[Statement]) -> ToolUsageReport:
+def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
     """
     One ``ToolUsageRecord`` per distinct real tool identity among the tool
-    steps that ran or failed, in first-seen order across ``statements`` as
-    given. ``total_dispatched`` counts those steps and ``total_failed`` the
-    failed ones. Shared by ``ToolAgentRecord.usage_report()`` and each
-    family's ``result_payload_from_task``.
+    steps that ran or failed, in first-seen order across ``steps`` as given.
+    ``total_dispatched`` counts those steps and ``total_failed`` the failed
+    ones. A statement-level caller flattens ``statement.steps``; any trace of
+    ``Step``s feeds it the same way. Shared by
+    ``ToolStatementAgentRecord.usage_report()`` and the statement agents'
+    ``result_payload_from_task``.
     """
     counts: dict[str, int] = {}
     total_failed = 0
-    for statement in statements:
-        for step in statement.steps:
-            if step.kind != "tool" or step.status == "not_run":
-                continue
-            identity = tool_identity(step)
-            counts[identity] = counts.get(identity, 0) + 1
-            total_failed += step.status == "failed"
+    for step in steps:
+        if step.kind != "tool" or step.status == "not_run":
+            continue
+        identity = tool_identity(step)
+        counts[identity] = counts.get(identity, 0) + 1
+        total_failed += step.status == "failed"
     by_tool = tuple(ToolUsageRecord(tool_name=name, call_count=n) for name, n in counts.items())
     return ToolUsageReport(
         by_tool=by_tool,

@@ -71,7 +71,7 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..models.agents.sandbox import STATEMENT_STRICT
 from ..models.agents.statement_models import Statement
-from ..models.agents.records import LLMRecord, ToolAgentRecord
+from ..models.agents.records import LLMRecord, ToolStatementAgentRecord
 from ..models.agents.tasks import ReActTask
 from ..utils.statements import (
     async_run_statement,
@@ -359,9 +359,9 @@ class ReActAgent(ToolAgent):
     # ------------------------------------------------------------------ #
     # Record construction
     # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: ReActTask) -> ToolAgentRecord:
-        """Assemble the completed ``ToolAgentRecord`` from a finished task."""
-        return ToolAgentRecord(
+    def _build_record_from_task(self, task: ReActTask) -> ToolStatementAgentRecord:
+        """Assemble the completed ``ToolStatementAgentRecord`` from a finished task."""
+        return ToolStatementAgentRecord(
             **self._record_base_fields(task),
             statements=tuple(task.completed),
             failed_statements=tuple(task.failed_statements),

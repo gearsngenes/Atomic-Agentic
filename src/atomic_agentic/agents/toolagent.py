@@ -43,7 +43,7 @@ from ..models.agents.statement_models import Statement
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
 from ..models.agents.sandbox import SandboxProfile
-from ..models.agents.tasks import AgentTask, ToolAgentTask
+from ..models.agents.tasks import AgentTask, ToolStatementTask
 from ..exceptions import (
     AgentInvocationError,
     ToolAgentError,
@@ -298,12 +298,12 @@ class ToolAgent(Agent, ABC):
         return self._toolbox.dispatch_tools
 
     @staticmethod
-    def _namespace(task: ToolAgentTask) -> dict[str, Any]:
+    def _namespace(task: ToolStatementTask) -> dict[str, Any]:
         """The context's current values, the snapshot a statement runs against."""
         return {name: variable.value for name, variable in task.context.items()}
 
     def _reject_draft(
-        self, task: ToolAgentTask, raw_output: str, issues: str, rejections: int,
+        self, task: ToolStatementTask, raw_output: str, issues: str, rejections: int,
     ) -> None:
         """
         Count a rejected draft and queue the feedback pair for the retry.
@@ -333,7 +333,7 @@ class ToolAgent(Agent, ABC):
             {"role": "user", "content": self._REJECTION_NOTICE.format(issues=issues)},
         ])
 
-    def _commit(self, task: ToolAgentTask, results: Sequence[Statement]) -> list[Statement]:
+    def _commit(self, task: ToolStatementTask, results: Sequence[Statement]) -> list[Statement]:
         """
         File the executed statements, bind their targets, return the failed ones.
 
@@ -465,7 +465,7 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Task seeding and lifecycle hooks (abstract, no shared body)
     # ------------------------------------------------------------------ #
-    def _seed_task(self, task: ToolAgentTask) -> None:
+    def _seed_task(self, task: ToolStatementTask) -> None:
         """
         Add one read-only ``task_result_i`` entry per visible prior turn.
 
@@ -501,12 +501,14 @@ class ToolAgent(Agent, ABC):
                 "Rename or forget the variable, or rename the tool with to_tool."
             )
 
-    def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
+    def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
         """Base payload plus the tool-agent fields (usage report, failed-call
         count, regenerations)."""
         payload = super().result_payload_from_task(task, result)
         payload.update(
-            usage_report=build_usage_report((*task.completed, *task.failed_statements)),
+            usage_report=build_usage_report(
+                step for statement in (*task.completed, *task.failed_statements) for step in statement.steps
+            ),
             failed_call_count=len(task.failed_statements),
             regenerations_used=task.regenerations_used,
         )

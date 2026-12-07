@@ -125,7 +125,7 @@ class TestBuildUsageReport:
             _statement(_tool_step("add"), "e", 4),
         ]
 
-        report = build_usage_report(sts)
+        report = build_usage_report([step for st in sts for step in st.steps])
 
         assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2), ("len", 1)]
         assert report.total_dispatched == 3
@@ -135,6 +135,21 @@ class TestBuildUsageReport:
         report = build_usage_report([])
 
         assert report.by_tool == () and report.total_dispatched == 0 and report.total_failed == 0
+
+    def test_bare_step_list_needs_no_statement(self) -> None:
+        steps = [
+            _ran(_tool_step("add")),
+            _ran(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))),
+            _ran(_tool_step("add"), "failed"),
+            Step(kind="eval", args=(_const(1),), status="ran"),
+            _tool_step("add"),
+        ]
+
+        report = build_usage_report(steps)
+
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2), ("len", 1)]
+        assert report.total_dispatched == 3
+        assert report.total_failed == 1
 
 
 class TestResolveStatementArgs:

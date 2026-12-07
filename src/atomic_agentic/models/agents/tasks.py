@@ -11,6 +11,7 @@ from .records import AgentRecord, LLMRecord
 __all__ = [
     "AgentTask",
     "ToolAgentTask",
+    "ToolStatementTask",
     "PlanActTask",
     "ReActTask",
     "ThinkingTask",
@@ -152,9 +153,30 @@ class AgentTask:
 @dataclass(slots=True)
 class ToolAgentTask(AgentTask):
     """
-    Base task shape shared by every concrete ``ToolAgent`` family
-    (``PlanActAgent``/``ReActAgent``). Promotes every field genuinely
-    shared by both concrete agents.
+    Base task shape shared by every concrete ``ToolAgent`` family. Carries
+    only what is not tied to a grammar; the statement families add their
+    fields in ``ToolStatementTask``.
+
+    Fields
+    ------
+    regenerations_used : int
+        Cumulative regeneration attempts consumed across every generation
+        call this run -- irreducible; a rejected/regenerated draft leaves
+        no artifact anywhere else to derive this from (contrast
+        ``PlanActTask.tool_calls_used``, fully derivable from the statements).
+
+    Result bindings and referenceable prior results live in ``task.context``
+    (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
+    bindings written through ``Agent._write_context``), not on this task.
+    """
+    regenerations_used: int = 0
+
+
+@dataclass(slots=True)
+class ToolStatementTask(ToolAgentTask):
+    """
+    The statement family's task (``PlanActAgent``/``ReActAgent``): the
+    statements that ran or failed this run and the latest failed round.
 
     Fields
     ------
@@ -169,33 +191,22 @@ class ToolAgentTask(AgentTask):
         step's ``error``. A statement that never ran is held by the family
         (``PlanActTask.pending``) and is never recorded.
 
-    regenerations_used : int
-        Cumulative regeneration attempts consumed across every generation
-        call this run -- irreducible; a rejected/regenerated draft leaves
-        no artifact anywhere else to derive this from (contrast
-        ``PlanActTask.tool_calls_used``, fully derivable from the statements).
-
     round_failures : list[Statement]
         The latest round's failed statements: set by ``ToolAgent._commit``/
         ``_recover`` on a failure, cleared by the family after an accepted
         draft and kept through an invalid-draft regeneration. Non-empty means
         "the last round failed" (a repair round for ``PlanActAgent``, a
         redirected round for ``ReActAgent``).
-
-    Result bindings and referenceable prior results live in ``task.context``
-    (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
-    bindings written through ``Agent._write_context``), not on this task.
     """
     completed: list[Statement] = field(default_factory=list)
     failed_statements: list[Statement] = field(default_factory=list)
-    regenerations_used: int = 0
     round_failures: list[Statement] = field(default_factory=list)
 
 
 @dataclass(slots=True)
-class PlanActTask(ToolAgentTask):
+class PlanActTask(ToolStatementTask):
     """
-    PlanActAgent-flavored task, a ``ToolAgentTask`` subclass. Adds the
+    PlanActAgent-flavored task, a ``ToolStatementTask`` subclass. Adds the
     scheduled ``pending`` batches, the repair counter and the calls-only
     ``tool_calls_used``.
 
@@ -230,12 +241,12 @@ class PlanActTask(ToolAgentTask):
 
 
 @dataclass(slots=True)
-class ReActTask(ToolAgentTask):
+class ReActTask(ToolStatementTask):
     """
     ReActAgent-flavored task: one Python statement generated, validated and
     run per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
     ``completed``/``failed_statements``/``round_failures`` are inherited from
-    ``ToolAgentTask``; only the field and property below are
+    ``ToolStatementTask``; only the field and property below are
     ``ReActAgent``-specific.
     Result bindings live in ``task.context`` (written through
     ``Agent._write_context``).
