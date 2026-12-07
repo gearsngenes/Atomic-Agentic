@@ -267,6 +267,27 @@ class TestToolAgentResult:
         assert d["failed_call_count"] == 0
         assert d["regenerations_used"] == 2
 
+    def _make_bare_result(self) -> ToolAgentResult:
+        started_at = datetime.now(timezone.utc)
+        return ToolAgentResult(
+            result="done",
+            invoker_id="agent-1",
+            run_id="run-1",
+            started_at=started_at,
+            ended_at=started_at + timedelta(seconds=1),
+            llm_token_usage=(make_token_usage(),),
+            llm_model_data=make_model_data(),
+        )
+
+    def test_usage_report_defaults_to_none(self) -> None:
+        assert self._make_bare_result().usage_report is None
+
+    def test_to_dict_emits_none_when_usage_report_is_none(self) -> None:
+        d = self._make_bare_result().to_dict()
+        assert d["usage_report"] is None
+        assert d["failed_call_count"] == 0
+        assert d["regenerations_used"] == 0
+
     def test_rejects_non_usage_report(self) -> None:
         started_at = datetime.now(timezone.utc)
         with pytest.raises(TypeError, match="ToolUsageReport"):

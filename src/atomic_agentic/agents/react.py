@@ -7,8 +7,8 @@ regenerated). The agent vets it, runs it, commits it and shows the outcome next
 round (the statements completed so far, and the last statement's failure if it
 failed); the run ends when a ``return`` runs. A cousin of ``PlanActAgent`` (one
 generated plan, many statements) that shares the statement core
-(``utils/statements.py``) and ``ToolAgent``'s ``_reject_draft`` and ``_commit``,
-collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
+(``utils/statements.py``), ``ToolAgent``'s ``_reject_draft`` and
+``ToolStatementAgent``'s ``_commit``, collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
 commits, then recovers or concludes.
 
 Statement forms: a bare ``call(...)``, ``x = <expression>``, ``return`` and
@@ -50,7 +50,7 @@ import logging
 from collections.abc import Iterable
 from typing import Any, Callable, Mapping, Optional
 
-from .toolagent import ToolAgent
+from .toolstatementagent import ToolStatementAgent
 from ..a2a import A2AClientHub
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -85,15 +85,16 @@ from ..utils.statements import (
 logger = logging.getLogger(__name__)
 
 
-class ReActAgent(ToolAgent):
+class ReActAgent(ToolStatementAgent):
     """
     Iterative agent that runs one Python statement per round (see the module
     docstring for the grammar, the rounds budget and the failure rules).
 
     ``statements_limit`` is this family's budget (``None`` or an int >= 1,
     mutable); ``regeneration_limit`` bounds how often one round's invalid draft
-    may be regenerated. Tool registration, ``instructions``, shared rendering,
-    ``_reject_draft`` and ``_commit`` are inherited from ``ToolAgent``.
+    may be regenerated. Tool registration, ``instructions``, shared rendering
+    and ``_reject_draft`` are inherited from ``ToolAgent``, ``_commit`` from
+    ``ToolStatementAgent``.
     """
 
     _TASK_CLS = ReActTask
@@ -314,7 +315,7 @@ class ReActAgent(ToolAgent):
         3. Commit the result (a batch of one); a failure recovers, a ``return``
            concludes, anything else leaves the loop to think again.
         """
-        statement = run_statement(task.statement, self._namespace(task), self._dispatch_tools)
+        statement = run_statement(task.statement, self._namespace(task), self._toolbox.dispatch_tools)
         task.statement = None  # STATE
 
         failed = self._commit(task, [statement])
@@ -327,7 +328,7 @@ class ReActAgent(ToolAgent):
     async def async_act(self, task: ReActTask) -> ReActTask:
         """Same as ``act``, awaiting ``async_run_statement``."""
         statement = await async_run_statement(
-            task.statement, self._namespace(task), self._dispatch_tools,
+            task.statement, self._namespace(task), self._toolbox.dispatch_tools,
         )
         task.statement = None  # STATE
 

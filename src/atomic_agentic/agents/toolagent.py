@@ -4,10 +4,13 @@ ToolAgent: shared ancestor for every tool-registering Agent family.
 Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: the tool
 registry (a ``ToolBox`` on ``agent.toolbox``), the optional user-defined ``instructions``, the one execution knob common to
 every grammar (``regeneration_limit``; each family owns its own budget), the
-two lifecycle helpers both families use (``_reject_draft``, ``_commit``), the
-Python-grammar hooks both families share (the builtins preamble, tool-name and
-context-name checks, the dispatch-tool lookup), and the context-native task
-frame. There are no registered constants: a value the model may reference lives in
+lifecycle helper every family uses (``_reject_draft``, with the
+``_exhaustion_detail`` hook a family overrides to show its failure state), the
+sandbox rendering, and the context-native task frame. The statement family
+(``PlanActAgent``, ``ReActAgent``) has its own ancestor,
+``ToolStatementAgent``, which owns what is specific to Python-style
+statements: ``_commit``, ``_namespace``, the context-name clash check and the
+statement fields of the result. There are no registered constants: a value the model may reference lives in
 ``task.context`` (conversation variables, runtime and input-bound values, and
 the ``task_result_i`` entries ``_seed_task`` adds), shown in the runtime
 context block like any other variable.
@@ -36,18 +39,14 @@ from typing import (
     Mapping,
     Optional,
 )
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 
 from .base import Agent
-from ..models.agents.statement_models import Statement
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
 from ..models.agents.sandbox import SandboxProfile
-from ..models.agents.tasks import AgentTask, ToolStatementTask
-from ..exceptions import (
-    AgentInvocationError,
-    ToolAgentError,
-)
+from ..models.agents.tasks import AgentTask, ToolAgentTask
+from ..exceptions import ToolAgentError
 from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -58,10 +57,7 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
-from ..utils.agents import build_usage_report
 from ..utils.rendering import frame_content, render_sandbox
-from ..utils.script import script_context_clashes
-from ..utils.statements import render_statements
 from .toolbox import ToolBox
 
 
@@ -86,17 +82,17 @@ class ToolAgent(Agent, ABC):
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
       a ``USER-DEFINED INSTRUCTIONS`` frame, only when instructions are set.
-    - ``regeneration_limit``, the only shared knob, and the two shared
-      lifecycle helpers: ``_reject_draft`` (count a rejected draft, queue the
-      family's ``_REJECTION_NOTICE`` as feedback, raise once the budget is
-      spent) and ``_commit`` (file executed statements, bind their targets).
+    - ``regeneration_limit``, the only shared knob, and the shared lifecycle
+      helper ``_reject_draft`` (count a rejected draft, queue the family's
+      ``_REJECTION_NOTICE`` as feedback, raise once the budget is spent, with
+      the family's ``_exhaustion_detail`` appended to that error; ``""`` here).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
-      names), then a check that no context name is one a statement could not
-      use.
-    - ``_dispatch_tools`` (the toolbox's ``dispatch_tools``: its tools plus its
-      builtin and method gates under their reserved names) and ``_namespace`` (the context's current
-      values): what a statement runs against.
+      names).
+    - ``result_payload_from_task``: the base payload plus
+      ``regenerations_used``; the other ``ToolAgentResult`` fields belong to
+      the family ancestor (``ToolStatementAgent`` fills ``usage_report`` and
+      ``failed_call_count``).
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
@@ -115,7 +111,7 @@ class ToolAgent(Agent, ABC):
     - ``prepare``: a no-op in both families (arguments resolve inside
       ``run_statement``, so a resolution failure is a failed step).
     - ``act``: run the staged statements through the statement core, commit
-      them (``_commit``), then recover (``_recover``) or conclude
+      them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
       (``_conclude``), which sets ``task.generated_response`` and
       ``task.complete`` on a ``return``.
     - Every assignment target is written to ``task.context``; nothing is
@@ -291,19 +287,8 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Shared helpers
     # ------------------------------------------------------------------ #
-    @property
-    def _dispatch_tools(self) -> dict[str, AtomicInvokable]:
-        """The tools a statement step can dispatch to: the toolbox's tools plus its
-        builtin and method gates under their reserved names."""
-        return self._toolbox.dispatch_tools
-
-    @staticmethod
-    def _namespace(task: ToolStatementTask) -> dict[str, Any]:
-        """The context's current values, the snapshot a statement runs against."""
-        return {name: variable.value for name, variable in task.context.items()}
-
     def _reject_draft(
-        self, task: ToolStatementTask, raw_output: str, issues: str, rejections: int,
+        self, task: ToolAgentTask, raw_output: str, issues: str, rejections: int,
     ) -> None:
         """
         Count a rejected draft and queue the feedback pair for the retry.
@@ -316,15 +301,12 @@ class ToolAgent(Agent, ABC):
         """
         # RULE: the regeneration budget is spent -> raise
         if rejections >= self._regeneration_limit:
+            detail = self._exhaustion_detail(task)
             raise ToolAgentError(
                 f"{type(self).__name__}.{self.name}: regeneration budget "
                 f"exhausted after {rejections + 1} attempt(s). "
                 f"Last feedback: {issues}"
-                + (
-                    f"\n\nFailures this round:\n{render_statements(task.round_failures)}"
-                    if task.round_failures
-                    else ""
-                )
+                + (f"\n\n{detail}" if detail else "")
             )
         task.regenerations_used += 1  # STATE
         # STATE: the pair joins the frame; the next render sends it
@@ -333,28 +315,10 @@ class ToolAgent(Agent, ABC):
             {"role": "user", "content": self._REJECTION_NOTICE.format(issues=issues)},
         ])
 
-    def _commit(self, task: ToolStatementTask, results: Sequence[Statement]) -> list[Statement]:
-        """
-        File the executed statements, bind their targets, return the failed ones.
-
-        A failed statement joins ``failed_statements``; a done one joins
-        ``completed`` and, when it has a target, is collected for one
-        ``_write_context`` that binds every success even when others failed. A
-        bare call has no target, so its value is discarded.
-        """
-        failed: list[Statement] = []
-        bound: dict[str, Any] = {}
-        for statement in results:
-            if statement.status == "failed":
-                failed.append(statement)
-                task.failed_statements.append(statement)  # STATE
-                continue
-            task.completed.append(statement)  # STATE
-            if statement.target is not None:
-                bound[statement.target] = statement.value
-        # STATE: one write binds every success, even when others failed
-        self._write_context(task, bound, create=True)
-        return failed
+    def _exhaustion_detail(self, task: ToolAgentTask) -> str:
+        """Extra text for the budget-exhausted error of ``_reject_draft``; ``""``
+        here. A family with failure state to show overrides it."""
+        return ""
 
     def render_turn(self, turn: AgentRecord, **kwargs: Any) -> list[dict[str, str]]:
         """
@@ -465,7 +429,7 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Task seeding and lifecycle hooks (abstract, no shared body)
     # ------------------------------------------------------------------ #
-    def _seed_task(self, task: ToolStatementTask) -> None:
+    def _seed_task(self, task: ToolAgentTask) -> None:
         """
         Add one read-only ``task_result_i`` entry per visible prior turn.
 
@@ -480,8 +444,6 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context``, not through
            ``_write_context``: the entries stay out of ``task.changed_context``
            and are never persisted.
-        3. Any context name that is also a registered tool id raises
-           ``AgentInvocationError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
@@ -493,25 +455,11 @@ class ToolAgent(Agent, ABC):
             task.context[name] = ContextVariable(
                 name=name, value=value, readonly=True, preview_limit=0
             )
-        clashes = script_context_clashes(task.context, self._toolbox)
-        if clashes:
-            raise AgentInvocationError(
-                f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {clashes!r} are also registered tool ids. "
-                "Rename or forget the variable, or rename the tool with to_tool."
-            )
 
-    def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
-        """Base payload plus the tool-agent fields (usage report, failed-call
-        count, regenerations)."""
+    def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
+        """Base payload plus ``regenerations_used``."""
         payload = super().result_payload_from_task(task, result)
-        payload.update(
-            usage_report=build_usage_report(
-                step for statement in (*task.completed, *task.failed_statements) for step in statement.steps
-            ),
-            failed_call_count=len(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-        )
+        payload.update(regenerations_used=task.regenerations_used)
         return payload
 
     @abstractmethod

@@ -10,13 +10,14 @@ from atomic_agentic.agents.selfask import SelfAskAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.thinking import ThinkingAgent
 from atomic_agentic.agents.toolagent import ToolAgent
+from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
-from atomic_agentic.models.agents.tasks import ThinkingTask, ToolStatementTask
+from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask, ToolStatementTask
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, ToolResult
 from ..fake_engines import FakeLLMEngine
 
@@ -281,12 +282,12 @@ def make_stub_thinker(
     )
 
 
-class StubToolAgent(ToolAgent):
-    """Test-only concrete ToolAgent: no engine call, completes in ``act`` with
-    the response ``"done"``. ``steps_text``/``directive_text`` feed the two
-    frame hooks; a test may reassign them between renders."""
+class _StubFamily:
+    """Shared stub body: no engine call, completes in ``act`` with the
+    response ``"done"``. ``steps_text``/``directive_text`` feed the two frame
+    hooks; a test may reassign them between renders. Listed first in each
+    stub's bases so its concrete hooks satisfy the abstract ones."""
 
-    _TASK_CLS = ToolStatementTask
     SANDBOX_PROFILE = STATEMENT_STRICT
     _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 
@@ -330,6 +331,18 @@ class StubToolAgent(ToolAgent):
         return self.directive_text
 
 
+class StubToolAgent(_StubFamily, ToolAgent):
+    """Test-only concrete ToolAgent (generic task class)."""
+
+    _TASK_CLS = ToolAgentTask
+
+
+class StubToolStatementAgent(_StubFamily, ToolStatementAgent):
+    """Test-only concrete ToolStatementAgent (statement task class)."""
+
+    _TASK_CLS = ToolStatementTask
+
+
 def make_stub_tool_agent(**overrides: Any) -> StubToolAgent:
     """name="tests", engine=FakeLLMEngine([]); any keyword
     (``record_enabled``, ``tools``, ``instructions``, ``steps_text``, ...)
@@ -341,6 +354,17 @@ def make_stub_tool_agent(**overrides: Any) -> StubToolAgent:
     }
     kwargs.update(overrides)
     return StubToolAgent(**kwargs)
+
+
+def make_stub_tool_statement_agent(**overrides: Any) -> StubToolStatementAgent:
+    """Same defaults as ``make_stub_tool_agent``, for the statement family."""
+    kwargs: dict[str, Any] = {
+        "name": "tests",
+        "description": "StubToolStatementAgent under test.",
+        "llm_engine": FakeLLMEngine([]),
+    }
+    kwargs.update(overrides)
+    return StubToolStatementAgent(**kwargs)
 
 
 ROLE = "You are a careful assistant."

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 from .atomic import AtomicResult
 from .llm import LLMModelData, TokenUsage
@@ -203,9 +203,11 @@ class ToolAgentResult(AgentResult):
     ------
     usage_report:
         ``ToolUsageReport`` summarizing per-tool call counts plus
-        ``total_dispatched``/``total_failed`` for the invocation. Re-derived
-        (by the caller, e.g. ``ToolAgent.result_payload_from_task``) via
-        ``utils.agents.build_usage_report`` over the task's statements.
+        ``total_dispatched``/``total_failed`` for the invocation. Set by the
+        statement agents (``ToolStatementAgent.result_payload_from_task``, via
+        ``utils.agents.build_usage_report`` over the task's statements) and by
+        a trace-recording agent later; ``None`` when the agent did not trace
+        tool usage.
 
     failed_call_count:
         Count of calls whose dispatch actually raised this run -- a cheap
@@ -217,12 +219,12 @@ class ToolAgentResult(AgentResult):
         Threaded from ``record.regenerations_used`` verbatim.
     """
 
-    usage_report: ToolUsageReport
+    usage_report: Optional[ToolUsageReport] = None
     failed_call_count: int = 0
     regenerations_used: int = 0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.usage_report, ToolUsageReport):
+        if self.usage_report is not None and not isinstance(self.usage_report, ToolUsageReport):
             raise TypeError(
                 "ToolAgentResult.usage_report must be a ToolUsageReport instance, "
                 f"got {type(self.usage_report).__name__}."
@@ -232,7 +234,7 @@ class ToolAgentResult(AgentResult):
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation."""
         data = AgentResult.to_dict(self)
-        data["usage_report"] = self.usage_report.to_dict()
+        data["usage_report"] = None if self.usage_report is None else self.usage_report.to_dict()
         data["failed_call_count"] = self.failed_call_count
         data["regenerations_used"] = self.regenerations_used
         return data
@@ -243,7 +245,7 @@ class PlanActAgentResult(ToolAgentResult):
     """
     Successful PlanActAgent invocation result, a ``ToolAgentResult``
     subclass. ``usage_report``/``failed_call_count``/``regenerations_used``
-    are all real, inherited, required fields -- ``agents/planact.py``'s
+    are all real, inherited fields -- ``agents/planact.py``'s
     ``result_payload_from_task`` populates ``usage_report``/
     ``failed_call_count`` via ``build_usage_report``/
     ``len(task.failed_statements)``, mirroring ``PlanActAgent``'s/

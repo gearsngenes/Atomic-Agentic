@@ -90,7 +90,7 @@ class TestTelugu:
         assert COMP in agent.toolbox
         for spelling in (COMP, DEC):
             statement = compile_statements(f"r = {spelling}(1, 2)", STATEMENT_STRICT, limit=1)[0][0]
-            assert run_statement(statement, {}, agent._dispatch_tools) is not None
+            assert run_statement(statement, {}, agent.toolbox.dispatch_tools) is not None
 
     def test_telugu_parameter_name_on_a_callable_tool(self):
         ns = {}

@@ -54,7 +54,7 @@ from typing import Any, Callable, ClassVar, Mapping, Optional
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..a2a.a2a_client_hub import A2AClientHub
 
-from .toolagent import ToolAgent
+from .toolstatementagent import ToolStatementAgent
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     NOTHING_COMPLETED,
@@ -85,9 +85,9 @@ from ..utils.statements import (
 )
 
 
-class PlanActAgent(ToolAgent):
+class PlanActAgent(ToolStatementAgent):
     """
-    One-shot-planning tool-invoking agent, a ``ToolAgent`` sibling of
+    One-shot-planning tool-invoking agent, a ``ToolStatementAgent`` sibling of
     ``ReActAgent``: one generated plan of Python-style statements, scheduled
     into conflict-free batches (see the module docstring for the grammar,
     scheduling, failure and cost rules).
@@ -106,8 +106,9 @@ class PlanActAgent(ToolAgent):
     statement of this invoke bound). A writable name is updated in place, and
     only declared destinations persist (see ``Agent.record``).
 
-    Tool registration, ``instructions``, shared rendering, ``_reject_draft``
-    and ``_commit`` are inherited from ``ToolAgent``; this class owns the plan
+    Tool registration, ``instructions``, shared rendering and ``_reject_draft``
+    are inherited from ``ToolAgent``, ``_commit`` from ``ToolStatementAgent``;
+    this class owns the plan
     lifecycle (its ``_vet``, ``_recover`` and ``_conclude`` steps) and the
     ``tool_calls_limit``, ``replanning_limit`` and
     ``statement_concurrency_limit`` knobs. ``statement_concurrency_limit`` caps
@@ -255,7 +256,7 @@ class PlanActAgent(ToolAgent):
         )
 
     def result_payload_from_task(self, task: PlanActTask, result: Any) -> dict[str, Any]:
-        """ToolAgent payload plus ``repair_rounds_used``."""
+        """ToolStatementAgent payload plus ``repair_rounds_used``."""
         payload = super().result_payload_from_task(task, result)
         payload["repair_rounds_used"] = task.repair_rounds_used
         return payload
@@ -399,7 +400,7 @@ class PlanActAgent(ToolAgent):
 
         batch = task.pending.pop(0)  # STATE
         namespace = self._namespace(task)
-        tools = self._dispatch_tools
+        tools = self._toolbox.dispatch_tools
         # RULE: every statement of the batch runs even if one fails (a step's
         # Exception is already a failed step); results stay in batch order
         if len(batch) == 1:
@@ -424,7 +425,7 @@ class PlanActAgent(ToolAgent):
 
         batch = task.pending.pop(0)  # STATE
         namespace = self._namespace(task)
-        tools = self._dispatch_tools
+        tools = self._toolbox.dispatch_tools
         results = list(await asyncio.gather(
             *(async_run_statement(statement, namespace, tools) for statement in batch)
         ))

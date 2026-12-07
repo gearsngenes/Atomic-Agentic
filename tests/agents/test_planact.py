@@ -52,7 +52,7 @@ def sources(batches: list[list[Statement]]) -> list[list[str]]:
 
 def run(agent: PlanActAgent, source: str) -> list[Statement]:
     statements, _ = compile_statements(source, STATEMENT_STRICT, limit=None)
-    return [run_statement(s, {}, agent._dispatch_tools) for s in statements]
+    return [run_statement(s, {}, agent.toolbox.dispatch_tools) for s in statements]
 
 
 # --------------------------------------------------------------------------- #
