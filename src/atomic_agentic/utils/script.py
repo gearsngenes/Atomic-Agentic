@@ -14,6 +14,7 @@ from ..constants.agents import (
     SUB_NAME_PREFIX,
     TASK_RESULT_PREFIX,
 )
+from ..constants.prompts import SANDBOX_REFUSAL
 from ..exceptions import BlackboardParseError, ToolRegistrationError
 from ..models.agents.statement_models import Statement, Step
 from .agents import (
@@ -175,7 +176,7 @@ def _build_call_step(
         # type it is allowed on is the run-time gate's check.
         if not any(method_name in names for names in (*profile.attr_table.values(), profile.unknown_attrs)):
             raise BlackboardParseError(
-                f"method {method_name!r} is not an allowed method call: "
+                f"method {method_name!r} is {SANDBOX_REFUSAL}: "
                 f"{ast.unparse(call_node.func)!r}."
             )
         obj_expr = _hoist_calls(
@@ -716,7 +717,7 @@ def validate_references(
                 if hasattr(builtins, step.tool):
                     issues.append(
                         f"statement producing {label} calls python builtin "
-                        f"{step.tool!r}, which is not an allowed builtin."
+                        f"{step.tool!r}, which is {SANDBOX_REFUSAL}."
                     )
                 else:
                     issues.append(

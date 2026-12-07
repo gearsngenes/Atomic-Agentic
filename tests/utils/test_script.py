@@ -216,7 +216,7 @@ class TestParseStatementAttributeCalls:
 
     @pytest.mark.parametrize("method", ["format", "format_map", "ljust", "encode", "no_such_method"])
     def test_method_in_no_permitted_class_raises_at_parse_time(self, method: str) -> None:
-        with pytest.raises(BlackboardParseError, match="not an allowed method call"):
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
             parse_statement(f"y = obj.{method}(1)")
 
     def test_dunder_method_call_raises(self) -> None:
@@ -571,7 +571,7 @@ class TestValidateReferences:
     def test_disallowed_builtin_is_reported_specifically(self) -> None:
         issues = _issues([_stmt("assign", "y", Step(kind="tool", tool="eval"))])
 
-        assert len(issues) == 1 and "not an allowed builtin" in issues[0]
+        assert len(issues) == 1 and "not in the currently available sandbox" in issues[0]
 
     def test_builtin_and_method_steps_are_not_checked_against_the_toolbox(self) -> None:
         st = _stmt("assign", "y", Step(kind="tool", tool=PY_BUILTIN_ALIAS, args=("len", _const(1))))
@@ -675,14 +675,14 @@ class TestParserReadsProfile:
         profile = self._profile(extra_attrs={str: ["zfill"]})
 
         assert _own(parse_statement("z = s.zfill(5)", profile)).tool == ATTR_CALL_ALIAS
-        with pytest.raises(BlackboardParseError, match="not an allowed method call"):
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
             parse_statement("z = s.zfill(5)")
 
     def test_a_method_in_the_unknown_box_passes_and_an_unlisted_one_does_not(self) -> None:
         profile = self._profile(extra_attrs={None: ["status"]})
 
         assert _own(parse_statement("z = r.status()", profile)).tool == ATTR_CALL_ALIAS
-        with pytest.raises(BlackboardParseError, match="not an allowed method call"):
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
             parse_statement("z = r.other()", profile)
 
     def test_the_profile_reaches_a_nested_call(self) -> None:

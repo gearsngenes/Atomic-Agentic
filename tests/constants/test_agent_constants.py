@@ -112,7 +112,7 @@ class TestFrameSubjects:
             "THOUGHTS",
             "STEPS",
             "TOOL-CALLING INSTRUCTIONS",
-            "AVAILABLE TOOLS",
+            "PYTHON SANDBOX",
             "PLAN-ASK INSTRUCTIONS",
             "SELF-ASK INSTRUCTIONS",
             "USER-DEFINED INSTRUCTIONS",

@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.agents.react import ReActAgent
-from atomic_agentic.constants.prompts import REACTOR_PROMPT
+from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.results.agents import ToolAgentResult
@@ -535,6 +535,13 @@ class TestReActExecutionFailure:
         assert task.round_failures == []
         assert task.statement.source == "return 1"
 
+    def test_a_sandbox_refusal_failure_note_carries_the_refusal_suffix(self) -> None:
+        agent = make_react_agent(["r = n.strip()", "return 1"])
+        agent.get_conversation().remember("n", 1)
+        agent.invoke({"prompt": "run"})
+
+        assert SANDBOX_REFUSAL in prompt_text(agent, 1)
+
     def test_the_failure_persists_through_a_regeneration_of_the_next_round(self) -> None:
         agent = make_react_agent(["fail_tool()", "return missing", "return 1"], regeneration_limit=1)
         agent.invoke({"prompt": "run"})
@@ -942,7 +949,7 @@ class TestReActRendering:
 
         system = next(m["content"] for m in agent._llm_engine.calls[0] if m["role"] == "system")
         assert "TOOL-CALLING INSTRUCTIONS" in system
-        assert "AVAILABLE TOOLS" in system
+        assert "PYTHON SANDBOX" in system
         assert "USER-DEFINED INSTRUCTIONS" in system and "Be terse." in system
 
     def test_instructions_slot_runs_once_across_a_multi_round_run(self) -> None:

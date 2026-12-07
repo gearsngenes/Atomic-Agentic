@@ -4,6 +4,7 @@ import builtins
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from ..constants.prompts import SANDBOX_REFUSAL
 from ..tools import Tool
 
 if TYPE_CHECKING:
@@ -26,7 +27,7 @@ def _reject_callable_arguments(args: tuple, kwargs: dict) -> None:
     """
     for value in (*args, *kwargs.values()):
         if callable(value):
-            raise ValueError("callable arguments are not available here")
+            raise ValueError(f"callable arguments are {SANDBOX_REFUSAL}")
 
 
 def make_builtin_gate(profile: SandboxProfile) -> Tool:
@@ -59,7 +60,7 @@ def make_builtin_gate(profile: SandboxProfile) -> Tool:
         4. The builtin is called.
         """
         if name not in builtin_names:
-            raise ValueError(f"python builtin {name!r} is not available here")
+            raise ValueError(f"python builtin {name!r} is {SANDBOX_REFUSAL}")
         if name == "type" and (len(args) != 1 or kwargs):
             raise ValueError("type() takes exactly one positional argument here")
         _reject_callable_arguments(args, kwargs)
@@ -100,8 +101,8 @@ def make_attr_gate(profile: SandboxProfile) -> Tool:
         binding. Unpacked only internally, right at the real invocation.
 
         1. Walk ``type(obj).__mro__`` over the profile's attribute table and
-           take the first class with an entry. A class with
-           its own entry does not inherit its parent's (explicit per type).
+           take the first class with an entry. A class with its own entry does
+           not inherit its parent's (explicit per type).
         2. Entry found: ``method_name`` must be in it, else ``ValueError``; the
            method is called off that table class, never the instance, so a
            subclass override or instance attribute can't change what runs.
@@ -117,12 +118,12 @@ def make_attr_gate(profile: SandboxProfile) -> Tool:
             allowed = table.get(cls)
             if allowed is not None:
                 if method_name not in allowed:
-                    raise ValueError(f"method {cls.__name__}.{method_name} is not available here")
+                    raise ValueError(f"method {cls.__name__}.{method_name} is {SANDBOX_REFUSAL}")
                 break
         else:
             if method_name not in unknown_names:
                 raise ValueError(
-                    f"method calls on {type(obj).__name__!r} values are not available here"
+                    f"method calls on {type(obj).__name__!r} values are {SANDBOX_REFUSAL}"
                 )
             cls = type(obj)
         _reject_callable_arguments(args, kwargs)

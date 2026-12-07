@@ -4,12 +4,26 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from pprint import pformat
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import FRAME_SUBJECTS
-from ..constants.prompts import CONTEXT_PREAMBLE
+from ..constants.prompts import (
+    CONTEXT_PREAMBLE,
+    SANDBOX_ATTRS,
+    SANDBOX_BUILTINS,
+    SANDBOX_NO_ATTRS,
+    SANDBOX_NO_BUILTINS,
+    SANDBOX_NO_TOOLS,
+    SANDBOX_PREAMBLE,
+    SANDBOX_TOOLS,
+    SANDBOX_UNKNOWN_ATTRS,
+    TOOLS_PREAMBLE,
+)
 from ..models.agents.context import ContextVariable
 from ..models.agents.thoughts import QAThought
+
+if TYPE_CHECKING:
+    from ..models.agents.sandbox import SandboxProfile
 
 __all__ = [
     "stringify_value",
@@ -18,6 +32,7 @@ __all__ = [
     "render_context_entries",
     "render_task_block",
     "render_qa_thoughts",
+    "render_sandbox",
 ]
 
 _FRAME_MARKER = re.compile(
@@ -184,3 +199,38 @@ def render_qa_thoughts(thoughts: Sequence[QAThought]) -> str:
     markers.
     """
     return "\n---\n".join(f"Q: {t.question}\nA: {t.answer}" for t in thoughts)
+
+
+def render_sandbox(profile: SandboxProfile, tools_text: str) -> str:
+    """
+    The body of the ``PYTHON SANDBOX`` frame, from ``profile`` and the toolbox's rendered tool text.
+
+    1. ``SANDBOX_PREAMBLE``.
+    2. Builtins: ``SANDBOX_BUILTINS`` with ``profile.builtins`` sorted and comma-joined, or ``SANDBOX_NO_BUILTINS``.
+    3. Tools: ``SANDBOX_TOOLS`` (``TOOLS_PREAMBLE`` + ``tools_text``), or ``SANDBOX_NO_TOOLS`` when ``tools_text`` is empty.
+    4. Attributes: one ``Type: a, b`` line per ``profile.attr_table`` entry (table order, names sorted; ``bool`` skipped when its set equals ``int``'s), then ``SANDBOX_UNKNOWN_ATTRS`` when ``profile.unknown_attrs`` is non-empty; no lines at all: ``SANDBOX_NO_ATTRS``.
+    5. The four parts joined by a blank line.
+
+    Pure text; no elision here (the caller frames it with ``frame_content``).
+    """
+    table = profile.attr_table
+    if profile.builtins:
+        builtins_part = SANDBOX_BUILTINS.format(names=", ".join(sorted(profile.builtins)))
+    else:
+        builtins_part = SANDBOX_NO_BUILTINS
+
+    if tools_text:
+        tools_part = SANDBOX_TOOLS.format(preamble=TOOLS_PREAMBLE, tools=tools_text)
+    else:
+        tools_part = SANDBOX_NO_TOOLS
+
+    lines = [
+        f"{owner.__name__}: {', '.join(sorted(names))}"
+        for owner, names in table.items()
+        if not (owner is bool and names == table.get(int))  # shares int's set
+    ]
+    if profile.unknown_attrs:
+        lines.append(SANDBOX_UNKNOWN_ATTRS.format(names=", ".join(sorted(profile.unknown_attrs))))
+    attrs_part = SANDBOX_ATTRS.format(lines="\n".join(lines)) if lines else SANDBOX_NO_ATTRS
+
+    return "\n\n".join((SANDBOX_PREAMBLE, builtins_part, tools_part, attrs_part))

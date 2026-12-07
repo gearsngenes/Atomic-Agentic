@@ -41,7 +41,7 @@ FRAME_SUBJECTS: tuple[str, ...] = (
     "THOUGHTS",
     "STEPS",
     "TOOL-CALLING INSTRUCTIONS",
-    "AVAILABLE TOOLS",
+    "PYTHON SANDBOX",
     "PLAN-ASK INSTRUCTIONS",
     "SELF-ASK INSTRUCTIONS",
     "USER-DEFINED INSTRUCTIONS",
@@ -233,7 +233,7 @@ DUNDER_ATTRIBUTE_PATTERN: re.Pattern[str] = re.compile(r"^__.*__$")
 _INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
 
 # Method calls (`obj.method(...)`) a PlanAct script may make, keyed by the
-# builtin class they belong to. the method gate made by agents.tools.make_attr_gate resolves the
+# builtin class they belong to. The method gate made by agents.tools.make_attr_gate resolves the
 # receiver's most specific class in the profile's table (walking its MRO, so a
 # subclass resolves to its nearest table class) and calls the method off
 # that class itself, never off the instance. ``format``/``format_map`` are

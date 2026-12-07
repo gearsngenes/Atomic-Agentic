@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.agents.planact import PlanActAgent
-from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT
+from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
 from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 from atomic_agentic.models.agents.statement_models import Statement
@@ -590,6 +590,13 @@ class TestPlanActFailureAndRepair:
         assert this_round.startswith("b = fail_tool()  # FAILED:")
         assert "NOT RUN" not in block
         assert "c = add(a, 1)" not in block and "return c" not in block
+
+    def test_a_sandbox_refusal_failure_note_carries_the_refusal_suffix(self) -> None:
+        agent = make_planact_agent(["r = n.strip()", "return 1"], replanning_limit=1)
+        agent.get_conversation().remember("n", 1)
+        agent.invoke({"prompt": "run"})
+
+        assert SANDBOX_REFUSAL in steps_block(agent, 1)
 
     def test_repair_block_with_nothing_completed(self) -> None:
         agent = make_planact_agent(["b = fail_tool()", "return 1"], replanning_limit=1)
@@ -1233,7 +1240,7 @@ class TestMutationAndSafety:
         )
         agent = make_planact_agent([script], regeneration_limit=0)
 
-        with pytest.raises(ToolAgentError, match="not an allowed"):
+        with pytest.raises(ToolAgentError, match="not in the currently available sandbox"):
             agent.invoke({"prompt": "go"})
 
     @pytest.mark.parametrize(
@@ -1241,14 +1248,14 @@ class TestMutationAndSafety:
         [
             ("m = map(s.format, items)\nreturn list(m)", "callable arguments"),
             ("r = sorted(items, key=s.format)\nreturn r", "callable arguments"),
-            ("t = type(x)\nm = t.mro()\nreturn m", "not an allowed method call"),
-            ("r = s.format(x)\nreturn r", "not an allowed method call"),
+            ("t = type(x)\nm = t.mro()\nreturn m", "not in the currently available sandbox"),
+            ("r = s.format(x)\nreturn r", "not in the currently available sandbox"),
             ('r = f"{x.__class__}"\nreturn r', "dunder"),
-            ("r = getattr(x, 'y')\nreturn r", "not an allowed builtin"),
-            ("r = vars(x)\nreturn r", "not an allowed builtin"),
-            ("r = globals()\nreturn r", "not an allowed builtin"),
+            ("r = getattr(x, 'y')\nreturn r", "not in the currently available sandbox"),
+            ("r = vars(x)\nreturn r", "not in the currently available sandbox"),
+            ("r = globals()\nreturn r", "not in the currently available sandbox"),
             ("r = x.__class__.__bases__\nreturn r", "dunder"),
-            ("r = open('f')\nreturn r", "not an allowed builtin"),
+            ("r = open('f')\nreturn r", "not in the currently available sandbox"),
         ],
     )
     def test_adversarial_corpus_is_rejected(self, script: str, expected: str) -> None:

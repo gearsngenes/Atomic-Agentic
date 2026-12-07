@@ -50,10 +50,8 @@ from ..exceptions import (
 )
 from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
-    BUILTINS_PREAMBLE,
     DEFAULT_PRE_INVOKE,
     INSTRUCTIONS_PRECEDENCE,
-    TOOLS_PREAMBLE,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
@@ -61,7 +59,7 @@ from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
 from ..utils.agents import build_usage_report
-from ..utils.rendering import frame_content
+from ..utils.rendering import frame_content, render_sandbox
 from ..utils.script import script_context_clashes
 from ..utils.statements import render_statements
 from .toolbox import ToolBox
@@ -101,9 +99,9 @@ class ToolAgent(Agent, ABC):
       values): what a statement runs against.
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
-      (the family's ``TOOL_INSTRUCTIONS``), framed ``AVAILABLE TOOLS``
-      (``_render_tools()``: ``TOOLS_PREAMBLE``, the tool list, then
-      ``BUILTINS_PREAMBLE``), then the framed user instructions.
+      (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
+      (``_render_tools()``: generated from the toolbox's sandbox profile and
+      its tool list by ``render_sandbox``), then the framed user instructions.
     - ``to_dict()`` diagnostics for the above.
 
     What it does not own: any ``think``/``act`` body, any draft loop, or
@@ -386,19 +384,18 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     def _render_tools(self) -> str:
         """
-        The ``AVAILABLE TOOLS`` body: ``TOOLS_PREAMBLE``, the toolbox's rendering
-        (an empty tool list drops its part), then the permitted Python builtins
-        text.
+        The ``PYTHON SANDBOX`` body, regenerated on every call from the toolbox's
+        sandbox profile and tool rendering, so a profile mutator changes the next
+        prompt.
         """
-        parts = (TOOLS_PREAMBLE, self._toolbox.render(), BUILTINS_PREAMBLE)
-        return "\n\n".join(part for part in parts if part)
+        return render_sandbox(self._toolbox.sandbox_profile, self._toolbox.render())
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
         """
         Render the system message as up to three framed sections.
 
         1. ``TOOL-CALLING INSTRUCTIONS``: the family's ``TOOL_INSTRUCTIONS``.
-        2. ``AVAILABLE TOOLS``: ``_render_tools()``.
+        2. ``PYTHON SANDBOX``: ``_render_tools()``.
         3. With instructions: ``INSTRUCTIONS_PRECEDENCE``, then
            ``task.instructions`` (rendered by ``pre_process``) in its
            ``USER-DEFINED INSTRUCTIONS`` frame.
@@ -408,7 +405,7 @@ class ToolAgent(Agent, ABC):
         """
         sections = [
             frame_content(self.TOOL_INSTRUCTIONS, "TOOL-CALLING INSTRUCTIONS"),
-            frame_content(self._render_tools(), "AVAILABLE TOOLS"),
+            frame_content(self._render_tools(), "PYTHON SANDBOX"),
         ]
 
         if self._instructions is not None:

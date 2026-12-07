@@ -7,14 +7,18 @@ import pytest
 
 import atomic_agentic.constants.agents as agent_constants
 import atomic_agentic.constants.prompts as prompt_constants
-from atomic_agentic.constants.agents import (
-    ALLOWED_ATTR_METHODS,
-    ALLOWED_PY_BUILTINS,
-    FRAME_SUBJECTS,
-)
+from atomic_agentic.constants.agents import FRAME_SUBJECTS
 from atomic_agentic.constants.prompts import (
-    BUILTINS_PREAMBLE,
     DEFAULT_INSTRUCTIONS,
+    SANDBOX_ATTRS,
+    SANDBOX_BUILTINS,
+    SANDBOX_NO_ATTRS,
+    SANDBOX_NO_BUILTINS,
+    SANDBOX_NO_TOOLS,
+    SANDBOX_PREAMBLE,
+    SANDBOX_REFUSAL,
+    SANDBOX_TOOLS,
+    SANDBOX_UNKNOWN_ATTRS,
     LAST_STATEMENT_NOTICE,
     PLAN_COMPLETED_HEADING,
     PLAN_REJECTION_NOTICE,
@@ -65,7 +69,15 @@ EXPECTED_NAMES = {
     "CONTEXT_PREAMBLE",
     "TOOLS_PREAMBLE",
     "INSTRUCTIONS_PRECEDENCE",
-    "BUILTINS_PREAMBLE",
+    "SANDBOX_PREAMBLE",
+    "SANDBOX_BUILTINS",
+    "SANDBOX_NO_BUILTINS",
+    "SANDBOX_TOOLS",
+    "SANDBOX_NO_TOOLS",
+    "SANDBOX_ATTRS",
+    "SANDBOX_NO_ATTRS",
+    "SANDBOX_UNKNOWN_ATTRS",
+    "SANDBOX_REFUSAL",
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
     "QUESTION_LABEL",
@@ -121,26 +133,34 @@ class TestRoundMessages:
         assert "Tool calls remaining" in prompt_constants.PLAN_REPAIR_REMAINING
 
 
-class TestBuiltinsPreamble:
-    def test_preamble_lists_exactly_the_allowlist(self) -> None:
-        for name in ALLOWED_PY_BUILTINS:
-            assert name in BUILTINS_PREAMBLE
-        assert "eval" not in BUILTINS_PREAMBLE
+class TestSandboxFrameProse:
+    def test_templates_carry_their_placeholders(self) -> None:
+        assert "{names}" in SANDBOX_BUILTINS
+        assert "{preamble}" in SANDBOX_TOOLS and "{tools}" in SANDBOX_TOOLS
+        assert "{lines}" in SANDBOX_ATTRS
+        assert "{names}" in SANDBOX_UNKNOWN_ATTRS
+        for text in (SANDBOX_PREAMBLE, SANDBOX_NO_BUILTINS, SANDBOX_NO_TOOLS, SANDBOX_NO_ATTRS):
+            assert "{" not in text
 
-    def test_preamble_lists_every_allowed_method(self) -> None:
-        lines = BUILTINS_PREAMBLE.splitlines()
-        for cls, methods in ALLOWED_ATTR_METHODS.items():
-            if cls is bool:
-                continue
-            assert f"{cls.__name__}: {', '.join(sorted(methods))}" in lines
+    def test_section_headers(self) -> None:
+        assert SANDBOX_BUILTINS.startswith("# BUILTINS")
+        assert SANDBOX_NO_BUILTINS.startswith("# BUILTINS")
+        assert SANDBOX_TOOLS.startswith("# TOOLS")
+        assert SANDBOX_NO_TOOLS.startswith("# TOOLS")
+        assert SANDBOX_ATTRS.startswith("# ATTRIBUTES BY TYPE")
+        assert SANDBOX_NO_ATTRS.startswith("# ATTRIBUTES BY TYPE")
 
-    def test_preamble_groups_methods_by_type_and_skips_bool(self) -> None:
-        lines = BUILTINS_PREAMBLE.splitlines()
-        assert "int: bit_length, to_bytes" in lines
-        assert not any(line.startswith("bool:") for line in lines)
+    def test_refusal_text(self) -> None:
+        assert SANDBOX_REFUSAL == "not in the currently available sandbox, try a different strategy"
 
-    def test_preamble_says_listed_things_are_the_only_callables(self) -> None:
-        assert "tools, builtins and methods are the only things you can call" in BUILTINS_PREAMBLE
+    def test_removed_builtins_preamble_is_gone(self) -> None:
+        assert not hasattr(prompt_constants, "BUILTINS_PREAMBLE")
+        assert "BUILTINS_PREAMBLE" not in prompt_constants.__all__
+
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_family_prompts_name_the_python_sandbox_frame(self, prompt: str) -> None:
+        assert "PYTHON SANDBOX" in prompt
+        assert "AVAILABLE TOOLS" not in prompt
 
 
 class TestFamilyPromptsSurviveFraming:
