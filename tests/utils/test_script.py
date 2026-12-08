@@ -79,9 +79,19 @@ class TestParseStatementAssignment:
         with pytest.raises(BlackboardParseError):
             parse_statement(statement)
 
-    def test_reserved_sub_name_prefix_on_target_raises(self) -> None:
+    @pytest.mark.parametrize(
+        "source",
+        ["_SUB_0 = 1", "y = _SUB_0", "y = f(_SUB_0)", "y = _SUB_0.upper()", "_SUB_0(1)",
+         "return _SUB_1"],
+    )
+    def test_sub_name_anywhere_in_a_statement_raises(self, source: str) -> None:
         with pytest.raises(BlackboardParseError, match="_SUB_"):
-            parse_statement("_SUB_0 = 1")
+            parse_statement(source)
+
+    def test_sub_prefixed_attribute_name_is_not_a_name(self) -> None:
+        # an attribute is not an ast.Name; the by-name sandbox preflight handles it
+        with pytest.raises(BlackboardParseError, match="sandbox|not"):
+            parse_statement("y = x._SUB_0")
 
     def test_reserved_task_result_prefix_on_target_raises(self) -> None:
         with pytest.raises(BlackboardParseError, match="task_result_"):
@@ -320,6 +330,23 @@ class TestParseStatementAttributeReads:
         assert _own(parse_statement("y = obj.get(1)")).tool == ATTR_ALIAS
 
 
+class TestKeywordHoistOrder:
+    def test_keyword_calls_hoist_after_receiver_and_positionals(self) -> None:
+        statement = parse_statement("y = 1 + o.get(q.strip(), default=r.strip())")
+
+        tools = [(s.args[1] if s.tool == ATTR_ALIAS else s.tool) for s in statement.steps]
+        assert tools == ["strip", "strip", "get", None]
+        assert statement.steps[0].args[0].id == "q"
+        assert statement.steps[1].args[0].id == "r"
+
+    def test_nested_call_keyword_order(self) -> None:
+        statement = parse_statement("y = f(q.strip(), k=r.strip())")
+
+        first, second, own = statement.steps
+        assert first.args[0].id == "q" and second.args[0].id == "r"
+        assert own.tool == "f" and "k" in own.kwargs
+
+
 class TestParseStatementRejectedForms:
     def test_ternary_call_in_body_branch_raises(self) -> None:
         with pytest.raises(BlackboardParseError, match="conditional expression"):
@@ -333,16 +360,16 @@ class TestParseStatementRejectedForms:
         with pytest.raises(BlackboardParseError, match="conditional expression"):
             parse_statement("y = f() if True else g()")
 
-    def test_ternary_with_no_call_anywhere_is_legal(self) -> None:
-        step = _own(parse_statement("y = 1 if flag else 2"))
+    def test_ternary_with_no_call_anywhere_raises(self) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expressions are not supported"):
+            parse_statement("y = 1 if flag else 2")
 
-        assert step.kind == "eval" and isinstance(step.args[0], ast.IfExp)
+    def test_ternary_call_only_in_condition_raises(self) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expression"):
+            parse_statement("y = 1 if cond() else 2")
 
-    def test_ternary_call_only_in_condition_is_legal_and_hoisted(self) -> None:
-        statement = parse_statement("y = 1 if cond() else 2")
-
-        assert len(statement.steps) == 2
-        assert statement.steps[0].name == "_SUB_0" and statement.steps[0].tool == "cond"
+    def test_and_or_still_parse(self) -> None:
+        assert parse_statement("y = a and b or c").target == "y"
 
     def test_await_in_assignment_raises(self) -> None:
         with pytest.raises(BlackboardParseError, match="await"):
@@ -412,14 +439,10 @@ class TestParseFirstStatement:
 
         assert [s.tool for s in statement.steps[:2]] == ["f", "g"]
 
-    def test_call_free_ternary_parses(self) -> None:
-        statement, _ = parse_first_statement("x = 1 if a else 2")
-
-        assert statement.steps[-1].kind == "eval"
-
-    def test_ternary_with_a_call_in_a_branch_is_still_rejected(self) -> None:
+    @pytest.mark.parametrize("source", ["x = 1 if a else 2", "x = 1 if a else g()"])
+    def test_every_ternary_is_rejected(self, source: str) -> None:
         with pytest.raises(BlackboardParseError, match="conditional expression"):
-            parse_first_statement("x = 1 if a else g()")
+            parse_first_statement(source)
 
     def test_fence_is_stripped(self) -> None:
         statement, _ = parse_first_statement("```python\nx = add(1, 2)\n```")
@@ -597,9 +620,16 @@ class TestToolNameAndContextChecks:
     def test_non_reserved_names(self, name: str) -> None:
         assert not is_script_reserved_name(name)
 
-    def test_reserved_context_names_are_framework_names_only(self) -> None:
-        names = ["ok", "_x", "attr_call", "__attr__", "len", "__x__"]
-        assert script_reserved_context_names(names) == ["__attr__"]
+    def test_reserved_context_names_cover_framework_builtin_and_sub_names(self) -> None:
+        names = ["ok", "_x", "attr_call", "__attr__", "len", "id", "_SUB_0", "__x__"]
+        assert script_reserved_context_names(names) == ["_SUB_0", "__attr__", "id", "len"]
+
+    def test_sub_prefix_is_reserved(self) -> None:
+        assert is_script_reserved_name("_SUB_3")
+
+    def test_a_sub_prefixed_tool_name_is_rejected(self) -> None:
+        with pytest.raises(ToolRegistrationError, match="_SUB_"):
+            check_script_tool_name("_SUB_x")
 
 
 def _stmt(kind: str, target, *steps: Step) -> Statement:
@@ -722,7 +752,8 @@ class TestValidateReferencesMutatorsOnReadonly:
     def test_alias_by_assignment_is_protected(self) -> None:
         issues = self._check("a = ro\na.append(1)")
 
-        assert any("mutating method 'append'" in i and "'a'" in i for i in issues)
+        assert any("mutating method 'append'" in i and "'ro'" in i for i in issues)
+        assert all("'a'" not in i for i in issues)
 
     def test_reassigning_an_alias_to_a_new_value_clears_protection(self) -> None:
         issues = self._check("a = ro\na = [1]\na.append(2)")
@@ -732,7 +763,7 @@ class TestValidateReferencesMutatorsOnReadonly:
     def test_alias_by_get_is_protected(self) -> None:
         issues = self._check("v = ro.get(0)\nv.append(1)")
 
-        assert any("mutating method" in i and "'v'" in i for i in issues)
+        assert any("mutating method" in i and "'ro'" in i for i in issues)
 
     def test_reading_a_mutator_off_a_readonly_name_is_flagged(self) -> None:
         issues = self._check("t(cb=ro.append)")
@@ -751,12 +782,42 @@ class TestValidateReferencesMutatorsOnReadonly:
     def test_protection_propagates_through_a_read(self) -> None:
         issues = self._check("v = ro.items\nv.append(1)")
 
-        assert any("mutating method 'append'" in i and "'v'" in i for i in issues)
+        assert any("mutating method 'append'" in i and "'ro'" in i for i in issues)
 
     def test_copy_and_new_builtin_objects_are_not_protected(self) -> None:
         for setup in ("c = ro.copy()", "c = list(ro)", "c = ro.split(',')"):
             issues = self._check(setup + "\nc.append(1)")
             assert all("mutating" not in i for i in issues), setup
+
+    def test_message_names_the_readonly_root_not_a_scratch_name(self) -> None:
+        statement = parse_statement("y = x.items.append(3)")
+
+        issues = validate_references(
+            [statement], frozenset(), frozenset({"x"}), frozenset({"x"}),
+        )
+
+        assert issues and all("_SUB_" not in i for i in issues)
+        assert any("mutating method 'append' on 'x'" in i for i in issues)
+
+    def test_read_of_a_mutator_names_the_root(self) -> None:
+        issues = self._check("t(cb=ro.items.append)")
+
+        assert any("reads mutating method 'append' on 'ro'" in i for i in issues)
+
+    def test_hoisted_step_label_is_the_source(self) -> None:
+        statement = parse_statement("y = unknown(1) + 2")
+
+        issues = validate_references([statement], frozenset(), frozenset(), frozenset())
+
+        assert any("sub-step `unknown(1)` calls unregistered tool" in i for i in issues)
+        assert all("_SUB_" not in i for i in issues)
+
+    def test_own_step_label_stays_the_target(self) -> None:
+        issues = validate_references(
+            [parse_statement("y = unknown(1)")], frozenset(), frozenset(), frozenset(),
+        )
+
+        assert any(i.startswith("statement producing y calls") for i in issues)
 
 
 class TestParserReadsProfile:

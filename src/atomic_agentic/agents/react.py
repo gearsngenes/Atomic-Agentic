@@ -16,8 +16,8 @@ Statement forms: a bare ``call(...)``, ``x = <expression>``, ``return`` and
 an allowed builtin, a method on any value) anywhere, including inside other
 calls, alongside literals, names, subscripts, attribute reads, container
 literals, f-strings, binary and unary operators, ``not`` and comparisons.
-``and``/``or``, ternaries, comprehensions, lambdas, ``await`` and control flow
-are rejected.
+``and``/``or``; conditional expressions, comprehensions, lambdas, ``await`` and
+control flow are rejected.
 
 A statement's calls are steps that run in order within the round, innermost
 first and left to right; every call runs, nothing short-circuits. Hoisted

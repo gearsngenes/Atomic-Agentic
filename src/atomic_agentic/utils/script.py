@@ -24,6 +24,7 @@ from .agents import (
     evaluate_expr,
     extract_identifiers,
     reject_unsupported_forms,
+    step_source,
     strip_code_fence,
 )
 
@@ -71,8 +72,8 @@ def _process_call_args(
     to ``hoisted``), then validates each resulting dependency-free argument
     via a dry-run evaluation (raising early on a guaranteed-bad constant
     expression) without folding it -- the original expression form is
-    always what gets stored. Shared by both the top-level call (case A)
-    and every recursively hoisted call.
+    always what gets stored. Shared by the top-level call and every
+    recursively hoisted call.
 
     A positional entry that is an ``ast.Starred`` (a ``*expr`` unpack) is
     never eagerly folded, regardless of whether its own inner expr has
@@ -169,10 +170,8 @@ def _build_call_step(
     branch lives, so all three call sites can never drift out of sync.
 
     For an attribute/method call: the method name (``call_node.func.attr``)
-    is checked against ``DUNDER_ATTRIBUTE_PATTERN`` here -- the one
-    position ``_hoist_calls``'s own rejection scan never sees, since it
-    only ever walks ``call_node.func.value``, not ``call_node.func``
-    itself. The object sub-expression (``call_node.func.value``) is run
+    is checked against ``DUNDER_ATTRIBUTE_PATTERN`` here, since the rejection
+    scan only walks ``call_node.func.value``, not the callee itself. The object sub-expression (``call_node.func.value``) is run
     through ``_hoist_calls`` exactly like any other operand: each attribute
     read in a chain (``x.y.z``) and each embedded call
     (``x.y.method1()`` inside ``x.y.method1().z.method2()``) gets hoisted
@@ -227,7 +226,7 @@ def _build_call_step(
     # call_node.func never itself reaches _hoist_calls in this branch (it's
     # used verbatim, via ast.unparse, as the tool id -- never hoisted or
     # rewritten) -- without this explicit call, a lambda/comprehension/
-    # ternary-with-call/await/dunder-attribute used directly as a call's
+    # conditional/await/dunder-attribute used directly as a call's
     # own callee (e.g. `(lambda x: x)(1)`) would silently produce a
     # nonsense tool id instead of a clean rejection here.
     reject_unsupported_forms(call_node.func)
@@ -334,17 +333,16 @@ def _hoist_calls(
     becomes read ``x.a``, read ``.b``, then the call).
 
     Rejects (before any hoisting) every form ``reject_unsupported_forms``
-    covers -- a ternary whose either branch contains a ``Call``, an
-    ``ast.Await`` anywhere, a comprehension/lambda anywhere, and a dunder
-    attribute access anywhere (including inside a to-be-hoisted call's own
-    object expression; closes the classic attribute-chaining sandbox-escape
-    class, ``().__class__.__bases__[0].__subclasses__()``-style, which the
+    covers -- a conditional expression, an ``ast.Await``, a
+    comprehension/lambda and a dunder attribute access, each anywhere
+    (including inside a to-be-hoisted call's own object expression; closes
+    the classic attribute-chaining sandbox-escape class,
+    ``().__class__.__bases__[0].__subclasses__()``-style, which the
     ``{"__builtins__": {}}`` eval lockout elsewhere in this module does not
-    defend against on its own). A method-call's own method name
-    (``call_node.func.attr``) sits outside this scan (it's never itself
-    walked as a standalone ``ast.Attribute`` node here) and is checked
-    separately, in ``_build_call_step`` (its object expression, where a
-    chain's reads are picked up, goes through this function).
+    defend against on its own). A nested call's ``func`` reaches the same
+    check through ``reject_unsupported_forms``; only the top-level bare-call
+    shape of ``parse_statement`` skips this function, and
+    ``_build_call_step`` checks its callee itself.
     """
     reject_unsupported_forms(node)
 
@@ -395,14 +393,8 @@ def _hoist_calls(
             return _hoist_one_read(attr_node)
 
         def visit_Call(self, call_node: ast.Call) -> ast.Name:
-            # Only recurse into keyword values here, not `func` -- a plain
-            # tool/builtin call's own callable is always a dotted-name
-            # chain, never itself a nested call. An attribute/method call's
-            # func.value CAN contain a nested call, but that's hoisted
-            # explicitly inside _build_call_step (a fresh _hoist_calls
-            # entry), not via this transformer's own traversal.
-            for kw in call_node.keywords:
-                kw.value = self.visit(kw.value)
+            # _build_call_step hoists the receiver, then the positionals, then
+            # the keywords, in that order (via _process_call_args).
             return _hoist_one_call(call_node)
 
     return _CallHoister().visit(node)
@@ -429,9 +421,14 @@ def parse_statement(
     ``start_index`` keeps ``_SUB_N`` names unique across the statements of one
     generation: pass the running count of steps already emitted.
 
-    Every call and every attribute read anywhere in the statement is hoisted and later executed,
-    post-order and left to right, including the operands of ``and``/``or``,
-    comparisons and chained comparisons: nothing short-circuits.
+    Every call and every attribute read anywhere in the statement is hoisted
+    and later executed, post-order and left to right (a call's receiver, then
+    its positional arguments, then its keywords), including the operands of
+    ``and``/``or``, comparisons and chained comparisons: nothing
+    short-circuits, so a guard cannot protect a read. A conditional expression
+    (``a if b else c``) is rejected whatever its branches hold. A name starting
+    with ``SUB_NAME_PREFIX`` anywhere in the statement is rejected: those are
+    the parser's scratch names.
 
     Raises ``BlackboardParseError`` for every rejection category (always via
     ``raise ... from e`` where an underlying exception exists) -- never
@@ -446,6 +443,12 @@ def parse_statement(
         raise BlackboardParseError(f"expected exactly one statement; got {len(tree.body)}.")
 
     stmt = tree.body[0]
+    for node in ast.walk(stmt):
+        if isinstance(node, ast.Name) and node.id.startswith(SUB_NAME_PREFIX):
+            raise BlackboardParseError(
+                f"names starting with {SUB_NAME_PREFIX!r} are used internally by "
+                f"the parser; choose another name: {node.id!r}."
+            )
     normalized = ast.unparse(stmt)
     hoisted: list[Step] = []
     counter = [0]
@@ -512,11 +515,6 @@ def parse_statement(
         )
 
     identifier = target.id
-    if identifier.startswith(SUB_NAME_PREFIX):
-        raise BlackboardParseError(
-            f"identifier {identifier!r} is reserved: names starting with "
-            f"{SUB_NAME_PREFIX!r} are used internally; choose another name."
-        )
     if identifier.startswith(TASK_RESULT_PREFIX):
         raise BlackboardParseError(
             f"identifier {identifier!r} is reserved: `task_result_N` names are "
@@ -539,7 +537,7 @@ def parse_statement(
         return build("assign", identifier, own)
 
     # Any other expression: hoist the calls inside it (rejections, including
-    # an `await`, a ternary with a call and a comprehension, live in
+    # an `await`, a conditional expression and a comprehension, live in
     # _hoist_calls) and evaluate what is left in place.
     return build("assign", identifier, eval_step(rhs, "expression"))
 
@@ -627,13 +625,20 @@ def dispatch_inputs(
 
 def check_script_tool_name(name: str) -> None:
     """Raise ``ToolRegistrationError`` for a tool name script source cannot
-    reach: a framework name (``RESERVED_SCRIPT_NAMES``) or a real Python
-    builtin, approved for the sandbox or not. Keywords never arrive here; the
-    invokable name door rejects them."""
+    reach: a framework name (``RESERVED_SCRIPT_NAMES``), a ``_SUB_``-prefixed
+    name (the parser's scratch names) or a real Python builtin, approved for
+    the sandbox or not. Keywords never arrive here; the invokable name door
+    rejects them."""
     if name in RESERVED_SCRIPT_NAMES:
         raise ToolRegistrationError(
             f"tool name {name!r} is reserved for the framework's own names "
             "and cannot be used as a registered tool name."
+        )
+    if name.startswith(SUB_NAME_PREFIX):
+        raise ToolRegistrationError(
+            f"tool name {name!r} starts with {SUB_NAME_PREFIX!r}: names with "
+            "that prefix are the parser's scratch names and cannot be used as "
+            "a registered tool name."
         )
     if name in PY_BUILTIN_NAMES:
         raise ToolRegistrationError(
@@ -645,15 +650,19 @@ def check_script_tool_name(name: str) -> None:
 
 
 def is_script_reserved_name(name: str) -> bool:
-    """Whether a script may not bind this name: a framework name or a real
-    Python builtin."""
-    return name in RESERVED_SCRIPT_NAMES or name in PY_BUILTIN_NAMES
+    """Whether a script may not bind this name: a framework name, a real
+    Python builtin or a ``_SUB_``-prefixed name."""
+    return (
+        name in RESERVED_SCRIPT_NAMES
+        or name in PY_BUILTIN_NAMES
+        or name.startswith(SUB_NAME_PREFIX)
+    )
 
 
 def script_reserved_context_names(names: Iterable[str]) -> list[str]:
-    """Sorted context-variable names that are framework names. Builtin names
-    stay legal here: a call to one dispatches as a builtin step."""
-    return sorted(n for n in names if n in RESERVED_SCRIPT_NAMES)
+    """Sorted context-variable names a script cannot use: framework names,
+    real Python builtins and ``_SUB_``-prefixed names (``is_script_reserved_name``)."""
+    return sorted(n for n in names if is_script_reserved_name(n))
 
 
 def script_context_clashes(names: Iterable[str], tool_ids: Collection[str]) -> list[str]:
@@ -792,11 +801,17 @@ def validate_references(
     # Names a mutating method call must not touch: the read-only context
     # variables plus any name that aliases one (see the end of the loop).
     protected: set[str] = set(readonly_names)
+    # Each protected name's root: the readonly variable(s) the model wrote that
+    # it traces back to, so a message never shows a scratch name.
+    roots: dict[str, set[str]] = {name: {name} for name in readonly_names}
 
     for statement in statements:
         for step in statement.steps:
             bound_name = step.name if step.name is not None else statement.target
-            label = bound_name if bound_name is not None else "(unassigned)"
+            if step.name is not None:
+                label = f"sub-step `{step_source(statement, step)}`"
+            else:
+                label = statement.target if statement.target is not None else "(unassigned)"
 
             if (
                 step.kind == "tool"
@@ -831,7 +846,8 @@ def validate_references(
 
             if step.tool == ATTR_ALIAS and step.args[1] in MUTATING_ATTR_METHODS:
                 verb = "calls" if step.kwargs is not None else "reads"
-                for ref in sorted(protected & set(extract_identifiers(step.args[0]))):
+                hit = protected & set(extract_identifiers(step.args[0]))
+                for ref in sorted({root for name in hit for root in roots[name]}):
                     issues.append(
                         f"statement producing {label} {verb} mutating method "
                         f"{step.args[1]!r} on {ref!r}, a readonly variable "
@@ -861,10 +877,14 @@ def validate_references(
                     source = step.args[0]
                 else:
                     source = None
-                if source is not None and protected & set(extract_identifiers(source)):
+                hit = protected & set(extract_identifiers(source)) if source is not None else set()
+                if hit:
                     protected.add(bound_name)
+                    if bound_name not in readonly_names:
+                        roots[bound_name] = {root for name in hit for root in roots[name]}
                 elif bound_name not in readonly_names:
                     protected.discard(bound_name)
+                    roots.pop(bound_name, None)
                 bound.add(bound_name)
 
     return issues

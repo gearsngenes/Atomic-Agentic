@@ -4,6 +4,7 @@ import ast
 
 import pytest
 
+from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.constants.agents import ATTR_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
@@ -15,7 +16,9 @@ from atomic_agentic.utils.agents import (
     check_text_list,
     evaluate_expr,
     is_attr_read,
+    reject_unsupported_forms,
     resolve_statement_args,
+    step_source,
     tool_identity,
 )
 
@@ -95,14 +98,53 @@ class TestCheckCallBindings:
 
         assert check_call_bindings(statements, _TOOLBOX) == []
 
-    def test_hoisted_step_is_labelled_by_its_scratch_name(self) -> None:
+    def test_hoisted_step_is_labelled_by_its_source(self) -> None:
         hoisted = _tool_step("add", _const(1), _const(2), _const(3), name="_SUB_0")
         own = _tool_step("add", _name("_SUB_0"))
         st = Statement(ordinal=0, source="", kind="assign", target="y", steps=(hoisted, own))
 
         issues = check_call_bindings([st], _TOOLBOX)
 
-        assert len(issues) == 1 and issues[0].startswith("statement producing _SUB_0 ")
+        assert len(issues) == 1 and issues[0].startswith("statement producing sub-step `add(1, 2, 3)` ")
+
+
+class TestRejectUnsupportedForms:
+    @pytest.mark.parametrize("source", ["1 if a else 2", "f() if a else 2", "g(1 if a else 2)"])
+    def test_every_conditional_expression_is_rejected(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expressions are not supported"):
+            reject_unsupported_forms(ast.parse(source, mode="eval").body)
+
+    def test_and_or_pass(self) -> None:
+        reject_unsupported_forms(ast.parse("a and b or c", mode="eval").body)
+
+
+class TestStepSource:
+    @staticmethod
+    def _parsed(source: str) -> Statement:
+        from atomic_agentic.models.agents import STATEMENT_STRICT
+        from atomic_agentic.utils.script import parse_statement
+
+        return parse_statement(source, STATEMENT_STRICT)
+
+    def test_nested_scratch_names_expand_recursively(self) -> None:
+        st = self._parsed("y = add(mul(2, 3), 4)")
+
+        assert [step_source(st, step) for step in st.steps] == ["mul(2, 3)", "add(mul(2, 3), 4)"]
+
+    def test_the_own_step_renders_as_itself_not_the_target(self) -> None:
+        st = self._parsed("y = f(g(h(1)))")
+
+        assert step_source(st, st.steps[-1]) == "f(g(h(1)))"
+
+    def test_read_chains_expand(self) -> None:
+        st = self._parsed("y = x.items.keys()")
+
+        assert [step_source(st, step) for step in st.steps] == ["x.items", "x.items.keys()"]
+
+    def test_operator_precedence_is_kept(self) -> None:
+        st = self._parsed("y = (a.items + b.keys).count(1)")
+
+        assert step_source(st, st.steps[-1]) == "(a.items + b.keys).count(1)"
 
 
 def _read_step() -> Step:

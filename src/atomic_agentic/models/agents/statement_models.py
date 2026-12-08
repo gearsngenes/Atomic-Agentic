@@ -16,6 +16,15 @@ from ..results import AtomicResult
 __all__ = ["Step", "Statement"]
 
 
+def _attribute_source(obj: Any, attr: str) -> str:
+    """Source of ``obj.attr``: ``ast.unparse`` of an ``ast.Attribute`` so
+    precedence parenthesises the object. A numeric literal is parenthesised
+    by hand (``(1).real``), since ``ast.unparse`` writes it as ``1 .real``."""
+    if isinstance(obj, ast.Constant) and isinstance(obj.value, (int, float, complex)):
+        return f"({ast.unparse(obj)}).{attr}"
+    return ast.unparse(ast.Attribute(value=obj, attr=attr, ctx=ast.Load()))
+
+
 def _source(value: Any) -> str:
     """Source of an argument: ``ast.unparse`` of an expression, else ``repr``."""
     return ast.unparse(value) if isinstance(value, ast.expr) else repr(value)
@@ -83,15 +92,18 @@ class Step:
 
     @property
     def text(self) -> str:
-        """The step as source, without any binding name."""
+        """The step as source, without any binding name. An attribute step is
+        unparsed from an ``ast.Attribute`` (``_attribute_source``) so precedence
+        parenthesises its object (``(1).real``, ``(_SUB_0 + _SUB_1).real``)."""
         if self.kind == "eval":
             return _source(self.args[0])
-        if self.tool == ATTR_ALIAS and self.kwargs is None:
-            return f"{_source(self.args[0])}.{self.args[1]}"
-        if self.tool == PY_BUILTIN_ALIAS:
+        if self.tool == ATTR_ALIAS:
+            attribute = _attribute_source(self.args[0], self.args[1])
+            if self.kwargs is None:
+                return attribute
+            call_name, call_args = attribute, self.args[2:]
+        elif self.tool == PY_BUILTIN_ALIAS:
             call_name, call_args = self.args[0], self.args[1:]
-        elif self.tool == ATTR_ALIAS:
-            call_name, call_args = f"{_source(self.args[0])}.{self.args[1]}", self.args[2:]
         else:
             call_name, call_args = self.tool, self.args
         tokens = [

@@ -324,9 +324,11 @@ or `return None` when none is expected; leaving out `return` means the same
 as `return None`.
 
 An `<expr>` is a Python expression whose calls may be tools, builtins and
-methods (see STRICT RULES). Calls nest and run innermost first. Every call in
-a statement runs and counts: nothing is short-circuited, so all operands of
-`and`/`or` run. Arithmetic, comparisons, f-strings and literals need no call.
+methods (see STRICT RULES). Calls nest and run innermost first. Every call
+and every attribute read in a statement runs (BUDGET says what counts).
+Nothing is short-circuited, so all operands of `and`/`or` run, and
+`x and x.attr` does not protect the read. Arithmetic, comparisons, f-strings
+and literals need no call.
 
 A name is the value itself, never a wrapper: after
 `tea = get_price(item='tea')`, `tea` is the price; `tea.value` and
@@ -341,8 +343,7 @@ Check these before replying.
    dunder names are not. Build strings with f-strings and the listed
    methods.
 2. No `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
-   comprehensions or lambdas. A ternary's branches may not contain a call;
-   only its condition may.
+   comprehensions, lambdas or conditional expressions (`a if b else c`).
 3. An assignment target is one bare name: no tuple unpacking, no `+=`, no
    chained assignment.
 4. Never assign to a readonly variable, a `task_result_i`, a tool name or
@@ -364,8 +365,8 @@ not a barrier: later statements may run alongside it.
 # BUDGET
 Only tool calls count: a call to a tool, a builtin or a method is one tool
 call, and the expression around the calls is free. A statement costs one per
-call in it (`x = a + len(b)` costs one; `x = len(a) + len(b)` and `x = f(g(y))` cost
-two); a statement with no call, a `return` included, is free (`y = a + 1`
+call in it (`x = a + len(b)` costs one; `x = len(a) + len(b)` and
+`x = f(g(y))` cost two); a statement with no call, a `return` included, is free (`y = a + 1`
 costs nothing). A failed call still counts. When a limit is set, the task's
 closing instruction states it (and, in a repair round, the tool calls
 remaining); the WHOLE plan must fit it, so plan only the calls the task
@@ -507,10 +508,11 @@ An `<expr>` is an ordinary Python expression with calls at any depth --
 registered tools, allowed builtins (`len`, `round`, ...) and methods
 (`t.lower()`) -- except what NOT AVAILABLE lists. An attribute (`t.lower`)
 must be one ATTRIBUTES BY TYPE lists for the value's type (or under Other
-values). Every call in the
-statement runs, innermost first and left to right; nothing is skipped or
-short-circuited. Use operators and literals for arithmetic and string
-building; call only for what an operator cannot do.
+values). Every call and attribute read in the statement runs, innermost
+first and left to right; nothing is skipped or short-circuited, so a guard
+such as `x and x.attr` does not protect the read. Use operators and
+literals for arithmetic and string building; call only for what an
+operator cannot do.
 
 A name is the value itself, never a wrapper: after
 `loan = find_loan(member='Ana')`, read `loan['due_day']`, never `loan.value`
@@ -527,7 +529,7 @@ you hold. With no limit set there is no `Statements remaining` line and no
 forced return.
 
 # NOT AVAILABLE
-- a conditional expression (`a if b else c`) whose branches contain a call
+- conditional expressions (`a if b else c`)
 - `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, lambdas,
   comprehensions, `await`, dunder attributes
 - assigning to a tool or any Python builtin name, listed or not (`id`)

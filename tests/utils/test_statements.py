@@ -410,6 +410,14 @@ def test_failure_note_single_and_multi_step():
     assert "# sub-steps that already ran: `mul(2, 3)` -> 6" in note
 
 
+def test_failure_note_shows_expanded_source_not_scratch_names():
+    failed = run_statement(one("x = add(1, boom(mul(2, 3)))"), {}, TOOLS)
+    note = render_statement_failure(failed)
+    assert "_SUB_" not in note
+    assert "# sub-step `boom(mul(2, 3))` failed:" in note
+    assert "# sub-steps that already ran: `mul(2, 3)` -> 6" in note
+
+
 def test_render_statements_done_and_failed():
     done = run_statement(one("a = add(1, 2)"), {}, TOOLS)
     failed = run_statement(one("b = boom(1)"), {}, TOOLS)

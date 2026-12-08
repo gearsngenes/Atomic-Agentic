@@ -31,6 +31,7 @@ from .agents import (
     extract_identifiers,
     is_attr_read,
     resolve_statement_args,
+    step_source,
 )
 from .script import (
     dispatch_inputs,
@@ -283,11 +284,11 @@ def render_statement_failure(statement: Statement) -> str:
     error = repr(failed.error)
     if len(statement.steps) == 1:
         return FAILED_STATEMENT_NOTE.format(source=statement.source, error=error)
-    note = FAILED_SUBSTEP_NOTE.format(source=statement.source, step=failed.text, error=error)
+    note = FAILED_SUBSTEP_NOTE.format(source=statement.source, step=step_source(statement, failed), error=error)
     ran = [step for step in statement.steps if step.status == "ran"]
     if ran:
         done = ", ".join(
-            RAN_SUBSTEP_ITEM.format(step=step.text, value=repr(step.value)[:80]) for step in ran
+            RAN_SUBSTEP_ITEM.format(step=step_source(statement, step), value=repr(step.value)[:80]) for step in ran
         )
         note += RAN_SUBSTEPS_NOTE.format(done=done)
     return note

@@ -77,15 +77,17 @@ class TestSeedTask:
         with pytest.raises(AgentInvocationError, match=r"\['add'\] are also registered tool ids"):
             _new_task(agent)
 
-    @pytest.mark.parametrize("name", ["__attr__", "py_builtin"])
+    @pytest.mark.parametrize(
+        "name", ["__attr__", "py_builtin", "len", "id", "input", "_SUB_0", "_SUB_x"]
+    )
     def test_a_reserved_context_name_is_rejected(self, name: str) -> None:
         agent = make_stub_tool_statement_agent(tools=[add], inputs_to_context={"prompt": name})
 
-        with pytest.raises(AgentInvocationError, match="reserved parser names"):
+        with pytest.raises(AgentInvocationError, match="are reserved"):
             _new_task(agent)
 
-    @pytest.mark.parametrize("name", ["_hidden", "len", "__random_name__"])
-    def test_a_non_framework_context_name_is_allowed(self, name: str) -> None:
+    @pytest.mark.parametrize("name", ["_hidden", "__random_name__"])
+    def test_a_non_reserved_context_name_is_allowed(self, name: str) -> None:
         agent = make_stub_tool_statement_agent(tools=[add], inputs_to_context={"prompt": name})
 
         _new_task(agent)

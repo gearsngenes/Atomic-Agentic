@@ -87,7 +87,8 @@ class ToolStatementAgent(ToolAgent, ABC):
         """
         ``ToolAgent._seed_task`` (the ``task_result_i`` entries), then two
         context-name checks: no name is also a registered tool id, and none is
-        a framework name (``RESERVED_SCRIPT_NAMES``). Either raises ``AgentInvocationError``
+        unusable in a script (a framework name, a Python builtin or a
+        ``_SUB_`` name; ``script_reserved_context_names``). Either raises ``AgentInvocationError``
         before any model call.
         """
         super()._seed_task(task)
@@ -102,8 +103,9 @@ class ToolStatementAgent(ToolAgent, ABC):
         if reserved:
             raise AgentInvocationError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {reserved!r} are reserved parser names. "
-                "Rename or forget the variable."
+                f"unusable in a script: {reserved!r} are reserved (a framework name, "
+                "a Python builtin or a `_SUB_` name). Rename or forget the "
+                "variable; a runtime-context key is renamed at the call."
             )
 
     def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:

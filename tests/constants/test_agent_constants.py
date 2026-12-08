@@ -43,6 +43,15 @@ class TestScriptAgentSentinelLiterals:
         assert {"open", "__import__"} <= PY_BUILTIN_NAMES
         assert "__class__" not in PY_BUILTIN_NAMES
 
+    def test_py_builtin_names_is_a_frozen_literal_covering_the_interpreter(self) -> None:
+        import builtins
+
+        ipython_only = {"display", "get_ipython", "__IPYTHON__"}
+        assert isinstance(PY_BUILTIN_NAMES, frozenset)
+        assert set(dir(builtins)) - ipython_only <= PY_BUILTIN_NAMES
+        assert {"exit", "help", "id", "input", "PythonFinalizationError", "aiter"} <= PY_BUILTIN_NAMES
+        assert not ipython_only & PY_BUILTIN_NAMES
+
     def test_reserved_name_prefixes(self) -> None:
         assert SUB_NAME_PREFIX == "_SUB_"
         assert TASK_RESULT_PREFIX == "task_result_"
@@ -106,7 +115,7 @@ class TestUnsupportedExprLabels:
     def test_covers_exactly_the_rejected_binding_introducing_expression_types(self) -> None:
         assert set(UNSUPPORTED_EXPR_LABELS.keys()) == {
             ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda,
-            ast.NamedExpr, ast.Yield, ast.YieldFrom,
+            ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.IfExp,
         }
 
     def test_labels_are_non_empty_strings(self) -> None:

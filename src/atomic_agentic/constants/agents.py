@@ -1,6 +1,5 @@
 from __future__ import annotations
 import ast
-import builtins
 import re
 from typing import Any
 from ..models.parameters import ParamSpec
@@ -151,13 +150,14 @@ RUNTIME_PARAM: ParamSpec = ParamSpec(
 #   seeds the same addressing as task_result_i context entries
 #
 # Reserved namespaces: a script-reserved name is a framework name
-# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels) or a real
-# Python builtin (PY_BUILTIN_NAMES); SUB_NAME_PREFIX/TASK_RESULT_PREFIX can
-# never be a model-chosen identifier. Other dunder names stay legal. Enforced
-# in utils/script.py: check_script_tool_name (tool names: both sets),
-# parse_statement (assignment targets: both sets), _build_call_step (callee:
-# framework names); ToolStatementAgent._seed_task (context names: framework
-# names).
+# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels), a real
+# Python builtin (PY_BUILTIN_NAMES) or a SUB_NAME_PREFIX name (the parser's
+# scratch names); TASK_RESULT_PREFIX can never be a model-chosen assignment
+# target. Other dunder names stay legal. Enforced in utils/script.py:
+# check_script_tool_name (tool names: all three), parse_statement (any
+# SUB_NAME_PREFIX name anywhere in a statement; assignment targets: framework
+# names and builtins), _build_call_step (callee: framework names);
+# ToolStatementAgent._seed_task (context names: all three).
 
 SUB_NAME_PREFIX = "_SUB_"
 TASK_RESULT_PREFIX = "task_result_"
@@ -181,9 +181,41 @@ RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset({PY_BUILTIN_ALIAS, ATTR_ALIAS}
 """Names the framework injects into a script's namespace; no tool, assignment
 target or context variable may carry one."""
 
-PY_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
-"""Every real Python builtin, approved for the sandbox or not; no tool or
-assignment target may carry one."""
+PY_BUILTIN_NAMES: frozenset[str] = frozenset({
+        "ArithmeticError", "AssertionError", "AttributeError", "BaseException",
+        "BaseExceptionGroup", "BlockingIOError", "BrokenPipeError", "BufferError",
+        "BytesWarning", "ChildProcessError", "ConnectionAbortedError", "ConnectionError",
+        "ConnectionRefusedError", "ConnectionResetError", "DeprecationWarning", "EOFError",
+        "Ellipsis", "EncodingWarning", "EnvironmentError", "Exception", "ExceptionGroup",
+        "False", "FileExistsError", "FileNotFoundError", "FloatingPointError", "FutureWarning",
+        "GeneratorExit", "IOError", "ImportError", "ImportWarning", "IndentationError",
+        "IndexError", "InterruptedError", "IsADirectoryError", "KeyError", "KeyboardInterrupt",
+        "LookupError", "MemoryError", "ModuleNotFoundError", "NameError", "None",
+        "NotADirectoryError", "NotImplemented", "NotImplementedError", "OSError",
+        "OverflowError", "PendingDeprecationWarning", "PermissionError", "ProcessLookupError",
+        "PythonFinalizationError", "RecursionError", "ReferenceError", "ResourceWarning",
+        "RuntimeError", "RuntimeWarning", "StopAsyncIteration", "StopIteration", "SyntaxError",
+        "SyntaxWarning", "SystemError", "SystemExit", "TabError", "TimeoutError", "True",
+        "TypeError", "UnboundLocalError", "UnicodeDecodeError", "UnicodeEncodeError",
+        "UnicodeError", "UnicodeTranslateError", "UnicodeWarning", "UserWarning", "ValueError",
+        "Warning", "WindowsError", "ZeroDivisionError", "__build_class__", "__debug__",
+        "__doc__", "__import__", "__loader__", "__name__", "__package__", "__spec__", "abs",
+        "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray",
+        "bytes", "callable", "chr", "classmethod", "compile", "complex", "copyright", "credits",
+        "delattr", "dict", "dir", "divmod", "enumerate", "eval", "exec", "exit", "filter",
+        "float", "format", "frozenset", "getattr", "globals", "hasattr", "hash", "help", "hex",
+        "id", "input", "int", "isinstance", "issubclass", "iter", "len", "license", "list",
+        "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord",
+        "pow", "print", "property", "quit", "range", "repr", "reversed", "round", "set",
+        "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super", "tuple", "type",
+        "vars", "zip",
+})
+"""Every real Python builtin, approved for the sandbox or not; no tool,
+assignment target or context variable may carry one. A frozen literal, not
+``dir(builtins)``: that set varies by Python version, by the ``site`` module
+(``exit``, ``help``, ``license``, ...) and by IPython (``display``,
+``get_ipython``), and a name must be accepted or rejected the same everywhere.
+Covers CPython 3.11 to 3.13."""
 
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
     {
@@ -248,7 +280,7 @@ DUNDER_ATTRIBUTE_PATTERN: re.Pattern[str] = re.compile(r"^__.*__$")
 _INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
 
 # Method calls (`obj.method(...)`) a PlanAct script may make, keyed by the
-# builtin class they belong to. The method gate made by agents.tools.make_attr_gate resolves the
+# builtin class they belong to. The attribute gate made by agents.tools.make_attr_gate resolves the
 # receiver's most specific class in the profile's table (walking its MRO, so a
 # subclass resolves to its nearest table class) and calls the method off
 # that class itself, never off the instance. ``format``/``format_map`` are
@@ -309,6 +341,7 @@ UNSUPPORTED_EXPR_LABELS: dict[type, str] = {
     ast.DictComp: "dict comprehension",
     ast.GeneratorExp: "generator expression",
     ast.Lambda: "lambda",
+    ast.IfExp: "conditional",
     ast.NamedExpr: "walrus assignment",
     ast.Yield: "yield",
     ast.YieldFrom: "yield from",

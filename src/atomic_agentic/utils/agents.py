@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -29,6 +30,7 @@ __all__ = [
     "reject_unsupported_forms",
     "strip_code_fence",
     "tool_identity",
+    "step_source",
     "counts_as_call",
     "is_attr_read",
     "build_usage_report",
@@ -137,28 +139,17 @@ def evaluate_expr(node: ast.expr, namespace: dict[str, Any]) -> Any:
 
 def reject_unsupported_forms(node: ast.expr) -> None:
     """
-    Walk ``node`` and raise on any of: a ternary (``ast.IfExp``) whose
-    either branch contains a ``Call``, an ``ast.Await`` anywhere, a
-    comprehension/lambda (``UNSUPPORTED_EXPR_LABELS``) anywhere, or an
-    ``ast.Attribute`` whose ``.attr`` matches ``DUNDER_ATTRIBUTE_PATTERN``
-    anywhere -- the exact set ``PlanActAgent`` (``utils/script.py``) needs.
+    Walk ``node`` and raise on any of: an ``ast.Await`` anywhere, a
+    conditional expression, comprehension or lambda
+    (``UNSUPPORTED_EXPR_LABELS``) anywhere, or an ``ast.Attribute`` whose
+    ``.attr`` matches ``DUNDER_ATTRIBUTE_PATTERN`` anywhere -- the exact set
+    ``PlanActAgent`` (``utils/script.py``) needs.
 
     Raises before any hoisting/unparsing proceeds -- every check here is
     unconditional over the whole tree passed in, at any depth, regardless
     of whether it actually contains the form being checked for.
     """
     for candidate in ast.walk(node):
-        if isinstance(candidate, ast.IfExp) and (
-            any(isinstance(n, ast.Call) for n in ast.walk(candidate.body))
-            or any(isinstance(n, ast.Call) for n in ast.walk(candidate.orelse))
-        ):
-            raise BlackboardParseError(
-                "a conditional expression's branches may not contain calls "
-                "(every call runs, so the untaken branch would still run): "
-                f"{ast.unparse(candidate)!r} -- compute the calls in separate "
-                "statements."
-            )
-
         if isinstance(candidate, ast.Await):
             raise BlackboardParseError(
                 "'await' is not available: "
@@ -182,14 +173,33 @@ def reject_unsupported_forms(node: ast.expr) -> None:
 
 
 def tool_identity(step: Step) -> str:
-    """The real tool name of a tool step: the builtin name (``args[0]``) for
-    ``PY_BUILTIN_ALIAS``, the method name (``args[1]``) for
-    ``ATTR_ALIAS`` (call or read), else ``step.tool``."""
+    """The real tool name of a tool-call step (a read step never reaches the
+    usage report): the builtin name (``args[0]``) for ``PY_BUILTIN_ALIAS``,
+    the method name (``args[1]``) for ``ATTR_ALIAS``, else ``step.tool``."""
     if step.tool == PY_BUILTIN_ALIAS:
         return step.args[0]
     if step.tool == ATTR_ALIAS:
         return step.args[1]
     return step.tool
+
+
+def step_source(statement: Statement, step: Step) -> str:
+    """
+    The source of ``step`` with every scratch name replaced, recursively, by
+    the source of the step that produced it -- what the model wrote, not the
+    parser's ``_SUB_n``. The statement's own (unnamed) step renders as its own
+    text, never as the statement's target.
+    """
+    produced = {s.name: ast.parse(s.text, mode="eval").body for s in statement.steps if s.name}
+
+    class _Expand(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.expr:
+            if node.id in produced:
+                return self.visit(copy.deepcopy(produced[node.id]))
+            return node
+
+    expanded = _Expand().visit(ast.parse(step.text, mode="eval").body)
+    return ast.unparse(expanded)
 
 
 def is_attr_read(step: Step) -> bool:
@@ -340,7 +350,11 @@ def check_call_bindings(
                     *([None] * len(step.args)), **{key: None for key in step.kwargs}
                 )
             except TypeError as e:
-                label = step.name or statement.target or "(unassigned)"
+                label = (
+                    f"sub-step `{step_source(statement, step)}`"
+                    if step.name is not None
+                    else statement.target or "(unassigned)"
+                )
                 issues.append(
                     f"statement producing {label} calls {step.tool!r} with arguments "
                     f"that do not fit its signature: {e}"
