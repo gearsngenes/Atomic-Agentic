@@ -31,6 +31,11 @@ class ToolRegistrationError(ToolAgentError):
     """Raised when registering tools fails due to collisions or bad inputs."""
 
 
+class ScriptTimeoutError(BaseException):
+    """A CodeAct script ran past its time limit. A ``BaseException`` so the
+    script's ``except Exception`` cannot catch it."""
+
+
 class BlackboardParseError(RuntimeError):
     """Raised when parsing one raw statement into a Statement
     fails, or when the shared expression-parsing/rejection helpers in

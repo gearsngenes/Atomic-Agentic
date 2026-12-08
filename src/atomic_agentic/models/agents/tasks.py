@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import CodeType
 from typing import Any, Optional
 
 from ...constants.core import NO_VAL
+from .script_models import ScriptAttempt
 from .statement_models import Statement
 from .context import ContextVariable
 from .records import AgentRecord, LLMRecord
@@ -14,6 +16,7 @@ __all__ = [
     "ToolStatementTask",
     "PlanActTask",
     "ReActTask",
+    "CodeActTask",
     "ThinkingTask",
     "ScratchpadTask",
     "PlanAskTask",
@@ -274,6 +277,33 @@ class ReActTask(ToolStatementTask):
     @property
     def statements_used(self) -> int:
         return len(self.completed) + len(self.failed_statements)
+
+
+@dataclass(slots=True)
+class CodeActTask(ToolAgentTask):
+    """
+    CodeActAgent task: one whole script generated, vetted and run per attempt.
+
+    Fields
+    ------
+    script : str
+        The accepted draft staged for ``act``; ``""`` when none is staged.
+        ``think`` sets it, ``act`` clears it.
+
+    code : CodeType | None
+        That draft rewritten and compiled; set and cleared with ``script``.
+
+    attempts : list[ScriptAttempt]
+        Every script run this invoke, failed ones included; ``act`` appends.
+    """
+    script: str = ""
+    code: Optional[CodeType] = None
+    attempts: list[ScriptAttempt] = field(default_factory=list)
+
+    @property
+    def rewrites_used(self) -> int:
+        """Attempts after the first."""
+        return max(len(self.attempts) - 1, 0)
 
 
 @dataclass(slots=True)

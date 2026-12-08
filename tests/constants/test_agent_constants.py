@@ -36,7 +36,7 @@ class TestScriptAgentSentinelLiterals:
         assert ATTR_ALIAS == "__attr__"
 
     def test_reserved_script_names_are_the_framework_names(self) -> None:
-        assert RESERVED_SCRIPT_NAMES == {"py_builtin", "__attr__"}
+        assert RESERVED_SCRIPT_NAMES == {"py_builtin", "__attr__", "__result__", "__builtins__"}
         assert "attr_call" not in RESERVED_SCRIPT_NAMES
 
     def test_py_builtin_names_cover_every_real_builtin(self) -> None:

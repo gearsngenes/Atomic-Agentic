@@ -5,6 +5,7 @@ from typing import Any, Dict
 
 from ..results.agents import ToolUsageReport
 from ..results.llm import LLMResult
+from .script_models import ScriptAttempt
 from .statement_models import Statement
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "ToolAgentRecord",
     "ToolStatementAgentRecord",
     "PlanActAgentRecord",
+    "CodeActAgentRecord",
     "ThinkingAgentRecord",
 ]
 
@@ -356,6 +358,64 @@ class PlanActAgentRecord(ToolStatementAgentRecord):
         d = super(PlanActAgentRecord, self).to_dict()
         d["repair_rounds_used"] = self.repair_rounds_used
         return d
+
+
+@dataclass(frozen=True, slots=True)
+class CodeActAgentRecord(ToolAgentRecord):
+    """
+    Canonical memory record for one completed CodeActAgent invocation.
+
+    Fields
+    ------
+    attempts : tuple[ScriptAttempt, ...]
+        Every script run this invoke, in order, failed ones included; the last
+        is the one that produced the response.
+    """
+
+    attempts: tuple[ScriptAttempt, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Explicit two-argument super() -- same slotted-dataclass gotcha as
+        # ToolStatementAgentRecord.__post_init__.
+        super(CodeActAgentRecord, self).__post_init__()
+
+        value = self.attempts
+        if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+            raise TypeError(
+                "CodeActAgentRecord.attempts must be a list or tuple of "
+                f"ScriptAttempt instances; got {type(value).__name__!r}."
+            )
+        for index, attempt in enumerate(value):
+            if not isinstance(attempt, ScriptAttempt):
+                raise TypeError(
+                    f"CodeActAgentRecord.attempts[{index}] must be a "
+                    f"ScriptAttempt instance; got {type(attempt).__name__!r}."
+                )
+        object.__setattr__(self, "attempts", tuple(value))
+
+    @property
+    def rewrites_used(self) -> int:
+        """Attempts after the first."""
+        return max(len(self.attempts) - 1, 0)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the explicit serialized dictionary representation."""
+        d = super(CodeActAgentRecord, self).to_dict()
+        d.update({
+            "attempts": [a.to_dict() for a in self.attempts],
+            "rewrites_used": self.rewrites_used,
+        })
+        return d
+
+    def render_as_code(self) -> str:
+        """The last attempt's script; ``""`` with no attempts."""
+        return self.attempts[-1].source if self.attempts else ""
+
+    def usage_report(self) -> ToolUsageReport:
+        """Per-tool call counts over every attempt's traced calls."""
+        from ...utils.agents import build_usage_report
+
+        return build_usage_report(step for attempt in self.attempts for step in attempt.calls)
 
 
 @dataclass(frozen=True, slots=True)

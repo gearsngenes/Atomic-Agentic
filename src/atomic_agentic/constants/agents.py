@@ -150,7 +150,8 @@ RUNTIME_PARAM: ParamSpec = ParamSpec(
 #   seeds the same addressing as task_result_i context entries
 #
 # Reserved namespaces: a script-reserved name is a framework name
-# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels), a real
+# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels, __result__ and
+# __builtins__), a real
 # Python builtin (PY_BUILTIN_NAMES) or a SUB_NAME_PREFIX name (the parser's
 # scratch names); TASK_RESULT_PREFIX can never be a model-chosen assignment
 # target. Other dunder names stay legal. Enforced in utils/script.py:
@@ -177,9 +178,14 @@ through the toolbox's attribute gate (agents.tools.make_attr_gate). A call
 counts toward tool-call budget accounting and the usage report; a read does
 not (a code node that is not a call is not a tool call)."""
 
-RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset({PY_BUILTIN_ALIAS, ATTR_ALIAS})
-"""Names the framework injects into a script's namespace; no tool, assignment
-target or context variable may carry one."""
+SCRIPT_RESULT_NAME = "__result__"
+"""The name a CodeAct script binds its answer to."""
+
+RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset(
+    {PY_BUILTIN_ALIAS, ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"}
+)
+"""Names the framework owns in a script's namespace; no tool, statement
+assignment target or context variable may carry one."""
 
 PY_BUILTIN_NAMES: frozenset[str] = frozenset({
         "ArithmeticError", "AssertionError", "AttributeError", "BaseException",
@@ -367,6 +373,7 @@ __all__ = [
     "TASK_RESULT_PREFIX",
     "PY_BUILTIN_ALIAS",
     "ATTR_ALIAS",
+    "SCRIPT_RESULT_NAME",
     "RESERVED_SCRIPT_NAMES",
     "PY_BUILTIN_NAMES",
     "KWARGS_UNPACK_KEY",

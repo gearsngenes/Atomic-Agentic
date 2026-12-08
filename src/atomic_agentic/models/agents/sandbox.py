@@ -30,7 +30,7 @@ from typing import Any, ClassVar
 
 from ...constants.agents import ALLOWED_ATTR_METHODS, ALLOWED_PY_BUILTINS
 
-__all__ = ["SandboxProfile", "STATEMENT_STRICT"]
+__all__ = ["SandboxProfile", "STATEMENT_STRICT", "CODE_STRICT"]
 
 
 def _name_set(value: Iterable[str], label: str) -> frozenset[str]:
@@ -151,3 +151,9 @@ class SandboxProfile:
 
 STATEMENT_STRICT = SandboxProfile(builtins=ALLOWED_PY_BUILTINS)
 """The statement family's level (PlanActAgent, ReActAgent): today's builtins and methods, no extras."""
+
+CODE_STRICT = SandboxProfile(
+    builtins=ALLOWED_PY_BUILTINS | {"Exception", "classmethod", "property", "staticmethod"}
+)
+"""CodeAct's level: the statement builtins plus ``Exception`` and the three
+method decorators, no extras."""

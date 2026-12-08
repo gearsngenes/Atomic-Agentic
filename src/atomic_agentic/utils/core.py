@@ -5,7 +5,7 @@ import asyncio
 import keyword
 import threading
 import unicodedata
-from collections.abc import Awaitable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Collection, Coroutine, Iterator, Mapping
 from dataclasses import fields
 from importlib import metadata
 from types import MappingProxyType
@@ -16,6 +16,7 @@ from ..constants.core import HeaderValue, T
 __all__ = [
     "apply_name_filter",
     "dataclass_record_to_dict",
+    "find_non_data",
     "format_missing_dependency",
     "is_reserved_name",
     "normalize_headers",
@@ -34,6 +35,49 @@ __all__ = [
 def render_value(value: Any) -> Any:
     """``ast.unparse`` of an ``ast.expr``; any other value unchanged."""
     return ast.unparse(value) if isinstance(value, ast.expr) else value
+
+
+_SCALAR_TYPES = frozenset({str, bytes, int, float, bool, complex, type(None)})
+
+
+def find_non_data(value: Any) -> str | None:
+    """
+    What keeps ``value`` from being data, as a short phrase; ``None`` if it is data.
+
+    Data is anything but a callable that is not a class, a coroutine, or an
+    iterator or async iterator that is not a collection, also when one sits in a
+    list, tuple, set, frozenset or dict. Attributes of other objects are not
+    walked. Containers are read through the base type's own methods, so an
+    override never runs.
+    """
+    stack: list[Any] = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if type(item) in _SCALAR_TYPES:  # the bulk of any large payload
+            continue
+        if isinstance(item, type):
+            continue
+        kind = type(item).__name__
+        if callable(item):
+            return f"a function or other callable ({kind})"
+        if isinstance(item, Coroutine):
+            return "a coroutine"
+        if not isinstance(item, Collection):
+            if isinstance(item, Iterator):
+                return f"a one-shot iterator ({kind}); wrap it in list()"
+            if isinstance(item, AsyncIterator):
+                return f"an async iterator ({kind})"
+        for base in (dict, list, tuple, set, frozenset):
+            if isinstance(item, base) and id(item) not in seen:
+                seen.add(id(item))  # a self-containing container ends here
+                if base is dict:
+                    for pair in dict.items(item):
+                        stack.extend(pair)
+                else:
+                    stack.extend(base.__iter__(item))
+                break
+    return None
 
 
 def dataclass_record_to_dict(record: Any) -> dict[str, Any]:

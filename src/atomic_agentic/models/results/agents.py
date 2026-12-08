@@ -13,6 +13,7 @@ __all__ = [
     "AgentResult",
     "ToolAgentResult",
     "PlanActAgentResult",
+    "CodeActAgentResult",
     "ThinkingAgentResult",
 ]
 
@@ -275,6 +276,26 @@ class PlanActAgentResult(ToolAgentResult):
         # methods already document and work around).
         data = super(PlanActAgentResult, self).to_dict()
         data["repair_rounds_used"] = self.repair_rounds_used
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class CodeActAgentResult(ToolAgentResult):
+    """
+    Successful CodeActAgent invocation result, a ``ToolAgentResult`` subclass.
+
+    Fields
+    ------
+    rewrites_used:
+        Scripts rewritten after a failed execution; ``0`` when the first ran.
+    """
+
+    rewrites_used: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """``ToolAgentResult.to_dict()`` plus ``rewrites_used``."""
+        data = ToolAgentResult.to_dict(self)
+        data["rewrites_used"] = self.rewrites_used
         return data
 
 

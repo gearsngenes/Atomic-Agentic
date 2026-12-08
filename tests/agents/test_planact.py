@@ -1262,7 +1262,7 @@ class TestMutationAndSafety:
         agent = make_planact_agent([fenced(script)], regeneration_limit=0)
         agent.get_conversation().remember("s", "{0.__globals__}")
         agent.get_conversation().remember("x", 1)
-        agent.get_conversation().remember("items", [len])
+        agent.get_conversation().remember("items", [1])
 
         with pytest.raises(ToolAgentError, match=expected):
             agent.invoke({"prompt": "go"})

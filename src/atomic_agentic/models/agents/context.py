@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ...constants.agents import RENDER_MODES
-from ...utils.core import validate_name
+from ...utils.core import find_non_data, validate_name
 
 __all__ = ["ContextVariable"]
 
@@ -29,7 +29,11 @@ class ContextVariable:
         direct assignment raises ``FrozenInstanceError``.
 
     value : Any
-        Runtime value bound to this name. No type restriction.
+        Runtime value bound to this name. Data only (``TypeError`` otherwise):
+        no callable except a class, no coroutine, no iterator or async iterator
+        that is not a collection, also inside a list, tuple, set, frozenset or
+        dict (``utils.core.find_non_data``). Checked at construction, so a value
+        mutated later is not re-checked.
 
     description : str | None
         Optional human-readable context. Normalized: blank/whitespace-only
@@ -92,6 +96,13 @@ class ContextVariable:
             raise ValueError(
                 "ContextVariable.preview_limit must be None or an int >= 0, "
                 f"got {self.preview_limit!r}."
+            )
+
+        problem = find_non_data(self.value)
+        if problem is not None:
+            raise TypeError(
+                f"ContextVariable {normalized_name!r}: the value is not data; it is or "
+                f"holds {problem}."
             )
 
         object.__setattr__(self, "name", normalized_name)

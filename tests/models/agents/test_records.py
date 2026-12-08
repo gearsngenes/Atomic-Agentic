@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import ast
+import io
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -183,6 +184,88 @@ class TestContextVariable:
 
 COMP = "కై"
 DEC = "కై"
+
+
+def _function() -> None:
+    pass
+
+
+def _generator():
+    yield 1
+
+
+async def _async_generator():
+    yield 1
+
+
+class _Holder:
+    callback = staticmethod(_function)
+
+
+_NON_DATA = [
+    pytest.param(lambda: _function, id="function"),
+    pytest.param(lambda: lambda: 1, id="lambda"),
+    pytest.param(lambda: "".upper, id="bound-method"),
+    pytest.param(lambda: map(str, [1]), id="map"),
+    pytest.param(_generator, id="generator"),
+    pytest.param(_async_generator, id="async-generator"),
+    pytest.param(io.StringIO, id="file-like"),
+]
+
+
+class TestContextVariableDataOnly:
+    @pytest.mark.parametrize("make", _NON_DATA)
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda v: v, id="bare"),
+            pytest.param(lambda v: [1, v], id="list"),
+            pytest.param(lambda v: (v,), id="tuple"),
+            pytest.param(lambda v: {v}, id="set"),
+            pytest.param(lambda v: {"k": v}, id="dict-value"),
+            pytest.param(lambda v: {v: 1}, id="dict-key"),
+            pytest.param(lambda v: [{"k": (v,)}], id="deep"),
+        ],
+    )
+    def test_non_data_is_refused_anywhere_in_builtin_containers(self, make: Any, wrap: Any) -> None:
+        with pytest.raises(TypeError, match="not data"):
+            ContextVariable(name="x", value=wrap(make()))
+
+    def test_a_coroutine_is_refused(self) -> None:
+        async def work() -> None:
+            pass
+
+        coroutine = work()
+        try:
+            with pytest.raises(TypeError, match="a coroutine"):
+                ContextVariable(name="x", value=coroutine)
+        finally:
+            coroutine.close()
+
+    @pytest.mark.parametrize(
+        "value", [int, _Holder, type(1), range(3), {1: 2}.items(), _Holder(), "text", None]
+    )
+    def test_classes_and_plain_values_are_accepted(self, value: Any) -> None:
+        assert ContextVariable(name="x", value=value).value is value
+
+    def test_a_self_containing_list_ends(self) -> None:
+        value: list[Any] = [1]
+        value.append(value)
+
+        assert ContextVariable(name="x", value=value).value is value
+
+    def test_an_overridden_iterator_is_never_run(self) -> None:
+        class Loud(list):
+            def __iter__(self):
+                raise AssertionError("override ran")
+
+        ContextVariable(name="x", value=Loud([1]))
+
+    def test_replace_checks_the_new_value(self) -> None:
+        variable = ContextVariable(name="x", value=1)
+
+        with pytest.raises(TypeError, match="not data"):
+            replace(variable, value=_function)
 
 
 class TestContextVariableUnicodeName:
