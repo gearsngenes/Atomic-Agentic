@@ -8,20 +8,26 @@ execution with default-deny guards, not OS-level isolation. A failed script is
 discarded whole and, within ``rewrite_limit``, written again.
 
 ``think`` drafts one script, vets it (regenerating under ``regeneration_limit``)
-and stages it. After a failed run the model is shown that run: the script, its
-traceback and what it printed.
-
-The class stays abstract until it has its ``act``.
+and stages it. ``act`` runs it in a fresh namespace. On success the answer is the
+script's ``__result__`` and its variables are written to the context; on failure
+nothing is written, and the model is shown that run (the script, its traceback
+and what it printed) to write a new one. Tool side effects are never undone.
+``async_act`` runs the same ``act`` in a worker thread, so a script calls every
+tool as a plain function; cancelling the call does not stop a running script.
 """
 
 from __future__ import annotations
 
+import asyncio
+import io
+import traceback
 from collections.abc import Iterable
 from types import CodeType
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
 from .toolagent import ToolAgent
 from ..a2a import A2AClientHub
+from ..constants.agents import SCRIPT_RESULT_NAME
 from ..constants.prompts import (
     CODEACT_DIRECTIVE,
     CODEACT_PROMPT,
@@ -36,10 +42,15 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..models.agents.records import CodeActAgentRecord, LLMRecord
 from ..models.agents.sandbox import CODE_STRICT
+from ..models.agents.script_models import ScriptAttempt
+from ..models.agents.statement_models import Step
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import build_usage_report, strip_code_fence
 from ..utils.codeact import render_script_failure, rewrite_script, vet_script
+from ..utils.codeact_runtime import build_namespace, execute_script
+from ..utils.core import find_non_data
+from ..utils.script import script_reserved_context_names
 
 
 class CodeActAgent(ToolAgent):
@@ -279,6 +290,82 @@ class CodeActAgent(ToolAgent):
     async def async_prepare(self, task: CodeActTask) -> CodeActTask:
         """Async mirror of ``prepare``."""
         return task
+
+    # ------------------------------------------------------------------ #
+    # Act: run the staged script
+    # ------------------------------------------------------------------ #
+    def act(self, task: CodeActTask) -> CodeActTask:
+        """
+        Run the staged script once, then conclude or recover.
+
+        1. Run it in a fresh namespace under ``timeout``.
+        2. File the attempt and clear the staged script.
+        3. Success: write the script's data variables and finish with
+           ``__result__``, whatever it is (the answer need not be data; only
+           the context is).
+        4. Failure: empty the namespace, then ``_recover``.
+        """
+        stdout = io.StringIO()
+        calls: Optional[list[Step]] = [] if self._trace_tool_calls else None
+        namespace = build_namespace(
+            self._toolbox.sandbox_profile,
+            tools=self._toolbox,
+            context={name: variable.value for name, variable in task.context.items()},
+            stdout=stdout,
+            stdout_limit=self._stdout_hint_limit,
+            calls=calls,
+        )
+        error, line = execute_script(task.code, namespace, self._timeout)
+
+        task.attempts.append(ScriptAttempt(  # STATE
+            source=task.script, calls=tuple(calls or ()), stdout=stdout.getvalue(),
+            error=error, error_line=line,
+        ))
+        task.script, task.code = "", None  # STATE: nothing stays staged
+
+        if error is None:
+            self._commit(task, namespace)
+            task.generated_response = namespace.get(SCRIPT_RESULT_NAME)  # STATE
+            task.complete = True  # STATE
+            return task
+
+        # A failed run keeps nothing: drop the frames' locals and the globals.
+        # (A successful namespace is left alone; classes saved from it use it.)
+        traceback.clear_frames(error.__traceback__)
+        namespace.clear()
+        self._recover(task)
+        return task
+
+    async def async_act(self, task: CodeActTask) -> CodeActTask:
+        """``act`` in a worker thread."""
+        return await asyncio.to_thread(self.act, task)
+
+    def _commit(self, task: CodeActTask, namespace: dict[str, Any]) -> None:
+        """Write the script's data variables, leaving out the sandbox's own
+        names (dunders, tools, reserved names); readonly ones are skipped by
+        the write."""
+        reserved = set(script_reserved_context_names(namespace))
+        bound = {
+            name: value
+            for name, value in namespace.items()
+            if not (name.startswith("__") and name.endswith("__"))
+            and name not in reserved
+            and name not in self._toolbox
+            and find_non_data(value) is None
+        }
+        self._write_context(task, bound, create=True)
+
+    def _recover(self, task: CodeActTask) -> None:
+        """Raise once the rewrites are spent; otherwise the next ``think``
+        writes a new script."""
+        if task.rewrites_used < self._rewrite_limit:
+            return
+        attempt = task.attempts[-1]
+        raise ToolAgentError(
+            f"{type(self).__name__}.{self.name}: script failed and no rewrite is "
+            f"available (rewrite_limit={self._rewrite_limit}):\n\n"
+            f"{render_script_failure(attempt, self._stdout_hint_limit)}"
+        ) from attempt.error
 
     # ------------------------------------------------------------------ #
     # Record and result construction

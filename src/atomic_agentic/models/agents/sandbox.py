@@ -153,7 +153,9 @@ STATEMENT_STRICT = SandboxProfile(builtins=ALLOWED_PY_BUILTINS)
 """The statement family's level (PlanActAgent, ReActAgent): today's builtins and methods, no extras."""
 
 CODE_STRICT = SandboxProfile(
-    builtins=ALLOWED_PY_BUILTINS | {"Exception", "classmethod", "property", "staticmethod"}
+    builtins=ALLOWED_PY_BUILTINS | {"Exception", "classmethod", "property", "staticmethod"},
+    extra_attrs={property: frozenset({"deleter", "setter"})},
 )
 """CodeAct's level: the statement builtins plus ``Exception`` and the three
-method decorators, no extras."""
+method decorators, and ``property``'s ``setter``/``deleter`` so a script's own
+class can define a writable property."""

@@ -138,9 +138,9 @@ bottom.
 # RESULT
 The answer is whatever the top-level `__result__` holds when the script ends
 (`None` if never set). Assign it at top level, or declare `global __result__`
-inside a function; do not use a top-level `return`. It must be data, also inside
-lists and dicts: no function, coroutine, generator or other iterator (wrap
-`map`, `zip` and the like in `list()`).
+inside a function; do not use a top-level `return`. Answer with plain values
+unless the task asks for something else (wrap `map`, `zip` and generators in
+`list()`).
 
 # TOOLS AND OUTPUT
 Call a tool as a plain function: it returns the value itself (no wrapper, no
@@ -150,8 +150,8 @@ script you are asked to rewrite.
 
 # RUNTIME CONTEXT
 Context variables are plain names. Changes to writable ones are saved after a
-successful run (data only, not functions or instances of your classes); changes
-to `readonly: yes` ones are not saved. Other names are scratch.
+successful run (data only, not functions or generators); changes to
+`readonly: yes` ones are not saved. Other names are scratch.
 `task_result_i` is an earlier run's result: readonly, listed with its value
 hidden, and shown in the history as `task_result_i: <type> = <value>`. Shown
 values may be shortened or hidden; the name holds the full one.

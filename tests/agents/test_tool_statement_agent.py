@@ -203,8 +203,8 @@ class TestCommit:
 
 
 class TestCommitRefusesNonData:
-    @pytest.mark.parametrize("source", ["m = iter([1, 2])", "return zip([1], [2])"])
-    def test_a_non_data_bind_or_return_is_a_failed_statement(self, source: str) -> None:
+    @pytest.mark.parametrize("source", ["m = iter([1, 2])", "m = zip([1], [2])"])
+    def test_a_non_data_bind_is_a_failed_statement(self, source: str) -> None:
         agent = make_stub_tool_statement_agent()
         task = _new_task(agent)
 
@@ -236,6 +236,20 @@ class TestCommitRefusesNonData:
 
         assert agent._commit(_new_task(agent), [_statement(source, agent)]) == []
 
+    def test_a_non_data_return_is_kept(self) -> None:
+        agent = make_stub_tool_statement_agent()
+        task = _new_task(agent)
+
+        assert agent._commit(task, [_statement("return zip([1], [2])", agent)]) == []
+        assert list(task.completed[0].value) == [(1, 2)]
+
+    def test_planact_answers_with_non_data_and_the_next_turn_still_runs(self) -> None:
+        engine = FakeLLMEngine(["return iter([1])", "return 2"])
+        agent = PlanActAgent(name="p", description="d", llm_engine=engine)
+
+        assert list(agent.invoke({"prompt": "go"}).result) == [1]
+        assert agent.invoke({"prompt": "again"}).result == 2
+
     def test_react_sees_the_note_and_recovers(self) -> None:
         engine = FakeLLMEngine(["m = iter([1, 2])", "return list(iter([1, 2]))"])
         agent = ReActAgent(name="r", description="d", llm_engine=engine)
@@ -247,7 +261,7 @@ class TestCommitRefusesNonData:
 
     def test_planact_without_repairs_raises_chained_from_the_type_error(self) -> None:
         agent = PlanActAgent(
-            name="p", description="d", llm_engine=FakeLLMEngine(["return iter([1])"])
+            name="p", description="d", llm_engine=FakeLLMEngine(["x = iter([1])"])
         )
 
         with pytest.raises(ToolAgentError) as caught:

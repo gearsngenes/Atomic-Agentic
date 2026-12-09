@@ -55,8 +55,8 @@ class ToolStatementAgent(ToolAgent, ABC):
 
     @staticmethod
     def _refuse_non_data(statement: Statement) -> Statement:
-        """A done bind or return whose value is not data, rebuilt as failed on its own step."""
-        if statement.status != "done" or (statement.target is None and statement.kind != "return"):
+        """A done bind whose value is not data, rebuilt as failed on its own step."""
+        if statement.status != "done" or statement.target is None:
             return statement
         problem = find_non_data(statement.value)
         if problem is None:
@@ -73,8 +73,9 @@ class ToolStatementAgent(ToolAgent, ABC):
         ``completed`` and, when it has a target, is collected for one
         ``_write_context`` that binds every success even when others failed. A
         bare call has no target, so its value is discarded. A statement that
-        would bind or return a non-data value is filed as failed instead
-        (``_refuse_non_data``); the call itself already ran.
+        would bind a non-data value into the context is filed as failed instead
+        (``_refuse_non_data``); the call itself already ran. A ``return`` may
+        answer with anything: only the context is data only.
         """
         failed: list[Statement] = []
         bound: dict[str, Any] = {}

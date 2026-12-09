@@ -59,6 +59,7 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
+from ..utils.core import find_non_data
 from ..utils.rendering import frame_content, render_sandbox
 from ..utils.script import script_context_clashes, script_reserved_context_names
 from .toolbox import ToolBox
@@ -337,10 +338,13 @@ class ToolAgent(Agent, ABC):
            invocation's* ``task.turns``, matching ``_seed_task``.
         2. ``messages = super().render_turn(turn, **kwargs)``
         3. Prepend ``task_result_{index}: <type> = `` to
-           the last message's content.
+           the last message's content. A result that is not data has no
+           ``task_result`` variable, so it gets no label.
         """
         index = kwargs["index"]
         messages = super().render_turn(turn, **kwargs)
+        if find_non_data(turn.generated_response) is not None:
+            return messages
         label = (
             f"{TASK_RESULT_PREFIX}{index}: "
             f"{type(turn.generated_response).__name__} = "
@@ -449,6 +453,7 @@ class ToolAgent(Agent, ABC):
            turn's ``generated_response``, deep-copied (an uncopyable result is
            used as-is, never an error), becomes a ``readonly`` variable named
            ``task_result_{i}`` with ``preview_limit=0`` and no description.
+           A result that is not data is skipped (its index stays unused).
         2. Written straight into ``task.context``, not through
            ``_write_context``: the entries stay out of ``task.changed_context``
            and are never persisted.
@@ -458,6 +463,10 @@ class ToolAgent(Agent, ABC):
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
+            # RULE: context is data only, so no later turn or agent receives a
+            # function or other capability this way; that turn gets no entry
+            if find_non_data(value) is not None:
+                continue
             try:
                 value = copy.deepcopy(value)
             except Exception:
