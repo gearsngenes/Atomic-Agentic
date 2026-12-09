@@ -1070,7 +1070,7 @@ class TestPlanActVet:
 
 
 class TestPlanActVetProfile:
-    def test_a_method_allowed_on_one_toolbox_does_not_reach_another_agent(self) -> None:
+    def test_a_method_allowed_on_onesandbox_does_not_reach_another_agent(self) -> None:
         agent, other = make_planact_agent([]), make_planact_agent([])
         source = "z = 'ab'.zfill(5)"
 

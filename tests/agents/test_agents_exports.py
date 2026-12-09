@@ -2,6 +2,7 @@
 
 import atomic_agentic.agents as agents
 from atomic_agentic.agents.codeact import CodeActAgent as ModuleCodeActAgent
+from atomic_agentic.agents.sandbox import Sandbox as ModuleSandbox
 from atomic_agentic.agents import PlanActAgent, ReActAgent, ToolStatementAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import (
@@ -27,6 +28,8 @@ def test_statement_family_hierarchy():
 
 def test_code_act_agent_is_exported_beside_the_statement_family():
     assert "CodeActAgent" in agents.__all__
+    assert "Sandbox" in agents.__all__
+    assert agents.Sandbox is ModuleSandbox
     assert agents.CodeActAgent is ModuleCodeActAgent
     assert issubclass(agents.CodeActAgent, ToolAgent)
     assert not issubclass(agents.CodeActAgent, ToolStatementAgent)

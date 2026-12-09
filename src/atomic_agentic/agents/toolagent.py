@@ -243,8 +243,9 @@ class ToolAgent(Agent, ABC):
     @sandbox.setter
     def sandbox(self, value: Sandbox) -> None:
         """Swap the sandbox: not a ``Sandbox`` is a ``TypeError``, an
-        ``is_codeact`` that differs from the family's a ``ValueError``. A run in
-        progress keeps the sandbox it started with."""
+        ``is_codeact`` that differs from the family's a ``ValueError``. Every step
+        reads the sandbox in force, so a swap (or a change to a shared sandbox's
+        settings) applies from the next round of a run already in progress."""
         if not isinstance(value, Sandbox):
             raise TypeError(f"{type(self).__name__}.{self.name}: sandbox must be a Sandbox, got {type(value).__name__}.")
         if value.is_codeact != self._IS_CODEACT:

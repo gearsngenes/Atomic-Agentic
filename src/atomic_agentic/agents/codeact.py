@@ -71,8 +71,7 @@ class CodeActAgent(ToolAgent):
 
     Safety limits: the script runs in this process behind an allowlist, not in
     OS-level isolation. Memory is not capped and the timeout cannot interrupt
-    every call (``finally: continue`` can outlast it). Allowing ``getattr`` or
-    ``eval`` in the sandbox removes it. A saved class or returned function
+    every call (``finally: continue`` can outlast it). A saved class or returned function
     keeps the tools of its run.
     """
 

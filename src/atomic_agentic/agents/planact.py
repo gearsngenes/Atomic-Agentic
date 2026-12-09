@@ -144,9 +144,8 @@ class PlanActAgent(ToolStatementAgent):
         replanning_limit: int = 0,
     ) -> None:
         """
-        ``super().__init__`` reaches ``ToolAgent`` (tool registry init,
-        ``instructions``, regeneration_limit validation+storage,
-        construction-time tools registration all happen there) -- this
+        ``super().__init__`` reaches ``ToolAgent`` (sandbox construction,
+        ``instructions``, regeneration_limit validation+storage all happen there) -- this
         ``__init__`` only handles what's genuinely local to this class:
         ``tool_calls_limit`` (``None`` or an int >= 0, no cap by default),
         ``statement_concurrency_limit`` and ``replanning_limit`` (the planning

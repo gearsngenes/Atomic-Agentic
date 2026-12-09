@@ -80,6 +80,13 @@ class TestSurface:
         assert (agent.rewrite_limit, agent.timeout, agent.stdout_hint_limit, agent.trace_tool_calls) == (0, 30, 2000, True)
         assert agent.sandbox.is_codeact is True
 
+    def test_a_statement_sandbox_is_refused_and_a_codeact_one_is_used_as_is(self) -> None:
+        with pytest.raises(ValueError, match="is_codeact"):
+            make(tools=Sandbox())
+        box = Sandbox(is_codeact=True)
+
+        assert make(tools=box).sandbox is box
+
     @pytest.mark.parametrize(
         ("setting", "value"),
         [

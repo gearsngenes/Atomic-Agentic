@@ -705,7 +705,7 @@ class TestValidateReferences:
 
         assert len(issues) == 1 and "not in the currently available sandbox" in issues[0]
 
-    def test_builtin_and_method_steps_are_not_checked_against_the_toolbox(self) -> None:
+    def test_builtin_and_method_steps_are_not_checked_against_the_sandbox(self) -> None:
         st = _stmt("assign", "y", Step(kind="tool", tool=PY_BUILTIN_ALIAS, args=("len", _const(1))))
 
         assert _issues([st]) == []

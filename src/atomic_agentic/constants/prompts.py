@@ -48,13 +48,13 @@ SANDBOX_BUILTINS = (
 """BUILTINS section of the sandbox frame; ``{names}`` is the sorted, comma-joined builtin set."""
 
 SANDBOX_NO_BUILTINS = "# BUILTINS\nNo builtins are available."
-"""BUILTINS section when the profile allows no builtin."""
+"""BUILTINS section when the sandbox allows no builtin."""
 
 SANDBOX_TOOLS = "# TOOLS\n{preamble}\n\n{tools}"
 """TOOLS section of the sandbox frame; ``{preamble}`` is ``TOOLS_PREAMBLE``, ``{tools}`` the rendered tool list."""
 
 SANDBOX_NO_TOOLS = "# TOOLS\nNo registered tools are available."
-"""TOOLS section when the toolbox has no tool."""
+"""TOOLS section when the sandbox has no tool."""
 
 SANDBOX_ATTRS = (
     "# ATTRIBUTES BY TYPE\n"
@@ -64,7 +64,7 @@ SANDBOX_ATTRS = (
 """ATTRIBUTES BY TYPE section; ``{lines}`` is one ``Type: a, b`` line per table entry."""
 
 SANDBOX_NO_ATTRS = "# ATTRIBUTES BY TYPE\nNo attributes are available."
-"""ATTRIBUTES BY TYPE section when the profile allows no attribute."""
+"""ATTRIBUTES BY TYPE section when the sandbox allows no attribute."""
 
 SANDBOX_UNKNOWN_ATTRS = "Other values: {names}"
 """Last attribute line: names allowed on a value whose type has no entry."""

@@ -7,7 +7,7 @@ conversation because the context holds a variable of that name.
 
 Between turns, you decide what a later script may touch. A script from another
 run is not recognized as your own code, so it can construct a saved class but
-can use only the attributes you register with ``sandbox.allow_attrs``.
+can use only the attributes you register with ``sandbox.allow``.
 Registering also lists them in the sandbox section of the prompt. Describing the
 variable tells the model how to use it.
 
@@ -52,7 +52,7 @@ print(agent.get_conversation().records[-1].attempts[-1].source.rstrip())
 print(f"\nTURN 1 RESULT: {first.result}")
 
 # You choose which attributes a later script may use
-agent.sandbox.allow_attrs(tab_class, ["add", "total"])
+agent.sandbox.allow(tab_class, ["add", "total"])
 conversation.describe("Tab", (
     "Running-bill class: Tab(customer), then add(item) for each item, then total()."
 ))

@@ -8,7 +8,7 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..tools import Tool
 
 if TYPE_CHECKING:
-    from ..agents.sandbox import Sandbox
+    from .sandbox import Sandbox
 
 __all__ = [
     "make_builtin_gate",

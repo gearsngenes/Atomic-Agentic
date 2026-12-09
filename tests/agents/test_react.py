@@ -500,7 +500,7 @@ class TestReActVetAndBudget:
 # Execution failure
 # --------------------------------------------------------------------------- #
 class TestReActVetProfile:
-    def test_a_method_allowed_on_one_toolbox_does_not_reach_another_agent(self) -> None:
+    def test_a_method_allowed_on_onesandbox_does_not_reach_another_agent(self) -> None:
         agent, other = make_react_agent([]), make_react_agent([])
         source = "z = 'ab'.zfill(5)"
 

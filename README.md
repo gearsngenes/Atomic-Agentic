@@ -290,6 +290,15 @@ result = agent.invoke({"prompt": "Compute (6*7) + 5. Return only the number."})
 print(result.result)
 ```
 
+The `sandbox` argument takes a list of tools, as above, or a `Sandbox` you build
+yourself. A `Sandbox` holds the tools and the limits on what a script may do:
+`builtin_level` (`"none"` for tools only, `"standard"`, `"file"` which adds
+`open`) and `attr_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
+for the methods a script may call on built-in types, and
+`allow(type_, names)` / `revoke(type_, names)` for the attributes of your own
+classes. `agent.sandbox` is the agent's own; give one `Sandbox` to several agents
+and they share its tools and settings.
+
 Its knobs: `tool_calls_limit` (the most tool calls a whole plan may make; `None`
 for no limit), `replanning_limit` (how many repair rounds follow a failed call;
 the default `0` raises instead -- a repair plan covers only what is left), and
@@ -375,7 +384,7 @@ Conversation variables are available to the script by name, as copies. After a
 successful run, the script's data variables are written back to the names the
 conversation already holds (read-only ones excepted). To reuse a class the model
 wrote, hold its name in context and register its attributes with
-`agent.sandbox.allow_attrs`. See `examples/CodeAct_Examples/`.
+`agent.sandbox.allow`. See `examples/CodeAct_Examples/`.
 
 ### Limits
 
@@ -384,7 +393,7 @@ not treat it as a boundary against a hostile author.
 
 - Memory is not capped, some calls cannot be interrupted, and a script can
   outlast the timeout (`finally: continue`).
-- Allowing `getattr` or `eval` in the sandbox removes it.
+- `getattr`, `eval` and the other builtins that get around the gates are never allowed at any level.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.

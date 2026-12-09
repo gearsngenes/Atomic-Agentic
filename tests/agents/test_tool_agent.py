@@ -419,7 +419,7 @@ class TestToolRegistration:
         agent.sandbox.register_tool(original)
         assert agent.sandbox["add"] is original
 
-    def test_register_tools_conversion_failure_is_unwrapped_and_leaves_toolbox_alone(self) -> None:
+    def test_register_tools_conversion_failure_is_unwrapped_and_leavessandbox_alone(self) -> None:
         agent = make_stub_tool_agent()
         before = set(agent.sandbox)
         with pytest.raises(ToolDefinitionError):
@@ -432,7 +432,7 @@ class TestToolRegistration:
         names = list(agent.sandbox)
         assert names.index("multiply") < names.index("add")
 
-    def test_an_unknown_tool_is_a_key_error_on_the_toolbox(self) -> None:
+    def test_an_unknown_tool_is_a_key_error_on_the_sandbox(self) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(KeyError):
             agent.sandbox["missing"]
@@ -562,7 +562,7 @@ class TestToolRegistration:
         assert "add" in agent.sandbox
         assert "mult" in agent.sandbox
 
-    def test_register_tools_raise_mode_rejects_existing_toolbox_entry(self) -> None:
+    def test_register_tools_raise_mode_rejects_existingsandbox_entry(self) -> None:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
@@ -1348,7 +1348,7 @@ class TestRegistrationKeyIsToolName:
         assert [p.name for p in tool.parameters] == ["x", "y"]
         assert tool.invoke({"x": 2, "y": 3}).result == 5
 
-    def test_the_toolbox_key_is_always_the_tool_name(self) -> None:
+    def test_thesandbox_key_is_always_the_tool_name(self) -> None:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tools([Tool(function=add, name="plus", description="Adds."), multiply])
 

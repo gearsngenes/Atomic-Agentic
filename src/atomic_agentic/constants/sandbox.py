@@ -10,7 +10,6 @@ in place (it limits methods, not ``d[k] = 1`` or ``+=``).
 
 import io
 
-
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
     {
         "abs", "all", "any", "ascii", "bin", "bool", "bytes", "callable",
@@ -84,7 +83,6 @@ MUTATING_ATTR_METHODS: frozenset[str] = frozenset({
 # validate_references (readonly protection) and _reads_writes (concurrency
 # batches) follow an alias through these.
 ALIAS_RETURNING_ATTR_METHODS: frozenset[str] = frozenset({"get", "pop", "setdefault"})
-
 
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")
 ATTR_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
