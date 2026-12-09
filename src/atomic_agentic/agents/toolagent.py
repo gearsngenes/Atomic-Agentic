@@ -85,7 +85,8 @@ class ToolAgent(Agent, ABC):
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
       a ``USER-DEFINED INSTRUCTIONS`` frame, only when instructions are set.
-    - ``regeneration_limit``, the only shared knob, and the shared lifecycle
+    - ``regeneration_limit`` and ``trace_tool_calls`` (the usage-report switch),
+      the shared knobs, and the shared lifecycle
       helper ``_reject_draft`` (count a rejected draft, queue the family's
       ``_REJECTION_NOTICE`` as feedback, raise once the budget is spent, with
       the family's ``_exhaustion_detail`` appended to that error; ``""`` here).
@@ -156,6 +157,7 @@ class ToolAgent(Agent, ABC):
         records_window: Optional[int] = None,
         *,
         regeneration_limit: int = 5,
+        trace_tool_calls: bool = True,
     ) -> None:
         """
         Parameters
@@ -189,6 +191,10 @@ class ToolAgent(Agent, ABC):
             Bounded-attempts ceiling for regenerating one generation's
             malformed/invalid draft before raising. Always a plain ``int``,
             never ``None``. Defaults to ``5``.
+        trace_tool_calls : bool
+            Whether the registered-tool calls are recorded for the result's
+            ``usage_report`` (``None`` when ``False``; CodeAct also stops
+            recording them). Budgets do not read it. Defaults to ``True``.
         """
         # Set before super().__init__(): _extra_parameter_sources reads it there.
         self._instructions: Optional[AtomicInvokable] = (
@@ -222,6 +228,7 @@ class ToolAgent(Agent, ABC):
                 f"be an int >= 0; got {regeneration_limit!r}."
             )
         self._regeneration_limit = regeneration_limit
+        self.trace_tool_calls = trace_tool_calls
 
     # ------------------------------------------------------------------ #
     # ToolAgent Properties
@@ -232,6 +239,20 @@ class ToolAgent(Agent, ABC):
         malformed/invalid draft before raising -- always a plain ``int``,
         never ``None``. Read-only."""
         return self._regeneration_limit
+
+    @property
+    def trace_tool_calls(self) -> bool:
+        """Whether registered-tool calls are recorded for ``usage_report``."""
+        return self._trace_tool_calls
+
+    @trace_tool_calls.setter
+    def trace_tool_calls(self, value: bool) -> None:
+        if type(value) is not bool:
+            raise ToolAgentError(
+                f"{type(self).__name__}.{self.name}: trace_tool_calls must be a "
+                f"bool; got {value!r}."
+            )
+        self._trace_tool_calls = value
 
     @property
     def sandbox(self) -> Sandbox:
@@ -557,6 +578,7 @@ class ToolAgent(Agent, ABC):
         d = super().to_dict()
         d.update({
             "regeneration_limit": self.regeneration_limit,
+            "trace_tool_calls": self._trace_tool_calls,
             "instructions": (
                 None if self._instructions is None else self._instructions.to_dict()
             ),

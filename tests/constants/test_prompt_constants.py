@@ -194,7 +194,8 @@ class TestFamilyPromptContent:
 
     @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
     def test_teaches_value_and_bare_call_rules(self, prompt: str) -> None:
-        assert ".value" in prompt and ".result" in prompt
+        assert "never a wrapper" in prompt
+        assert ".result" not in prompt and "`.value" not in prompt
         assert "discarded" in prompt
 
     @pytest.mark.parametrize(

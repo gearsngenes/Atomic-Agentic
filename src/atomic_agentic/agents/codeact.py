@@ -58,15 +58,15 @@ class CodeActAgent(ToolAgent):
     Tool-invoking agent that acts by writing and running one Python script per
     attempt (see the module docstring).
 
-    Beyond ``ToolAgent`` it owns four settings, all mutable and read live:
+    Beyond ``ToolAgent`` it owns three settings, all mutable and read live:
 
     - ``rewrite_limit``: scripts rewritten after a failed run.
     - ``timeout``: seconds one script may run; ``None`` is no limit.
     - ``stdout_hint_limit``: characters of ``print`` output kept per attempt;
       ``None`` keeps all.
-    - ``trace_tool_calls``: record the tool calls a script makes, for the
-      attempts and the usage report.
 
+    ``trace_tool_calls`` (on ``ToolAgent``) also decides whether the registered
+    tools a script calls are recorded for the attempts and the usage report.
     There is no tool-call budget: a script may loop over a tool.
 
     Safety limits: the script runs in this process behind an allowlist, not in
@@ -104,7 +104,7 @@ class CodeActAgent(ToolAgent):
         stdout_hint_limit: Optional[int] = 2000,
         trace_tool_calls: bool = True,
     ) -> None:
-        """The ``ToolAgent`` parameters, then the four settings (class docstring)."""
+        """The ``ToolAgent`` parameters, then the three settings (class docstring)."""
         super().__init__(
             name=name,
             description=description,
@@ -120,12 +120,12 @@ class CodeActAgent(ToolAgent):
             record_enabled=record_enabled,
             records_window=records_window,
             regeneration_limit=regeneration_limit,
+            trace_tool_calls=trace_tool_calls,
         )
 
         self.rewrite_limit = rewrite_limit
         self.timeout = timeout
         self.stdout_hint_limit = stdout_hint_limit
-        self.trace_tool_calls = trace_tool_calls
 
     # ------------------------------------------------------------------ #
     # Mutable settings
@@ -173,27 +173,12 @@ class CodeActAgent(ToolAgent):
             )
         self._stdout_hint_limit = value
 
-    @property
-    def trace_tool_calls(self) -> bool:
-        """Whether the tool calls a script makes are recorded."""
-        return self._trace_tool_calls
-
-    @trace_tool_calls.setter
-    def trace_tool_calls(self, value: bool) -> None:
-        if type(value) is not bool:
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: trace_tool_calls must be a "
-                f"bool; got {value!r}."
-            )
-        self._trace_tool_calls = value
-
     def to_dict(self) -> dict[str, Any]:
-        """``ToolAgent.to_dict()`` plus the four settings."""
+        """``ToolAgent.to_dict()`` plus the three settings."""
         d = super().to_dict()
         d["rewrite_limit"] = self._rewrite_limit
         d["timeout"] = self._timeout
         d["stdout_hint_limit"] = self._stdout_hint_limit
-        d["trace_tool_calls"] = self._trace_tool_calls
         return d
 
     # ------------------------------------------------------------------ #

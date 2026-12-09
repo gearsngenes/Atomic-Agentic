@@ -177,14 +177,13 @@ async def async_run_statement(
 # Cost
 # --------------------------------------------------------------------------- #
 def planned_calls(statement: Statement) -> int:
-    """Tool calls the statement makes if every step runs: its steps that are
-    tool calls (not an eval step, not a read step)."""
+    """Registered-tool calls the statement makes if every step runs."""
     return sum(1 for step in statement.steps if counts_as_call(step))
 
 
 def calls_used(statements: Iterable[Statement]) -> int:
-    """Tool calls spent: steps that are tool calls (not a read step) whose
-    status is not "not_run", across all statements (a failed call counts)."""
+    """Registered-tool calls spent: counted steps whose status is not
+    "not_run", across all statements (a failed call counts)."""
     return sum(
         1
         for statement in statements

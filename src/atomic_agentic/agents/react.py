@@ -119,6 +119,7 @@ class ReActAgent(ToolStatementAgent):
         *,
         statements_limit: Optional[int] = 20,
         regeneration_limit: int = 5,
+        trace_tool_calls: bool = True,
     ) -> None:
         """
         Everything forwards to ``ToolAgent.__init__`` (one statement runs per
@@ -132,6 +133,7 @@ class ReActAgent(ToolStatementAgent):
             llm_engine=llm_engine,
             record_enabled=record_enabled,
             regeneration_limit=regeneration_limit,
+            trace_tool_calls=trace_tool_calls,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,

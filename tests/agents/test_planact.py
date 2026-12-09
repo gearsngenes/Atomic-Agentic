@@ -926,6 +926,29 @@ class TestPlanActBudget:
         assert agent.invoke({"prompt": "run"}).result == 2
         assert agent._llm_engine.call_count == 1
 
+    def test_builtin_and_method_calls_are_free(self) -> None:
+        agent = make_planact_agent(
+            ["n = len('abc')\nu = 'ab'.upper()\nreturn f'{n}{u}'"], tool_calls_limit=0,
+        )
+        result = agent.invoke({"prompt": "run"})
+        assert result.result == "3AB"
+        assert result.usage_report.total_dispatched == 0
+
+    def test_a_mixed_plan_counts_registered_tools_only(self) -> None:
+        agent = make_planact_agent(
+            ["a = add(1, 2)\nn = len('abc')\nu = 'ab'.upper()\nreturn a"], tool_calls_limit=1,
+        )
+        result = agent.invoke({"prompt": "run"})
+        assert result.result == 3
+        assert [(r.tool_name, r.call_count) for r in result.usage_report.by_tool] == [("add", 1)]
+
+    def test_trace_tool_calls_off_drops_the_report_but_not_the_budget(self) -> None:
+        agent = make_planact_agent(["a = add(1, 2)\nreturn a"], tool_calls_limit=1, trace_tool_calls=False)
+        assert agent.invoke({"prompt": "run"}).usage_report is None
+        agent = make_planact_agent(["x = add(multiply(2, 3), 4)", "return 1"], tool_calls_limit=1, trace_tool_calls=False)
+        agent.invoke({"prompt": "run"})
+        assert "makes 2 tool call(s)" in last_user(agent, 1)
+
     def test_nested_calls_each_count(self) -> None:
         agent = make_planact_agent(
             ["x = add(multiply(2, 3), 4)", "return 1"], tool_calls_limit=1,

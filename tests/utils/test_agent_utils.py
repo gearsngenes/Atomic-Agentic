@@ -159,20 +159,15 @@ class TestIsAttrRead:
 
 
 class TestToolIdentity:
-    def test_registered_builtin_and_method(self) -> None:
+    def test_a_counted_step_is_its_registered_tool_name(self) -> None:
         assert tool_identity(_tool_step("add")) == "add"
-        assert tool_identity(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))) == "len"
-        assert tool_identity(_tool_step(ATTR_ALIAS, _name("x"), "upper")) == "upper"
-
-    def test_read_step_is_its_attribute_name(self) -> None:
-        assert tool_identity(_read_step()) == "y"
 
 
 class TestCountsAsCall:
-    def test_tool_steps_count_but_reads_and_evals_do_not(self) -> None:
+    def test_only_registered_tool_steps_count(self) -> None:
         assert counts_as_call(_tool_step("add"))
-        assert counts_as_call(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1)))
-        assert counts_as_call(_tool_step(ATTR_ALIAS, _name("x"), "upper"))
+        assert not counts_as_call(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1)))
+        assert not counts_as_call(_tool_step(ATTR_ALIAS, _name("x"), "upper"))
         assert not counts_as_call(_read_step())
         assert not counts_as_call(Step(kind="eval", args=(_const(1),)))
 
@@ -183,10 +178,11 @@ def _ran(step: Step, status: str = "ran") -> Step:
 
 
 class TestBuildUsageReport:
-    def test_counts_ran_and_failed_tool_steps_by_real_identity(self) -> None:
+    def test_counts_ran_and_failed_registered_tool_steps_only(self) -> None:
         sts = [
             _statement(_ran(_tool_step("add")), "a", 0),
             _statement(_ran(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))), "b", 1),
+            _statement(_ran(_tool_step(ATTR_ALIAS, _name("x"), "upper")), "m", 5),
             _statement(_ran(_tool_step("add"), "failed"), "c", 2),
             _statement(Step(kind="eval", args=(_const(1),), status="ran"), "d", 3),
             _statement(_tool_step("add"), "e", 4),
@@ -194,8 +190,8 @@ class TestBuildUsageReport:
 
         report = build_usage_report([step for st in sts for step in st.steps])
 
-        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2), ("len", 1)]
-        assert report.total_dispatched == 3
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2)]
+        assert report.total_dispatched == 2
         assert report.total_failed == 1
 
     def test_a_read_step_is_ignored(self) -> None:
@@ -222,8 +218,8 @@ class TestBuildUsageReport:
 
         report = build_usage_report(steps)
 
-        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2), ("len", 1)]
-        assert report.total_dispatched == 3
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2)]
+        assert report.total_dispatched == 2
         assert report.total_failed == 1
 
 

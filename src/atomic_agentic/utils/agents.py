@@ -174,13 +174,7 @@ def reject_unsupported_forms(node: ast.expr) -> None:
 
 
 def tool_identity(step: Step) -> str:
-    """The real tool name of a tool-call step (a read step never reaches the
-    usage report): the builtin name (``args[0]``) for ``PY_BUILTIN_ALIAS``,
-    the method name (``args[1]``) for ``ATTR_ALIAS``, else ``step.tool``."""
-    if step.tool == PY_BUILTIN_ALIAS:
-        return step.args[0]
-    if step.tool == ATTR_ALIAS:
-        return step.args[1]
+    """The registered tool name of a counted step (see ``counts_as_call``)."""
     return step.tool
 
 
@@ -210,14 +204,15 @@ def is_attr_read(step: Step) -> bool:
 
 
 def counts_as_call(step: Step) -> bool:
-    """Whether ``step`` is a tool call for budget and usage accounting: a tool
-    step other than an attribute read (a read step is not a tool call)."""
-    return step.kind == "tool" and not is_attr_read(step)
+    """Whether ``step`` is a registered-tool call for budget and usage
+    accounting: a ``tool`` step whose tool is not a sandbox sentinel. Builtin,
+    method and read steps run and stay in the record, but are not counted."""
+    return step.kind == "tool" and step.tool not in (PY_BUILTIN_ALIAS, ATTR_ALIAS)
 
 
 def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
     """
-    One ``ToolUsageRecord`` per distinct real tool identity among the tool
+    One ``ToolUsageRecord`` per distinct registered tool among the counted
     steps that ran or failed, in first-seen order across ``steps`` as given.
     ``total_dispatched`` counts those steps and ``total_failed`` the failed
     ones. A statement-level caller flattens ``statement.steps``; any trace of

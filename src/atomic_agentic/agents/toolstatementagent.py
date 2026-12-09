@@ -100,12 +100,16 @@ class ToolStatementAgent(ToolAgent, ABC):
         return f"Failures this round:\n{render_statements(task.round_failures)}"
 
     def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
-        """``ToolAgent`` payload plus ``usage_report`` and ``failed_call_count``."""
+        """``ToolAgent`` payload plus ``usage_report`` (``None`` when
+        ``trace_tool_calls`` is off) and ``failed_call_count``."""
         payload = super().result_payload_from_task(task, result)
-        payload.update(
-            usage_report=build_usage_report(
+        report = None
+        if self._trace_tool_calls:
+            report = build_usage_report(
                 step for statement in (*task.completed, *task.failed_statements) for step in statement.steps
-            ),
+            )
+        payload.update(
+            usage_report=report,
             failed_call_count=len(task.failed_statements),
         )
         return payload

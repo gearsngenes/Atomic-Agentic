@@ -28,8 +28,9 @@ round shows the model the work completed so far and this round's failures, and
 asks for a new plan for what is left. A plan with no ``return``, or an empty
 plan, finishes as ``None`` once it drains cleanly.
 
-Cost: ``tool_calls_limit`` counts tool calls only. A plain assignment or a bare
-return spends nothing; a failed call counts. The limit is checked against the
+Cost: ``tool_calls_limit`` counts registered-tool calls only. A builtin or
+method call, a plain assignment and a bare return spend nothing; a failed tool
+call counts. The limit is checked against the
 whole plan at generation. An invalid plan is regenerated as its own exchange
 under ``regeneration_limit``.
 
@@ -140,6 +141,7 @@ class PlanActAgent(ToolStatementAgent):
         *,
         tool_calls_limit: Optional[int] = None,
         regeneration_limit: int = 5,
+        trace_tool_calls: bool = True,
         statement_concurrency_limit: Optional[int] = 1,
         replanning_limit: int = 0,
     ) -> None:
@@ -161,6 +163,7 @@ class PlanActAgent(ToolStatementAgent):
             llm_engine=llm_engine,
             record_enabled=record_enabled,
             regeneration_limit=regeneration_limit,
+            trace_tool_calls=trace_tool_calls,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,

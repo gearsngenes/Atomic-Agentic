@@ -143,8 +143,7 @@ unless the task asks for something else (wrap `map`, `zip` and generators in
 `list()`).
 
 # TOOLS AND OUTPUT
-Call a tool as a plain function: it returns the value itself (no wrapper, no
-`.result`). Never `await` a tool. You see no values while the script runs, so
+Call a tool as a plain function: it returns the value itself. Never `await` a tool. You see no values while the script runs, so
 handle every case in code; `print` output is shown to you only with a failed
 script you are asked to rewrite.
 
@@ -354,7 +353,7 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # teaches the execution facts the model can use (statements that do not depend
 # on each other may run at the same time; calls inside one statement run in
 # order; a bare call is not a barrier), the cost rule (utils/statements.py
-# planned_calls: tool calls only, each tool, builtin or method call counts one,
+# planned_calls: registered-tool calls only, each counts one, builtins and methods are free,
 # call-free statements and ``return`` cost 0, a failed call still counts, the
 # whole plan must fit the limit), the runtime-context rules, the STRICT RULES
 # (what utils/script.py rejects), and the repair round (agents/planact.py
@@ -405,8 +404,7 @@ Nothing is short-circuited, so all operands of `and`/`or` run, and
 and literals need no call.
 
 A name is the value itself, never a wrapper: after
-`tea = get_price(item='tea')`, `tea` is the price; `tea.value` and
-`tea.result` do not exist.
+`tea = get_price(item='tea')`, `tea` is the price.
 
 # STRICT RULES
 Check these before replying.
@@ -437,11 +435,11 @@ the other assigns. Calls inside one statement run in order. A bare call is
 not a barrier: later statements may run alongside it.
 
 # BUDGET
-Only tool calls count: a call to a tool, a builtin or a method is one tool
-call, and the expression around the calls is free. A statement costs one per
-call in it (`x = a + len(b)` costs one; `x = len(a) + len(b)` and
-`x = f(g(y))` cost two); a statement with no call, a `return` included, is free (`y = a + 1`
-costs nothing). A failed call still counts. When a limit is set, the task's
+Only calls to registered tools count; builtins and methods are free, and so
+is the expression around the calls. A statement costs one per tool call in it
+(`x = get_price(item=t)` costs one; `x = f(g(y))` costs two when `f` and `g`
+are tools); a statement with no tool call, a `return` included, is free
+(`y = a + len(b)` costs nothing). A failed tool call still counts. When a limit is set, the task's
 closing instruction states it (and, in a repair round, the tool calls
 remaining); the WHOLE plan must fit it, so plan only the calls the task
 needs. A plan with more tool calls is rejected.
@@ -589,8 +587,7 @@ literals for arithmetic and string building; call only for what an
 operator cannot do.
 
 A name is the value itself, never a wrapper: after
-`loan = find_loan(member='Ana')`, read `loan['due_day']`, never `loan.value`
-or `loan.result`.
+`loan = find_loan(member='Ana')`, read `loan['due_day']` directly.
 
 # BUDGET
 Your budget is rounds. One statement is one round, however many calls it

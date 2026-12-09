@@ -750,14 +750,22 @@ class TestReActRecordAndResult:
         assert result.usage_report.total_failed == 1
         assert result.usage_report.total_dispatched == 2
 
-    def test_builtin_and_method_steps_report_their_real_names(self) -> None:
+    def test_builtin_and_method_steps_run_but_are_not_counted(self) -> None:
         agent = make_react_agent(
             ["n = len('abcd')", "u = 'ab'.upper()", "return n"], record_enabled=True,
         )
         result = agent.invoke({"prompt": "run"})
 
-        by_tool = {u.tool_name: u.call_count for u in result.usage_report.by_tool}
-        assert by_tool == {"len": 1, "upper": 1}
+        assert result.result == 4
+        assert result.usage_report.by_tool == () and result.usage_report.total_dispatched == 0
+        steps = [s for st in agent.get_conversation().records[-1].statements for s in st.steps]
+        assert {s.tool for s in steps} >= {"py_builtin", "__attr__"}
+
+    def test_trace_tool_calls_off_drops_the_report(self) -> None:
+        agent = make_react_agent(["a = add(1, 2)", "return a"], trace_tool_calls=False)
+        result = agent.invoke({"prompt": "run"})
+
+        assert result.result == 3 and result.usage_report is None
 
     def test_record_renders_as_code_in_source_order(self) -> None:
         agent = make_react_agent(

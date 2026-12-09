@@ -299,8 +299,8 @@ for the methods a script may call on built-in types, and
 classes. `agent.sandbox` is the agent's own; give one `Sandbox` to several agents
 and they share its tools and settings.
 
-Its knobs: `tool_calls_limit` (the most tool calls a whole plan may make; `None`
-for no limit), `replanning_limit` (how many repair rounds follow a failed call;
+Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
+builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
 the default `0` raises instead -- a repair plan covers only what is left), and
 `statement_concurrency_limit` (how many independent statements may run at once
 on the async path; the default is `1`).
@@ -378,7 +378,7 @@ print(result.result)
 | `rewrite_limit` | 0 | New scripts after a failed run, shown the script, its traceback and its output |
 | `timeout` | 30 | Seconds one script may run; `None` for no limit |
 | `stdout_hint_limit` | 2000 | Characters of `print` output kept; `None` for all |
-| `trace_tool_calls` | `True` | Record each tool call, for the record and `usage_report` |
+| `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
 
 Conversation variables are available to the script by name, as copies. After a
 successful run, the script's data variables are written back to the names the
