@@ -41,13 +41,17 @@ def make_builtin_gate(profile: SandboxProfile) -> Tool:
         1. A name outside the profile's builtins raises ``ValueError``:
            the authoritative runtime gate (the parser already refuses what it
            cannot dispatch, but this check doesn't trust that guarantee).
-        2. ``type`` takes exactly one positional argument.
+        2. ``type`` takes exactly one positional argument, and not a class: the
+           class of a class is ``type`` itself, which builds new subclasses.
         3. The builtin is called.
         """
         if name not in builtin_names:
             raise ValueError(f"python builtin {name!r} is {SANDBOX_REFUSAL}")
-        if name == "type" and (len(args) != 1 or kwargs):
-            raise ValueError("type() takes exactly one positional argument here")
+        if name == "type":
+            if len(args) != 1 or kwargs:
+                raise ValueError("type() takes exactly one positional argument here")
+            if issubclass(type(args[0]), type):
+                raise ValueError(f"type() of a class is {SANDBOX_REFUSAL}")
         fn = getattr(builtins, name)
         return fn(*args, **kwargs)
 

@@ -377,3 +377,15 @@ class TestAttrGateCallVersusRead:
         items = [1, 3]
         _attr(items, "sort", key=lambda v: -v)
         assert items == [3, 1]
+
+
+@pytest.mark.parametrize("cls", [int, str, Exception, type])
+def test_type_of_a_class_is_refused(cls: type) -> None:
+    with pytest.raises(ToolInvocationError, match="type\(\) of a class"):
+        _DEFAULT_BUILTIN_GATE.invoke(_DEFAULT_BUILTIN_GATE._args_kwargs_to_dict("type", (cls,), {}))
+
+
+def test_type_of_a_value_still_works() -> None:
+    inputs = _DEFAULT_BUILTIN_GATE._args_kwargs_to_dict("type", (1,), {})
+
+    assert _DEFAULT_BUILTIN_GATE.invoke(inputs).result is int

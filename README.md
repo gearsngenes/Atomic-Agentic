@@ -389,6 +389,8 @@ not treat it as a boundary against a hostile author.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
 - A saved class or a returned function keeps access to the tools of its run.
+- A context object that cannot be deep-copied is shared with the script, not
+  copied (the lists, dicts and sets around it are still copies).
 - With tracing on, tool outputs stay in memory as long as the record does.
 
 ------------------------------------------------------------------------
