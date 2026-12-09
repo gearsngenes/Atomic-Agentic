@@ -5,11 +5,11 @@ ToolStatementAgent: the statement family's shared ancestor.
 statements that run against the toolbox. This class owns what is specific to
 that grammar and nothing else: ``_commit`` (file executed statements, bind
 their targets), ``_namespace`` (the context's current values, the snapshot a
-statement runs against), the check that no context name is also a registered
-tool id, the failure text of an exhausted regeneration budget
+statement runs against), the failure text of an exhausted regeneration budget
 (``_exhaustion_detail``), and the statement fields of the result
 (``usage_report``, ``failed_call_count``). Everything generic (the toolbox, the
-instructions, ``_reject_draft``, the task frame) stays on ``ToolAgent``.
+instructions, the context-name checks, ``_reject_draft``, the task frame) stays
+on ``ToolAgent``.
 
 The draft loops, the budgets (``tool_calls_limit``, ``statements_limit``) and
 each family's ``_vet``/``_recover``/``_conclude`` stay in the concrete
@@ -26,12 +26,10 @@ from typing import Any
 
 from .toolagent import ToolAgent
 from ..constants.core import NO_VAL
-from ..exceptions import AgentInvocationError
 from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
 from ..utils.agents import build_usage_report
 from ..utils.core import find_non_data
-from ..utils.script import script_context_clashes, script_reserved_context_names
 from ..utils.statements import render_statements
 
 
@@ -44,8 +42,6 @@ class ToolStatementAgent(ToolAgent, ABC):
     - ``_namespace`` and ``_commit``: what a statement runs against, and how
       its outcome is filed (``task.completed``/``failed_statements``) and bound
       into ``task.context``.
-    - ``_seed_task``: ``ToolAgent``'s ``task_result_i`` seeding, then the
-      context-name clash check.
     - ``_exhaustion_detail``: the round's failed statements for the
       budget-exhausted error.
     - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
@@ -99,31 +95,6 @@ class ToolStatementAgent(ToolAgent, ABC):
         if not task.round_failures:
             return ""
         return f"Failures this round:\n{render_statements(task.round_failures)}"
-
-    def _seed_task(self, task: ToolStatementTask) -> None:
-        """
-        ``ToolAgent._seed_task`` (the ``task_result_i`` entries), then two
-        context-name checks: no name is also a registered tool id, and none is
-        unusable in a script (a framework name, a Python builtin or a
-        ``_SUB_`` name; ``script_reserved_context_names``). Either raises ``AgentInvocationError``
-        before any model call.
-        """
-        super()._seed_task(task)
-        clashes = script_context_clashes(task.context, self._toolbox)
-        if clashes:
-            raise AgentInvocationError(
-                f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {clashes!r} are also registered tool ids. "
-                "Rename or forget the variable, or rename the tool with to_tool."
-            )
-        reserved = script_reserved_context_names(task.context)
-        if reserved:
-            raise AgentInvocationError(
-                f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {reserved!r} are reserved (a framework name, "
-                "a Python builtin or a `_SUB_` name). Rename or forget the "
-                "variable; a runtime-context key is renamed at the call."
-            )
 
     def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
         """``ToolAgent`` payload plus ``usage_report`` and ``failed_call_count``."""

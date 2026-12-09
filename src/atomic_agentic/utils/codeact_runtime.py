@@ -176,22 +176,23 @@ def build_namespace(
     tools: Mapping[str, AtomicInvokable],
     context: Mapping[str, Any],
     stdout: io.StringIO,
-    stdout_limit: int,
+    stdout_limit: int | None,
     calls: list[Step] | None,
 ) -> dict[str, Any]:
     """
     The globals one script runs in: approved builtins and the gates under
     ``__builtins__``, a deep copy of each context value (the live object when it
     cannot be copied) and each tool, callable as it is. ``print`` writes to
-    ``stdout``, up to ``stdout_limit`` characters; ``calls`` collects tool
-    calls, ``None`` for no tracing.
+    ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
+    ``calls`` collects tool calls, ``None`` for no tracing.
     """
 
     def script_print(*args: Any, **kwargs: Any) -> None:
         kwargs.pop("file", None)
         text = io.StringIO()
         print(*args, file=text, **kwargs)
-        stdout.write(text.getvalue()[: max(stdout_limit - stdout.tell(), 0)])
+        room = None if stdout_limit is None else max(stdout_limit - stdout.tell(), 0)
+        stdout.write(text.getvalue()[:room])
 
     # 1. The builtins a script can see, plus what its compiled code calls
     allowed = {name: getattr(builtins, name) for name in profile.builtins}

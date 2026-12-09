@@ -215,6 +215,8 @@ class ToolAgentResult(AgentResult):
         "did anything fail, how much" summary only; the rich per-failure
         detail (identifier, tool, args, the actual exception) lives on
         ``record.failed_statements`` instead. ``0`` when nothing failed.
+        Filled by the statement agents only; any other agent leaves ``0`` and
+        reports failed calls in ``usage_report.total_failed``.
 
     regenerations_used:
         Threaded from ``record.regenerations_used`` verbatim.

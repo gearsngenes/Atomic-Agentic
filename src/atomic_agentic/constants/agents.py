@@ -158,7 +158,7 @@ RUNTIME_PARAM: ParamSpec = ParamSpec(
 # check_script_tool_name (tool names: all three), parse_statement (any
 # SUB_NAME_PREFIX name anywhere in a statement; assignment targets: framework
 # names and builtins), _build_call_step (callee: framework names);
-# ToolStatementAgent._seed_task (context names: all three).
+# ToolAgent._seed_task (context names: all three).
 
 SUB_NAME_PREFIX = "_SUB_"
 TASK_RESULT_PREFIX = "task_result_"

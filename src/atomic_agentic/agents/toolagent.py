@@ -10,8 +10,8 @@ lifecycle helper every family uses (``_reject_draft``, with the
 sandbox rendering, and the context-native task frame. The statement family
 (``PlanActAgent``, ``ReActAgent``) has its own ancestor,
 ``ToolStatementAgent``, which owns what is specific to Python-style
-statements: ``_commit``, ``_namespace``, the context-name clash check and the
-statement fields of the result. There are no registered constants: a value the
+statements: ``_commit``, ``_namespace`` and the statement fields of the
+result. There are no registered constants: a value the
 model may reference lives in ``task.context`` (conversation variables, runtime
 and input-bound values, and the ``task_result_i`` entries ``_seed_task`` adds),
 shown in the runtime context block like any other variable.
@@ -47,7 +47,7 @@ from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
 from ..models.agents.sandbox import SandboxProfile
 from ..models.agents.tasks import AgentTask, ToolAgentTask
-from ..exceptions import ToolAgentError
+from ..exceptions import AgentInvocationError, ToolAgentError
 from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -59,6 +59,7 @@ from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
 from ..utils.rendering import frame_content, render_sandbox
+from ..utils.script import script_context_clashes, script_reserved_context_names
 from .toolbox import ToolBox
 
 
@@ -89,7 +90,7 @@ class ToolAgent(Agent, ABC):
       the family's ``_exhaustion_detail`` appended to that error; ``""`` here).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
-      names).
+      names), then the context-name checks (no tool id, no reserved name).
     - ``result_payload_from_task``: the base payload plus
       ``regenerations_used``; the other ``ToolAgentResult`` fields belong to
       the family ancestor (``ToolStatementAgent`` fills ``usage_report`` and
@@ -432,7 +433,8 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     def _seed_task(self, task: ToolAgentTask) -> None:
         """
-        Add one read-only ``task_result_i`` entry per visible prior turn.
+        Add one read-only ``task_result_i`` entry per visible prior turn, then
+        check that every context name is usable in a script.
 
         Runs after ``_seed_context``; ``task.context`` already holds the
         conversation's variables, runtime and input-bound values.
@@ -445,6 +447,9 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context``, not through
            ``_write_context``: the entries stay out of ``task.changed_context``
            and are never persisted.
+        3. RULE: no context name is also a registered tool id, and none is a
+           framework name, a Python builtin or a ``_SUB_`` name. Either raises
+           ``AgentInvocationError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
@@ -455,6 +460,21 @@ class ToolAgent(Agent, ABC):
             name = f"{TASK_RESULT_PREFIX}{i}"
             task.context[name] = ContextVariable(
                 name=name, value=value, readonly=True, preview_limit=0
+            )
+        clashes = script_context_clashes(task.context, self._toolbox)
+        if clashes:
+            raise AgentInvocationError(
+                f"{type(self).__name__}.{self.name}: context variable name(s) "
+                f"unusable in a script: {clashes!r} are also registered tool ids. "
+                "Rename or forget the variable, or rename the tool with to_tool."
+            )
+        reserved = script_reserved_context_names(task.context)
+        if reserved:
+            raise AgentInvocationError(
+                f"{type(self).__name__}.{self.name}: context variable name(s) "
+                f"unusable in a script: {reserved!r} are reserved (a framework name, "
+                "a Python builtin or a `_SUB_` name). Rename or forget the "
+                "variable; a runtime-context key is renamed at the call."
             )
 
     def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
