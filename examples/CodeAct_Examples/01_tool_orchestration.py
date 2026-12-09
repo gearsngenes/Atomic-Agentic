@@ -22,7 +22,8 @@ from shared_engine import llm_engine
 
 
 def list_orders() -> list[dict]:
-    """Today's orders, each {"customer": str, "items": list of item names}."""
+    """Today's orders, each {"customer": str, "items": list of item names}.
+    A customer may have several orders."""
     return [
         {"customer": "ana", "items": ["coffee", "bagel"]},
         {"customer": "bo", "items": ["tea", "muffin"]},

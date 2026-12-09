@@ -19,7 +19,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Mapping
-from types import CodeType
+from types import CodeType, GenericAlias
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
@@ -44,8 +44,42 @@ def _refuse(what: str) -> None:
     raise ValueError(f"{what} is {SANDBOX_REFUSAL}")
 
 
-def _make_gates(profile: SandboxProfile) -> tuple[Callable[..., Any], Callable[..., type]]:
-    """The attribute gate and the class-creation hook of one namespace; they share its script-class registry."""
+def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
+    """
+    The script's ``type``. It never hands out a metaclass (``type(int)`` is this
+    object again, as is the origin of ``type[int]``), and its three-argument
+    form takes the bases a ``class`` statement may.
+    """
+
+    class _Meta(type):
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            if len(args) == 1 and not kwargs:
+                found = type(args[0])
+                return cls if issubclass(found, type) else found
+            if len(args) == 3:
+                # exactly a tuple: a subclass could show the check other bases than type() reads
+                if type(args[1]) is not tuple:
+                    _refuse("bases that are not a plain tuple")
+                check_bases(args[0], args[1])
+            return type(*args, **kwargs)
+
+        def __instancecheck__(cls, obj: Any) -> bool:
+            return isinstance(obj, type)
+
+        def __subclasscheck__(cls, subclass: type) -> bool:
+            return issubclass(subclass, type)
+
+        def __getitem__(cls, item: Any) -> Any:
+            return GenericAlias(cls, item)
+
+        def __repr__(cls) -> str:
+            return "<class 'type'>"
+
+    return _Meta("type", (), {})
+
+
+def _make_gates(profile: SandboxProfile) -> tuple[Callable[..., Any], Callable[..., type], type]:
+    """The attribute gate, the class-creation hook and the ``type`` of one namespace; they share its script-class registry."""
     table = {id(cls): names for cls, names in profile.attr_table.items()}
     unknown = profile.unknown_attrs
     script: dict[int, type] = {}  # classes this script created
@@ -127,19 +161,22 @@ def _make_gates(profile: SandboxProfile) -> tuple[Callable[..., Any], Callable[.
                 break
         return getattr(obj, name)
 
+    def check_bases(name: str, bases: tuple[type, ...]) -> None:
+        for base in bases:
+            if not (any(base is t for t in base_types) or is_script(base)):
+                _refuse(f"a base of class {name!r}")
+
     def build_class(func: Callable[..., Any], name: str, /, *bases: Any, **kwargs: Any) -> type:
         """``__build_class__``: no metaclass, approved bases only, and the new class is the script's own."""
         # A metaclass decides what comes back, possibly a class the script did not create
         if "metaclass" in kwargs:
             _refuse(f"a metaclass on class {name!r}")
-        for base in bases:
-            if not (any(base is t for t in base_types) or is_script(base)):
-                _refuse(f"a base of class {name!r}")
+        check_bases(name, bases)
         cls = builtins.__build_class__(func, name, *bases, **kwargs)
         script[id(cls)] = cls
         return cls
 
-    return attr, build_class
+    return attr, build_class, _make_type(check_bases)
 
 
 def _traced_tool_function(
@@ -170,6 +207,30 @@ def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
+def _isolated(value: Any, rebuilt: dict[int, Any]) -> Any:
+    """A deep copy of ``value``. Where something in it cannot be copied, the
+    containers around it are still new, so a script never mutates the caller's
+    lists, dicts or sets; only the uncopyable object itself is shared."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        pass
+    if id(value) in rebuilt:  # a container that holds itself
+        return rebuilt[id(value)]
+    if isinstance(value, tuple):
+        make = getattr(type(value), "_make", tuple)  # keep a named tuple one
+        return make([_isolated(item, rebuilt) for item in value])
+    if not isinstance(value, (dict, list, set)):
+        return value
+    fresh = rebuilt[id(value)] = copy.copy(value)
+    if isinstance(value, dict):
+        for key, item in list(dict.items(fresh)):
+            fresh[key] = _isolated(item, rebuilt)
+    elif isinstance(value, list):
+        fresh[:] = [_isolated(item, rebuilt) for item in fresh]
+    return fresh
+
+
 def build_namespace(
     profile: SandboxProfile,
     *,
@@ -181,8 +242,9 @@ def build_namespace(
 ) -> dict[str, Any]:
     """
     The globals one script runs in: approved builtins and the gates under
-    ``__builtins__``, a deep copy of each context value (the live object when it
-    cannot be copied) and each tool, callable as it is. ``print`` writes to
+    ``__builtins__``, a deep copy of each context value (``_isolated``: an object
+    that cannot be copied is shared, never the containers around it) and each
+    tool, callable as it is. ``print`` writes to
     ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
     ``calls`` collects tool calls, ``None`` for no tracing.
     """
@@ -198,16 +260,15 @@ def build_namespace(
     allowed = {name: getattr(builtins, name) for name in profile.builtins}
     if "print" in allowed:
         allowed["print"] = script_print
-    attr, build_class = _make_gates(profile)
+    attr, build_class, script_type = _make_gates(profile)
+    if "type" in allowed:
+        allowed["type"] = script_type
     allowed.update({ATTR_ALIAS: attr, "__build_class__": build_class, "__import__": _guarded_import})
     namespace: dict[str, Any] = {"__builtins__": allowed, "__name__": "__main__"}
 
     # 2. Context values, then tools
     for name, value in context.items():
-        try:
-            namespace[name] = copy.deepcopy(value)
-        except Exception:
-            namespace[name] = value
+        namespace[name] = _isolated(value, {})
     for name, tool in tools.items():
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)

@@ -68,6 +68,12 @@ class CodeActAgent(ToolAgent):
       attempts and the usage report.
 
     There is no tool-call budget: a script may loop over a tool.
+
+    Safety limits: the script runs in this process behind an allowlist, not in
+    OS-level isolation. Memory is not capped and the timeout cannot interrupt
+    every call (``finally: continue`` can outlast it). Allowing ``getattr`` or
+    ``eval`` in the sandbox removes it. A saved class or returned function
+    keeps the tools of its run.
     """
 
     _TASK_CLS = CodeActTask

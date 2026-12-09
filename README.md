@@ -337,6 +337,62 @@ worked examples.
 
 ------------------------------------------------------------------------
 
+## Quickstart F: CodeAct Agents
+
+`CodeActAgent` writes one Python script per task and runs it: loops,
+conditionals, its own functions and classes, and your tools called as plain
+functions. The answer is whatever the script assigns to `__result__`.
+
+```python
+from atomic_agentic.agents import CodeActAgent
+from atomic_agentic.llm import OpenAIEngine
+
+def price_of(item: str) -> float:
+    """Price in USD of one menu item: coffee or tea."""
+    return {"coffee": 4.0, "tea": 3.0}[item]
+
+agent = CodeActAgent(
+    name="coder",
+    description="Solves tasks by writing a script.",
+    llm_engine=OpenAIEngine(model="gpt-4.1-mini"),
+    tools=[price_of],
+    rewrite_limit=2,
+)
+
+result = agent.invoke({"prompt": "What do three coffees and two teas cost?"})
+print(result.result)
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `regeneration_limit` | 5 | Replies rejected before running (bad syntax, a name or attribute outside the sandbox) |
+| `rewrite_limit` | 0 | New scripts after a failed run, shown the script, its traceback and its output |
+| `timeout` | 30 | Seconds one script may run; `None` for no limit |
+| `stdout_hint_limit` | 2000 | Characters of `print` output kept; `None` for all |
+| `trace_tool_calls` | `True` | Record each tool call, for the record and `usage_report` |
+
+Conversation variables are available to the script by name, as copies. After a
+successful run, the script's data variables are written back to the names the
+conversation already holds (read-only ones excepted). To reuse a class the model
+wrote, hold its name in context and register its attributes with
+`agent.toolbox.allow_attrs`. See `examples/CodeAct_Examples/`.
+
+### Limits
+
+The sandbox is an allowlist inside your process, **not** OS-level isolation. Do
+not treat it as a boundary against a hostile author.
+
+- Memory is not capped, some calls cannot be interrupted, and a script can
+  outlast the timeout (`finally: continue`).
+- Allowing `getattr` or `eval` in the sandbox removes it.
+- Tool calls are not undone when a script fails, so a rewrite can repeat them.
+- A script calls tools synchronously, and `async_invoke` runs it in a worker
+  thread: a tool holding a client bound to your event loop can fail there.
+- A saved class or a returned function keeps access to the tools of its run.
+- With tracing on, tool outputs stay in memory as long as the record does.
+
+------------------------------------------------------------------------
+
 ## Shaping a Step's Output
 
 A pipeline step passes a mapping to the next step, so a step's function returns a dict whose keys are the next step's parameter names.
