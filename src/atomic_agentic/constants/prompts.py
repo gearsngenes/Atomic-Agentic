@@ -158,14 +158,17 @@ values may be shortened or hidden; the name holds the full one.
 
 # NOT AVAILABLE
 - imports, `super`, metaclasses, and `match` class or dotted-name patterns
-- built-in exception types other than `Exception`: write `except Exception`,
-  never `except ValueError`; subclass it for your own errors
+- exceptions that are not `Exception` subclasses (`SystemExit`,
+  `KeyboardInterrupt`, `BaseException`)
 - attributes of a value other than those ATTRIBUTES BY TYPE lists for its type
   (or under Other values); your own classes and instances also have what you
   define
 - assigning or deleting attributes, except on your own classes and their
   instances
-- dunder attributes, except a class's `__name__` and those your classes define
+- dunder attributes, except a class's `__name__` and those your classes define;
+  a class may define the usual protocol methods (`__init__`, `__repr__`,
+  `__eq__`, `__len__`, `__iter__`, `__enter__`, operators) but not implicit
+  hooks such as `__del__` or `__getattribute__`
 """
 
 CODEACT_SANDBOX_PREAMBLE = (

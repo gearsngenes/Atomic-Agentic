@@ -147,7 +147,6 @@ class TestGates:
             "p.secret = 2\nsecret = 1",
             "class A(type(p)):\n    pass",
             "class A(metaclass=type):\n    pass",
-            "class B:\n    def __mro_entries__(self, bases):\n        return (type(p),)\nclass C(B()):\n    pass",
             "g = (i for i in [1])\ngi_frame = 1\n__result__ = g.gi_frame",
             "tb_frame = 1\ntry:\n    raise Exception()\nexcept Exception as e:\n    __result__ = e.tb_frame",
             "func = 1\n__result__ = add.func",
@@ -185,6 +184,23 @@ class TestType:
 
     def test_three_arguments_take_the_bases_a_class_statement_may(self) -> None:
         assert Run("D = type('D', (dict,), {})\n__result__ = D(a=1).get('a')").result == 1
+
+    def test_the_dict_may_hold_protocol_dunders(self) -> None:
+        source = "A = type('A', (), {'__init__': lambda self: None, '__len__': lambda self: 3})\n__result__ = len(A())"
+
+        assert Run(source).result == 3
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "type('A', (), {'__del__': lambda self: None})",
+            "type('A', (), {'__init_subclass__': 1})",
+            "type('A', (), {'__made_up__': 1})",
+            "class K(str):\n    pass\ntype('A', (), {K('x'): 1})",
+        ],
+    )
+    def test_the_dict_is_held_to_the_class_dunders(self, source: str) -> None:
+        refused(source)
 
     @pytest.mark.parametrize(
         "source",

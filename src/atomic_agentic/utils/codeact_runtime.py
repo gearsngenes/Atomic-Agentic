@@ -6,7 +6,9 @@ The script holds only what ``build_namespace`` puts there, and reaches every
 attribute through the ``ATTR_ALIAS`` gate (``rewrite_script``). A script can
 build classes that lie about equality, ``__mro__`` and ``__class__``, so the
 gates compare classes by identity, read an MRO through ``type``'s own
-descriptor, and take an object's class from ``type(obj)``.
+descriptor, and take an object's class from ``type(obj)``. A class namespace is
+filled only by a ``class`` statement (vetted statically for its dunders) or by the
+``type()`` form here, so these two are the places its dunders are checked.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
 from ..constants.prompts import SANDBOX_REFUSAL
+from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.statement_models import Step
 from .codeact import _FILENAME
@@ -61,6 +64,13 @@ def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
                 if type(args[1]) is not tuple:
                     _refuse("bases that are not a plain tuple")
                 check_bases(args[0], args[1])
+                namespace = dict(args[2])  # one copy: type() receives what is checked
+                for key in namespace:
+                    if type(key) is not str:  # a str subclass could compare as one name and hold another
+                        _refuse("a class attribute key that is not a plain str")
+                    if DUNDER_ATTRIBUTE_PATTERN.fullmatch(key) and key not in CLASS_DUNDERS:
+                        _refuse(f"defining {key!r} in a class")
+                return type(args[0], args[1], namespace, **kwargs)
             return type(*args, **kwargs)
 
         def __instancecheck__(cls, obj: Any) -> bool:

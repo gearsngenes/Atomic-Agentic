@@ -259,3 +259,23 @@ class TestSelfAskSchemaTemplates:
     def test_descriptions_are_non_empty(self, schema: dict) -> None:
         for prop in schema["properties"].values():
             assert prop["description"].strip()
+
+
+class TestClassDunders:
+    def test_every_name_has_the_dunder_shape_and_the_refused_hooks_are_absent(self) -> None:
+        from atomic_agentic.constants.sandbox import CLASS_DUNDERS
+
+        assert all(agent_constants.DUNDER_ATTRIBUTE_PATTERN.fullmatch(n) for n in CLASS_DUNDERS)
+        assert not CLASS_DUNDERS & {
+            "__del__", "__init_subclass__", "__set_name__", "__getattribute__", "__copy__", "__deepcopy__",
+            "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "__class_getitem__",
+            "__instancecheck__", "__subclasscheck__", "__prepare__", "__slots__", "__doc__",
+            "__module__", "__qualname__", "__dir__", "__sizeof__",
+        }
+
+    def test_the_operator_families_are_generated(self) -> None:
+        from atomic_agentic.constants.sandbox import CLASS_DUNDERS
+
+        assert {"__add__", "__radd__", "__iadd__", "__divmod__", "__rdivmod__", "__ror__", "__imatmul__"} <= CLASS_DUNDERS
+        assert "__idivmod__" not in CLASS_DUNDERS
+

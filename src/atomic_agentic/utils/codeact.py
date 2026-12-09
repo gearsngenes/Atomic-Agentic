@@ -4,10 +4,10 @@ Pure functions over one CodeAct script; nothing here executes it.
 ``vet_script`` accepts a script or reports every problem; ``rewrite_script``
 routes its attribute access through the ``ATTR_ALIAS`` gate and compiles it.
 ``render_script_failure`` writes a failed run out for the model.
-Two vet checks protect that gate: framework names (a script rebinding the gate
-would bypass it) and ``match`` patterns that read attributes (they have nothing
-to rewrite). Every other check is early feedback, deliberately loose, and the
-run-time gates are the authority.
+Four vet checks protect that gate: the node allowlist, framework names (a script
+rebinding the gate would bypass it), the dunders a class may define, and ``match``
+patterns that read attributes (they have nothing to rewrite). Every other check is
+early feedback, deliberately loose, and the run-time gates are the authority.
 """
 
 from __future__ import annotations
@@ -15,12 +15,12 @@ from __future__ import annotations
 import ast
 import builtins
 import traceback
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import groupby
 from types import CodeType
 from typing import TYPE_CHECKING
 
-from ..constants.agents import ATTR_ALIAS, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
+from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
 from ..constants.prompts import (
     CODEACT_FAILED_SCRIPT,
     CODEACT_OUTPUT,
@@ -28,6 +28,7 @@ from ..constants.prompts import (
     CODEACT_TRACEBACK,
     SANDBOX_REFUSAL,
 )
+from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
 from ..exceptions import BlackboardParseError
 from .script import attr_name_possible
 
@@ -60,14 +61,37 @@ def _is_read(node: ast.AST) -> bool:
 
 
 def _reads_in_pattern(node: ast.AST) -> bool:
-    """Whether ``node`` is a ``match`` pattern that reads an attribute."""
-    if isinstance(node, ast.MatchClass):
-        return True
+    """Whether ``node`` is a ``match`` pattern that reads an attribute (``MatchClass`` is not on the node list)."""
     if isinstance(node, ast.MatchValue):
         return isinstance(node.value, ast.Attribute)
     if isinstance(node, ast.MatchMapping):
         return any(isinstance(key, ast.Attribute) for key in node.keys)
     return False
+
+
+_NEW_SCOPES = (
+    ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+    ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+)
+
+
+def _class_body_bindings(node: ast.AST, in_class: bool = False) -> Iterator[tuple[ast.AST, str]]:
+    """Each ``(node, name)`` a class body binds directly: not inside a function, lambda or comprehension within it."""
+    for child in ast.iter_child_nodes(node):
+        if in_class:
+            name = None
+            if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+                name = child.id
+            elif isinstance(child, ast.MatchMapping):
+                name = child.rest
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                                    ast.MatchAs, ast.MatchStar)):
+                name = child.name
+            if name is not None:
+                yield child, name
+        yield from _class_body_bindings(
+            child, isinstance(child, ast.ClassDef) or (in_class and not isinstance(child, _NEW_SCOPES)),
+        )
 
 
 def vet_script(
@@ -106,10 +130,13 @@ def vet_script(
     problems: set[tuple[int, str]] = set()
     for node in nodes:
         name = _identifier(node)
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            text = "imports are not available."
+        kind = type(node).__name__
+        if kind == "alias":
+            continue  # reported through its Import
+        if kind not in CODE_NODES:
+            text = f"{kind} syntax is not available."
         elif _reads_in_pattern(node):
-            text = "class and dotted-name patterns are not available in match."
+            text = "dotted-name patterns are not available in match."
         elif name in _FRAMEWORK_NAMES:
             text = f"name {name!r} is reserved by the framework."
         elif _is_read(node) and name not in known_names:
@@ -126,6 +153,9 @@ def vet_script(
         else:
             continue
         problems.add((node.lineno, text))
+    for node, name in _class_body_bindings(tree):
+        if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
+            problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
 
     if problems:
         raise BlackboardParseError("\n".join(f"line {line}: {text}" for line, text in sorted(problems)))

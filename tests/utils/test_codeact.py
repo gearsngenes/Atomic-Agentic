@@ -9,6 +9,7 @@ import pytest
 
 from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.utils.codeact import render_script_failure, rewrite_script, vet_script
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
@@ -36,13 +37,27 @@ class TestVetRejects:
             ("", "no code found"),
             ("x = (", "line 1"),
             ("return 1", "'return' outside function"),
-            ("import os", "import"),
-            ("from os import path", "import"),
+            ("import os", "Import syntax is not available"),
+            ("from os import path", "ImportFrom syntax is not available"),
             ("x = __builtins__", "reserved by the framework"),
             ("__attr__ = 1", "reserved by the framework"),
             ("x = __import__", "reserved by the framework"),
             ("def __build_class__():\n    pass", "reserved by the framework"),
-            ("match 1:\n    case int(real=0):\n        pass", "line 2"),
+            ("match 1:\n    case int(real=0):\n        pass", "line 2: MatchClass syntax"),
+            ("match 1:\n    case a.b:\n        pass", "dotted-name patterns"),
+            ("match {}:\n    case {a.b: 1}:\n        pass", "dotted-name patterns"),
+            ("class A:\n    def __del__(self):\n        pass", "defining '__del__' in a class"),
+            ("class A:\n    __slots__ = ()", "defining '__slots__' in a class"),
+            ("class A:\n    __doc__ = 1", "defining '__doc__' in a class"),
+            ("class A:\n    def __getattribute__(self, n):\n        pass", "defining '__getattribute__'"),
+            ("class A:\n    def __init_subclass__(cls):\n        pass", "defining '__init_subclass__'"),
+            ("class A:\n    def __set_name__(self, o, n):\n        pass", "defining '__set_name__'"),
+            ("class A:\n    for __x__ in ():\n        pass", "defining '__x__'"),
+            ("class A:\n    with open as __x__:\n        pass", "defining '__x__'"),
+            ("class A:\n    try:\n        pass\n    except Exception as __x__:\n        pass", "defining '__x__'"),
+            ("class A:\n    __made_up__ = 1", "defining '__made_up__'"),
+            ("class B:\n    def __mro_entries__(self, bases):\n        return ()", "defining '__mro_entries__'"),
+            ("class A:\n    __attr__ = 1", "reserved by the framework"),
             ("x = nope", "name 'nope' is not defined"),
             ("x = open", "not in the currently available sandbox"),
             ("x = getattr", "not in the currently available sandbox"),
@@ -60,6 +75,27 @@ class TestVetRejects:
 
         lines = str(caught.value).splitlines()
         assert [line.split(":")[0] for line in lines] == ["line 1", "line 2", "line 3"]
+
+
+class TestVetClassDunders:
+    @pytest.mark.parametrize(
+        "name",
+        ["__init__", "__eq__", "__len__", "__iter__", "__enter__", "__add__", "__radd__", "__iadd__",
+         "__getattr__", "__get__", "__call__", "__hash__"],
+    )
+    def test_protocol_dunders_are_accepted_in_a_class(self, name: str) -> None:
+        vet(f"class A:\n    def {name}(self, *a):\n        pass")
+
+    def test_dunder_shaped_names_outside_a_class_body_are_not_checked(self) -> None:
+        vet("__result__ = 1\ndef f():\n    __x__ = 1\nclass A:\n    def go(self):\n        __y__ = 1\n        return __y__")
+
+    def test_a_class_nested_in_a_function_is_still_a_class(self) -> None:
+        with pytest.raises(BlackboardParseError, match="defining '__del__'"):
+            vet("def f():\n    class A:\n        def __del__(self):\n            pass")
+
+    def test_the_node_list_names_exist_and_exclude_imports(self) -> None:
+        assert all(isinstance(getattr(ast, name), type) for name in CODE_NODES)
+        assert not {"Import", "ImportFrom", "alias", "MatchClass"} & CODE_NODES
 
 
 class TestVetAccepts:

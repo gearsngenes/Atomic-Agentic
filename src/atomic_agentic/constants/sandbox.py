@@ -8,6 +8,7 @@ attribute levels decide which methods a script may call on built-in types;
 in place (it limits methods, not ``d[k] = 1`` or ``+=``).
 """
 
+import builtins
 import io
 
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
@@ -92,7 +93,19 @@ NEVER_ALLOWED_BUILTINS: frozenset[str] = frozenset({
 })
 """Builtins no level may hold: each one gets around the gates."""
 
-_CODE_ONLY_BUILTINS: frozenset[str] = frozenset({"Exception", "classmethod", "property", "staticmethod"})
+# Every Exception subclass in `builtins` (warnings included), derived so it follows the Python
+# version. The classes that derive from BaseException only (BaseException, BaseExceptionGroup,
+# GeneratorExit, KeyboardInterrupt, SystemExit) are never exposed: execute_script lets such an
+# error propagate out of the sandbox, and ScriptTimeoutError is one, so `except BaseException`
+# would swallow the deadline.
+_EXCEPTIONS: dict[str, type] = {
+    name: cls for name, cls in vars(builtins).items()
+    if not name.startswith("_") and isinstance(cls, type) and issubclass(cls, Exception)
+}
+_OS_EXCEPTIONS: frozenset[str] = frozenset(n for n, c in _EXCEPTIONS.items() if issubclass(c, OSError))
+_OTHER_EXCEPTIONS: frozenset[str] = frozenset(_EXCEPTIONS) - _OS_EXCEPTIONS
+
+_CODE_ONLY_BUILTINS: frozenset[str] = frozenset({"classmethod", "property", "staticmethod"}) | _OTHER_EXCEPTIONS
 
 STATEMENT_BUILTINS: dict[str, frozenset[str]] = {
     "none": frozenset(),
@@ -104,10 +117,11 @@ STATEMENT_BUILTINS: dict[str, frozenset[str]] = {
 CODE_BUILTINS: dict[str, frozenset[str]] = {
     "none": frozenset(),
     "standard": ALLOWED_PY_BUILTINS | _CODE_ONLY_BUILTINS,
-    "file": ALLOWED_PY_BUILTINS | _CODE_ONLY_BUILTINS | {"open"},
+    "file": ALLOWED_PY_BUILTINS | _CODE_ONLY_BUILTINS | {"open"} | _OS_EXCEPTIONS,
 }
-"""Builtin level -> names, for CodeAct sandboxes: the statement names plus
-``Exception`` and the three method decorators."""
+"""Builtin level -> names, for CodeAct sandboxes: the statement names plus the three
+method decorators and every ``Exception`` subclass; the ``OSError`` family joins at
+``"file"``, where file errors can happen."""
 
 STATEMENT_ATTRS: dict[str, dict[type, frozenset[str]]] = {
     "none": {},
@@ -118,13 +132,26 @@ STATEMENT_ATTRS: dict[str, dict[type, frozenset[str]]] = {
 
 _CODE_ONLY_ATTRS: dict[type, frozenset[str]] = {property: frozenset({"deleter", "setter"})}
 
+# `with_traceback` and `__traceback__` stay out: a traceback leads to frames.
+_EXCEPTION_READ: dict[type, frozenset[str]] = {
+    BaseException: frozenset({"args"}),
+    StopIteration: frozenset({"value"}),
+    ExceptionGroup: frozenset({"exceptions", "message", "split", "subgroup"}),
+}
+_EXCEPTION_MUTATE: dict[type, frozenset[str]] = {
+    **_EXCEPTION_READ,
+    BaseException: frozenset({"args", "add_note"}),
+}
+_OS_ATTRS: dict[type, frozenset[str]] = {OSError: frozenset({"errno", "strerror", "filename", "filename2"})}
+
 CODE_ATTRS: dict[str, dict[type, frozenset[str]]] = {
     "none": {},
-    "read_only": {**STATEMENT_ATTRS["read_only"], **_CODE_ONLY_ATTRS},
-    "read_mutate": {**STATEMENT_ATTRS["read_mutate"], **_CODE_ONLY_ATTRS},
+    "read_only": {**STATEMENT_ATTRS["read_only"], **_CODE_ONLY_ATTRS, **_EXCEPTION_READ},
+    "read_mutate": {**STATEMENT_ATTRS["read_mutate"], **_CODE_ONLY_ATTRS, **_EXCEPTION_MUTATE},
 }
 """Attribute level -> {type: names}, for CodeAct sandboxes: the statement table plus
-``property``'s ``setter``/``deleter`` so a script's own class can define a writable property."""
+``property``'s ``setter``/``deleter`` so a script's own class can define a writable property,
+and the data attributes of the exception classes."""
 
 FILE_TYPES: tuple[type, ...] = (
     io.TextIOWrapper, io.BufferedReader, io.BufferedWriter, io.BufferedRandom, io.FileIO,
@@ -143,6 +170,65 @@ FILE_ATTRS: dict[str, dict[type, frozenset[str]]] = {
 }
 """Attribute level -> file-object names, added only when the builtin level is ``"file"``."""
 
+CODE_FILE_ATTRS: dict[str, dict[type, frozenset[str]]] = {
+    "none": {},
+    "read_only": {**FILE_ATTRS["read_only"], **_OS_ATTRS},
+    "read_mutate": {**FILE_ATTRS["read_mutate"], **_OS_ATTRS},
+}
+"""``FILE_ATTRS`` for CodeAct sandboxes: plus the ``OSError`` family's attributes."""
+
+CODE_NODES: frozenset[str] = frozenset({
+    # module and statements
+    "Module", "Expr", "Assign", "AugAssign", "AnnAssign", "Delete", "Pass", "Break", "Continue",
+    "Return", "Raise", "Assert", "Global", "Nonlocal", "If", "For", "AsyncFor", "While", "With",
+    "AsyncWith", "withitem", "Try", "TryStar", "ExceptHandler", "FunctionDef", "AsyncFunctionDef",
+    "ClassDef",
+    # expressions
+    "BoolOp", "NamedExpr", "BinOp", "UnaryOp", "Lambda", "IfExp", "Dict", "Set", "ListComp",
+    "SetComp", "DictComp", "GeneratorExp", "comprehension", "Await", "Yield", "YieldFrom",
+    "Compare", "Call", "keyword", "FormattedValue", "JoinedStr", "Constant", "Attribute",
+    "Subscript", "Starred", "Name", "List", "Tuple", "Slice", "arguments", "arg",
+    # match patterns
+    "Match", "match_case", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping",
+    "MatchStar", "MatchAs", "MatchOr",
+    # contexts and operators
+    "Load", "Store", "Del", "And", "Or", "Add", "Sub", "Mult", "MatMult", "Div", "Mod", "Pow",
+    "LShift", "RShift", "BitOr", "BitXor", "BitAnd", "FloorDiv", "Invert", "Not", "UAdd", "USub",
+    "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE", "Is", "IsNot", "In", "NotIn",
+})
+"""The ``ast`` node types a CodeAct script may contain, by name (a name a Python version lacks
+never matches; a node type nobody listed is refused). Absent on purpose: ``Import``,
+``ImportFrom``, ``alias`` (no imports); ``MatchClass`` (reads attributes with nothing to
+rewrite); the PEP 695 nodes (``TypeAlias``, ``TypeVar``, ``ParamSpec``, ``TypeVarTuple``; not
+yet attacked, a39-10); and whatever a later Python adds."""
+
+_OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", "divmod", "pow",
+                   "lshift", "rshift", "and", "xor", "or")
+
+# Refused, with the reason: __del__ (runs when Python collects the object, past the deadline);
+# __init_subclass__ and __set_name__ (run implicitly inside class creation); __getattribute__
+# (intercepts every read, the gate's own included); __copy__, __deepcopy__, __reduce__,
+# __reduce_ex__, __getstate__, __setstate__ (the framework's copy of context runs them outside
+# the deadline); __class_getitem__, __instancecheck__, __subclasscheck__, __subclasshook__,
+# __prepare__ (only useful with metaclasses or generics, which are not available); __dir__,
+# __sizeof__, __slots__ (no use in a script); __doc__, __module__, __qualname__ (Python sets them).
+CLASS_DUNDERS: frozenset[str] = frozenset({
+    "__init__", "__new__", "__repr__", "__str__", "__format__", "__bytes__", "__hash__", "__bool__",
+    "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
+    "__len__", "__length_hint__", "__getitem__", "__setitem__", "__delitem__", "__contains__",
+    "__iter__", "__next__", "__reversed__", "__missing__", "__call__",
+    "__enter__", "__exit__", "__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__",
+    "__neg__", "__pos__", "__abs__", "__invert__", "__int__", "__float__", "__complex__",
+    "__index__", "__round__",
+    "__getattr__", "__setattr__", "__delattr__", "__get__", "__set__", "__delete__",
+}) | {
+    f"__{prefix}{stem}__"
+    for stem in _OPERATOR_STEMS
+    for prefix in ("", "r", "i")
+    if not (prefix == "i" and stem == "divmod")
+}
+"""The dunder names a script class may define (see the comment above for what is refused)."""
+
 __all__ = [
     "ALLOWED_PY_BUILTINS",
     "ALLOWED_ATTR_METHODS",
@@ -159,4 +245,7 @@ __all__ = [
     "FILE_READ_ATTRS",
     "FILE_WRITE_ATTRS",
     "FILE_ATTRS",
+    "CODE_FILE_ATTRS",
+    "CODE_NODES",
+    "CLASS_DUNDERS",
 ]

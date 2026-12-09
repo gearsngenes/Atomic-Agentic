@@ -221,7 +221,9 @@ class TestBuiltinLevels:
 
         assert table["none"] == frozenset()
         assert table["none"] < table["standard"] < table["file"]
-        assert table["file"] - table["standard"] == {"open"}
+        assert {"open"} <= table["file"] - table["standard"]
+        if not is_codeact:
+            assert table["file"] - table["standard"] == {"open"}
 
     @pytest.mark.parametrize("is_codeact", [False, True])
     @pytest.mark.parametrize("level", BUILTIN_LEVELS)
@@ -235,9 +237,39 @@ class TestBuiltinLevels:
         assert not names & NEVER_ALLOWED_BUILTINS
         assert all(hasattr(builtins, n) for n in names)
 
-    def test_a_code_sandbox_adds_exception_and_the_decorators(self) -> None:
-        assert {"Exception", "classmethod", "property", "staticmethod"} <= Sandbox(is_codeact=True).builtins
-        assert not {"Exception", "property"} & Sandbox().builtins
+    def test_a_code_sandbox_adds_the_exceptions_and_the_decorators(self) -> None:
+        assert {"Exception", "ValueError", "UserWarning", "ExceptionGroup", "classmethod", "property",
+                "staticmethod"} <= Sandbox(is_codeact=True).builtins
+        assert not {"Exception", "ValueError", "property"} & Sandbox().builtins
+
+    @pytest.mark.parametrize("level", ["standard", "file"])
+    def test_no_level_holds_a_class_that_is_not_an_exception_subclass(self, level: str) -> None:
+        names = Sandbox(is_codeact=True, builtin_level=level).builtins
+
+        assert not names & {"BaseException", "BaseExceptionGroup", "GeneratorExit", "KeyboardInterrupt", "SystemExit"}
+
+    def test_the_os_error_family_joins_only_at_the_file_level(self) -> None:
+        family = {"OSError", "FileNotFoundError", "PermissionError"}
+
+        assert not family & Sandbox(is_codeact=True).builtins
+        assert family <= Sandbox(is_codeact=True, builtin_level="file").builtins
+
+    def test_exception_attributes_follow_the_attribute_level(self) -> None:
+        full = Sandbox(is_codeact=True).attr_table
+        read = Sandbox(is_codeact=True, attr_level="read_only").attr_table
+
+        assert full[BaseException] == {"args", "add_note"} and read[BaseException] == {"args"}
+        assert full[ExceptionGroup] >= {"exceptions", "split"} and full[StopIteration] == {"value"}
+        assert BaseException not in Sandbox().attr_table
+        assert OSError not in full
+
+    def test_the_os_error_attributes_come_with_the_file_level_for_codeact_only(self) -> None:
+        code = Sandbox(is_codeact=True, builtin_level="file").attr_table
+        statement = Sandbox(builtin_level="file").attr_table
+
+        assert code[OSError] == {"errno", "strerror", "filename", "filename2"}
+        assert OSError not in statement
+        assert OSError not in Sandbox(is_codeact=True, builtin_level="file", attr_level="none").attr_table
 
 
 class TestAttrLevels:

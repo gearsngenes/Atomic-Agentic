@@ -42,6 +42,7 @@ from ..constants.sandbox import (
     BUILTIN_LEVELS,
     CODE_ATTRS,
     CODE_BUILTINS,
+    CODE_FILE_ATTRS,
     FILE_ATTRS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
@@ -324,7 +325,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         table: dict[type, frozenset[str]] = dict(attrs_by_level[self._attr_level])
         extras = [self._user_attrs]
         if self._builtin_level == "file":
-            extras.insert(0, FILE_ATTRS[self._attr_level])
+            file_attrs = CODE_FILE_ATTRS if self._is_codeact else FILE_ATTRS
+            extras.insert(0, file_attrs[self._attr_level])
         for extra in extras:
             for owner, names in extra.items():
                 if owner is not None:

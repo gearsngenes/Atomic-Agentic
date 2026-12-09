@@ -134,7 +134,7 @@ class TestThink:
         result = run(agent, mode)
 
         assert result.result == 2 and result.regenerations_used == 1
-        assert "line 1: imports are not available." in agent.llm_engine.sent[1][-1]["content"]
+        assert "line 1: Import syntax is not available." in agent.llm_engine.sent[1][-1]["content"]
 
     def test_the_regeneration_budget_raises(self) -> None:
         agent = make("import os", "import os", regeneration_limit=1)
@@ -309,3 +309,76 @@ class TestContext:
 
         with pytest.raises(TypeError, match="not data"):
             agent.invoke({"prompt": "go"})
+
+
+class TestExceptionsAndClassDunders:
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_script_raises_catches_and_reads_a_standard_exception(self, mode: str) -> None:
+        script = """
+try:
+    raise ValueError("bad", 3)
+except ValueError as e:
+    __result__ = e.args
+"""
+        assert run(make(script), mode).result == ("bad", 3)
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_script_class_extends_an_exception_and_defines_dunders(self, mode: str) -> None:
+        script = """
+class AppError(ValueError):
+    def __init__(self, code):
+        super_args = (code,)
+        self.code = code
+    def __str__(self):
+        return "code " + str(self.code)
+
+try:
+    raise AppError(7)
+except AppError as e:
+    __result__ = (e.code, str(e))
+"""
+        assert run(make(script), mode).result == (7, "code 7")
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_except_star_catches_an_exception_group(self, mode: str) -> None:
+        script = """
+try:
+    raise ExceptionGroup("g", [ValueError(1), KeyError(2)])
+except* ValueError as g:
+    __result__ = len(g.exceptions)
+except* KeyError:
+    pass
+"""
+        assert run(make(script), mode).result == 1
+
+    def test_the_os_error_family_needs_the_file_level(self) -> None:
+        script = """
+try:
+    raise FileNotFoundError(2, "gone")
+except OSError as e:
+    __result__ = e.errno
+"""
+        with pytest.raises(ToolAgentError, match="FileNotFoundError"):
+            run(make(script, regeneration_limit=0), "sync")
+        agent = make(script, tools=Sandbox(is_codeact=True, builtin_level="file"))
+
+        assert run(agent, "sync").result == 2
+
+    @pytest.mark.parametrize("script", ["raise SystemExit()", "x = BaseException", "x = KeyboardInterrupt"])
+    def test_a_base_exception_only_class_is_refused_at_vet(self, script: str) -> None:
+        agent = make(script, "__result__ = 1")
+
+        assert run(agent, "sync").regenerations_used == 1
+        assert "not in the currently available sandbox" in agent.llm_engine.sent[1][-1]["content"]
+
+    def test_a_class_with_an_implicit_hook_is_rejected_and_explained(self) -> None:
+        script = """
+class A:
+    def __del__(self):
+        pass
+"""
+        agent = make(script, "__result__ = 1")
+
+        assert run(agent, "sync").regenerations_used == 1
+        assert "defining '__del__' in a class" in agent.llm_engine.sent[1][-1]["content"]
+
