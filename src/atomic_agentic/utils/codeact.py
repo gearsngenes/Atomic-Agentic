@@ -3,6 +3,7 @@ Pure functions over one CodeAct script; nothing here executes it.
 
 ``vet_script`` accepts a script or reports every problem; ``rewrite_script``
 routes its attribute access through the ``ATTR_ALIAS`` gate and compiles it.
+``render_script_failure`` writes a failed run out for the model.
 Two vet checks protect that gate: framework names (a script rebinding the gate
 would bypass it) and ``match`` patterns that read attributes (they have nothing
 to rewrite). Every other check is early feedback, deliberately loose, and the
@@ -13,19 +14,28 @@ from __future__ import annotations
 
 import ast
 import builtins
+import traceback
 from collections.abc import Iterable
+from itertools import groupby
 from types import CodeType
 from typing import TYPE_CHECKING
 
 from ..constants.agents import ATTR_ALIAS, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
-from ..constants.prompts import SANDBOX_REFUSAL
+from ..constants.prompts import (
+    CODEACT_FAILED_SCRIPT,
+    CODEACT_OUTPUT,
+    CODEACT_OUTPUT_CUT,
+    CODEACT_TRACEBACK,
+    SANDBOX_REFUSAL,
+)
 from ..exceptions import BlackboardParseError
 from .script import attr_name_possible
 
 if TYPE_CHECKING:
     from ..models.agents.sandbox import SandboxProfile
+    from ..models.agents.script_models import ScriptAttempt
 
-__all__ = ["vet_script", "rewrite_script"]
+__all__ = ["vet_script", "rewrite_script", "render_script_failure"]
 
 _FILENAME = "<script>"
 _FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
@@ -168,3 +178,46 @@ def rewrite_script(tree: ast.Module) -> CodeType:
     _GateRewriter().visit(tree)
     ast.fix_missing_locations(tree)
     return compile(tree, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+
+
+def _script_traceback(attempt: ScriptAttempt) -> str:
+    """The script's own traceback lines, outermost first, then the error."""
+    lines = attempt.source.split("\n")
+    entries: list[str] = []
+    for frame, number in traceback.walk_tb(attempt.error.__traceback__):
+        if frame.f_code.co_filename != _FILENAME:  # tool and framework frames
+            continue
+        text = lines[number - 1].strip() if number <= len(lines) else ""
+        entries.append(f"line {number}, in {frame.f_code.co_name}: {text}")
+
+    # Recursion repeats one entry; show it once, and trim a long chain in the middle
+    collapsed: list[str] = []
+    for entry, run in groupby(entries):
+        count = len(list(run))
+        collapsed.append(entry if count == 1 else f"{entry} (repeated {count} times)")
+    if len(collapsed) > 10:
+        collapsed[1:-9] = [f"... {len(collapsed) - 10} more lines ..."]
+
+    try:
+        message = str(attempt.error)
+    except Exception:  # a script's own exception class can fail here
+        message = "<its message could not be read>"
+    name = type(attempt.error).__name__  # the bare name: the model never sees module paths
+    return "\n".join((*collapsed, f"{name}: {message}" if message else name))
+
+
+def render_script_failure(attempt: ScriptAttempt, stdout_limit: int | None) -> str:
+    """
+    A failed attempt as the model reads it: the script, its traceback and what
+    it printed (omitted when nothing was; marked when ``stdout_limit`` was reached).
+    """
+    parts = [
+        CODEACT_FAILED_SCRIPT.format(source=attempt.source.rstrip("\n")),
+        CODEACT_TRACEBACK.format(traceback=_script_traceback(attempt)),
+    ]
+    if attempt.stdout:
+        output = attempt.stdout.rstrip("\n")
+        if stdout_limit is not None and len(attempt.stdout) >= stdout_limit:
+            output += "\n" + CODEACT_OUTPUT_CUT.format(limit=stdout_limit)
+        parts.append(CODEACT_OUTPUT.format(output=output))
+    return "\n\n".join(parts)

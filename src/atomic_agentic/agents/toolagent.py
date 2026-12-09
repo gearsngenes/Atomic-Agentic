@@ -52,6 +52,7 @@ from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     INSTRUCTIONS_PRECEDENCE,
+    SANDBOX_PREAMBLE,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
@@ -136,6 +137,8 @@ class ToolAgent(Agent, ABC):
     #: every agent of the class and never mutated: ``agent.toolbox`` swaps in
     #: changed copies of it.
     SANDBOX_PROFILE: ClassVar[SandboxProfile]
+    #: Opening text of the ``PYTHON SANDBOX`` frame.
+    _SANDBOX_PREAMBLE: ClassVar[str] = SANDBOX_PREAMBLE
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
 
     def __init__(
@@ -354,7 +357,9 @@ class ToolAgent(Agent, ABC):
         sandbox profile and tool rendering, so a profile mutator changes the next
         prompt.
         """
-        return render_sandbox(self._toolbox.sandbox_profile, self._toolbox.render())
+        return render_sandbox(
+            self._toolbox.sandbox_profile, self._toolbox.render(), self._SANDBOX_PREAMBLE,
+        )
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
         """

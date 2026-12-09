@@ -84,10 +84,11 @@ def extract_identifiers(
 def strip_code_fence(raw_text: str) -> str:
     """
     Extract the code from a markdown code fence around generated text, if
-    present. ``PlanActAgent`` asks for its plan as a single fenced block;
-    this also tolerates a missing or one-sided fence and prose around the
-    block. Generic to any language tag (or none) on the opening fence line.
-    Used by ``PlanActAgent``'s statement parsing (``utils/script.py``).
+    present. ``PlanActAgent`` and ``CodeActAgent`` ask for a single fenced
+    block; this also tolerates a missing or one-sided fence and prose around
+    the block. Generic to any language tag (or none) on the opening fence line.
+    Used by ``PlanActAgent``'s statement parsing (``utils/script.py``) and
+    ``CodeActAgent``'s vet step.
 
     1. A fully matched pair wrapping the whole text (``CODE_FENCE_PATTERN``)
        -- its inner text is used as-is.

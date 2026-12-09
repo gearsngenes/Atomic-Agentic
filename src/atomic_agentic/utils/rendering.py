@@ -201,11 +201,13 @@ def render_qa_thoughts(thoughts: Sequence[QAThought]) -> str:
     return "\n---\n".join(f"Q: {t.question}\nA: {t.answer}" for t in thoughts)
 
 
-def render_sandbox(profile: SandboxProfile, tools_text: str) -> str:
+def render_sandbox(
+    profile: SandboxProfile, tools_text: str, preamble: str = SANDBOX_PREAMBLE,
+) -> str:
     """
     The body of the ``PYTHON SANDBOX`` frame, from ``profile`` and the toolbox's rendered tool text.
 
-    1. ``SANDBOX_PREAMBLE``.
+    1. ``preamble``.
     2. Builtins: ``SANDBOX_BUILTINS`` with ``profile.builtins`` sorted and comma-joined, or ``SANDBOX_NO_BUILTINS``.
     3. Tools: ``SANDBOX_TOOLS`` (``TOOLS_PREAMBLE`` + ``tools_text``), or ``SANDBOX_NO_TOOLS`` when ``tools_text`` is empty.
     4. Attributes: one ``Type: a, b`` line per ``profile.attr_table`` entry (table order, names sorted; ``bool`` skipped when its set equals ``int``'s), then ``SANDBOX_UNKNOWN_ATTRS`` when ``profile.unknown_attrs`` is non-empty; no lines at all: ``SANDBOX_NO_ATTRS``.
@@ -233,4 +235,4 @@ def render_sandbox(profile: SandboxProfile, tools_text: str) -> str:
         lines.append(SANDBOX_UNKNOWN_ATTRS.format(names=", ".join(sorted(profile.unknown_attrs))))
     attrs_part = SANDBOX_ATTRS.format(lines="\n".join(lines)) if lines else SANDBOX_NO_ATTRS
 
-    return "\n\n".join((SANDBOX_PREAMBLE, builtins_part, tools_part, attrs_part))
+    return "\n\n".join((preamble, builtins_part, tools_part, attrs_part))

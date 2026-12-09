@@ -121,6 +121,77 @@ RAN_SUBSTEPS_NOTE = "\n# sub-steps that already ran: {done}"
 RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 
 # =============================================================================
+# CodeAct prose
+# =============================================================================
+# Used by:
+# - agents/codeact.py: CODEACT_PROMPT (the TOOL-CALLING INSTRUCTIONS frame),
+#   CODEACT_SANDBOX_PREAMBLE (opening of its PYTHON SANDBOX frame), the
+#   rejection notice and the two directives.
+# - utils/codeact.py: the failed-attempt sections (render_script_failure).
+CODEACT_PROMPT: str = """\
+# OBJECTIVE
+Write one Python script that accomplishes the task, using the tools and builtins
+in PYTHON SANDBOX and the variables in RUNTIME CONTEXT. Reply with the whole
+script in a single ```python block and nothing else. It runs once, top to
+bottom.
+
+# RESULT
+The answer is whatever the top-level `__result__` holds when the script ends
+(`None` if never set). Assign it at top level, or declare `global __result__`
+inside a function; do not use a top-level `return`. It must be data, also inside
+lists and dicts: no function, coroutine, generator or other iterator (wrap
+`map`, `zip` and the like in `list()`).
+
+# TOOLS AND OUTPUT
+Call a tool as a plain function: it returns the value itself (no wrapper, no
+`.result`). Never `await` a tool. You see no values while the script runs, so
+handle every case in code; `print` output is shown to you only with a failed
+script you are asked to rewrite.
+
+# RUNTIME CONTEXT
+Context variables are plain names. Changes to writable ones are saved after a
+successful run (data only, not functions or instances of your classes); changes
+to `readonly: yes` ones are not saved. Other names are scratch.
+`task_result_i` is an earlier run's result: readonly, listed with its value
+hidden, and shown in the history as `task_result_i: <type> = <value>`. Shown
+values may be shortened or hidden; the name holds the full one.
+
+# NOT AVAILABLE
+- imports, `super`, metaclasses, and `match` class or dotted-name patterns
+- built-in exception types other than `Exception`: write `except Exception`,
+  never `except ValueError`; subclass it for your own errors
+- attributes of a value other than those ATTRIBUTES BY TYPE lists for its type
+  (or under Other values); your own classes and instances also have what you
+  define
+- assigning or deleting attributes, except on your own classes and their
+  instances
+- dunder attributes, except a class's `__name__` and those your classes define
+"""
+
+CODEACT_SANDBOX_PREAMBLE = (
+    "Your script runs in a restricted Python sandbox. The builtins, tools and "
+    "attributes listed below are its core building blocks: define your own "
+    "functions and classes on top of them, but no other builtin, tool or module "
+    "can be reached."
+)
+"""Opening text of CodeAct's ``PYTHON SANDBOX`` frame."""
+
+CODEACT_REJECTION_NOTICE = "Your script could not be used:\n\n{issues}\n\nWrite a corrected script."
+
+CODEACT_DIRECTIVE = "Write a script to accomplish this task now."
+CODEACT_REWRITE_DIRECTIVE = (
+    "Your script failed; the STEPS above show the script, its traceback and what "
+    "it printed. Write a complete new script that adjusts for the failure. Nothing "
+    "from the failed run was kept, but the tool calls it made did happen and are "
+    "not undone, so do not blindly repeat their effects."
+)
+
+CODEACT_FAILED_SCRIPT = "# FAILED SCRIPT\n```python\n{source}\n```"
+CODEACT_TRACEBACK = "# TRACEBACK\n```text\n{traceback}\n```"
+CODEACT_OUTPUT = "# PRINTED OUTPUT\n```text\n{output}\n```"
+CODEACT_OUTPUT_CUT = "(output cut at {limit} characters)"
+
+# =============================================================================
 # Thinking prose
 # =============================================================================
 # Used by:
@@ -614,6 +685,16 @@ __all__ = [
     "FAILED_SUBSTEP_NOTE",
     "RAN_SUBSTEPS_NOTE",
     "RAN_SUBSTEP_ITEM",
+    # CodeAct prose
+    "CODEACT_PROMPT",
+    "CODEACT_SANDBOX_PREAMBLE",
+    "CODEACT_REJECTION_NOTICE",
+    "CODEACT_DIRECTIVE",
+    "CODEACT_REWRITE_DIRECTIVE",
+    "CODEACT_FAILED_SCRIPT",
+    "CODEACT_TRACEBACK",
+    "CODEACT_OUTPUT",
+    "CODEACT_OUTPUT_CUT",
     # Thinking prose
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
