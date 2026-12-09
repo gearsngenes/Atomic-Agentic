@@ -26,9 +26,9 @@ my_planner = PlanActAgent(
     replanning_limit=2,
 )
 
-my_planner.toolbox.register_tools(BASIC_MATH_TOOLS)
-my_planner.toolbox.register_tools(TRIG_TOOLS)
-my_planner.toolbox.register_tools(EXPONENT_TOOLS)
+my_planner.sandbox.register_tools(BASIC_MATH_TOOLS)
+my_planner.sandbox.register_tools(TRIG_TOOLS)
+my_planner.sandbox.register_tools(EXPONENT_TOOLS)
 
 while True:
     query = input("Enter a planning task (or 'q' or 'exit' to quit): ")

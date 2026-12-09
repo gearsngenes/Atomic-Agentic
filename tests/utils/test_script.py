@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import ast
-import dataclasses
 
 import pytest
 
 from atomic_agentic.agents.tools import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
-from atomic_agentic.models.agents import STATEMENT_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import extract_identifiers
@@ -26,15 +25,15 @@ from atomic_agentic.utils.script import (
 )
 
 
-def parse_statement(source: str, profile=STATEMENT_STRICT, **kw):
+def parse_statement(source: str, profile=Sandbox(), **kw):
     return _parse_statement(source, profile, **kw)
 
 
-def parse_first_statement(raw_text: str, profile=STATEMENT_STRICT, **kw):
+def parse_first_statement(raw_text: str, profile=Sandbox(), **kw):
     return _parse_first_statement(raw_text, profile, **kw)
 
 
-def parse_generation(raw_text: str, profile=STATEMENT_STRICT, **kw):
+def parse_generation(raw_text: str, profile=Sandbox(), **kw):
     return _parse_generation(raw_text, profile, **kw)
 
 
@@ -280,8 +279,16 @@ class TestParseStatementAttributeCalls:
             parse_statement("y = (1/0).upper")
 
 
+def _sandbox(*, unknown=(), **kwargs) -> Sandbox:
+    """A statement sandbox at the given levels, with names added to the unknown-type box."""
+    box = Sandbox(**kwargs)
+    if unknown:
+        box.allow(None, unknown)
+    return box
+
+
 class TestParseStatementAttributeReads:
-    PROFILE = dataclasses.replace(STATEMENT_STRICT, extra_attrs={None: frozenset({"a", "b"})})
+    PROFILE = _sandbox(unknown=["a", "b"])
 
     def _parse(self, text: str) -> Statement:
         return parse_statement(text, self.PROFILE)
@@ -582,7 +589,7 @@ class TestDispatchInputs:
 
     def test_builtin_step_packs_the_real_arguments(self) -> None:
         step = Step(kind="tool", tool=PY_BUILTIN_ALIAS)
-        gate = make_builtin_gate(STATEMENT_STRICT)
+        gate = make_builtin_gate(Sandbox())
 
         assert dispatch_inputs(step, gate, ["len", [1]], {}) == (
             gate._args_kwargs_to_dict("len", ([1],), {})
@@ -820,59 +827,54 @@ class TestValidateReferencesMutatorsOnReadonly:
         assert any(i.startswith("statement producing y calls") for i in issues)
 
 
-class TestParserReadsProfile:
-    @staticmethod
-    def _profile(*, builtins=None, extra_attrs=None):
-        import dataclasses
+class TestParserReadsSandbox:
+    def test_a_builtin_outside_the_level_parses_as_a_plain_tool_call(self) -> None:
+        box = _sandbox(builtin_level="none")
 
-        changes = {}
-        if builtins is not None:
-            changes["builtins"] = builtins
-        if extra_attrs is not None:
-            changes["extra_attrs"] = extra_attrs
-        return dataclasses.replace(STATEMENT_STRICT, **changes)
-
-    def test_a_revoked_builtin_parses_as_a_plain_tool_call(self) -> None:
-        profile = self._profile(builtins=STATEMENT_STRICT.builtins - {"len"})
-
-        assert _own(parse_statement("n = len(s)", profile)).tool == "len"
+        assert _own(parse_statement("n = len(s)", box)).tool == "len"
         assert _own(parse_statement("n = len(s)")).tool == PY_BUILTIN_ALIAS
 
-    def test_an_added_builtin_parses_as_a_builtin_step(self) -> None:
-        profile = self._profile(builtins=STATEMENT_STRICT.builtins | {"vars"})
+    def test_a_builtin_of_a_higher_level_parses_as_a_builtin_step(self) -> None:
+        box = _sandbox(builtin_level="file")
 
-        step = _own(parse_statement("v = vars(x)", profile))
+        step = _own(parse_statement("v = open(x)", box))
 
-        assert step.tool == PY_BUILTIN_ALIAS and step.args[0] == "vars"
-        assert _own(parse_statement("v = vars(x)")).tool == "vars"
+        assert step.tool == PY_BUILTIN_ALIAS and step.args[0] == "open"
+        assert _own(parse_statement("v = open(x)")).tool == "open"
 
-    def test_a_method_added_for_a_type_passes_the_preflight(self) -> None:
-        profile = self._profile(extra_attrs={str: ["zfill"]})
+    def test_a_method_added_for_the_unknown_box_passes_the_preflight(self) -> None:
+        box = _sandbox(unknown=["zfill"])
 
-        assert _own(parse_statement("z = s.zfill(5)", profile)).tool == ATTR_ALIAS
+        assert _own(parse_statement("z = s.zfill(5)", box)).tool == ATTR_ALIAS
         with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
             parse_statement("z = s.zfill(5)")
 
     def test_a_method_in_the_unknown_box_passes_and_an_unlisted_one_does_not(self) -> None:
-        profile = self._profile(extra_attrs={None: ["status"]})
+        box = _sandbox(unknown=["status"])
 
-        assert _own(parse_statement("z = r.status()", profile)).tool == ATTR_ALIAS
+        assert _own(parse_statement("z = r.status()", box)).tool == ATTR_ALIAS
         with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
-            parse_statement("z = r.other()", profile)
+            parse_statement("z = r.other()", box)
 
-    def test_the_profile_reaches_a_nested_call(self) -> None:
-        profile = self._profile(builtins=STATEMENT_STRICT.builtins - {"len"}, extra_attrs={str: ["zfill"]})
+    def test_an_attr_level_of_none_leaves_only_the_unknown_box(self) -> None:
+        box = _sandbox(attr_level="none")
 
-        statement = parse_statement("n = add(len(s), s.zfill(3))", profile)
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+            parse_statement("z = s.upper()", box)
+
+    def test_the_sandbox_reaches_a_nested_call(self) -> None:
+        box = _sandbox(builtin_level="none", unknown=["zfill"])
+
+        statement = parse_statement("n = add(len(s), s.zfill(3))", box)
 
         tools = [step.tool for step in statement.steps]
         assert tools == ["len", ATTR_ALIAS, "add"]
 
-    def test_the_profile_reaches_first_statement_and_generation(self) -> None:
-        profile = self._profile(extra_attrs={str: ["zfill"]})
+    def test_the_sandbox_reaches_first_statement_and_generation(self) -> None:
+        box = _sandbox(unknown=["zfill"])
 
-        first, _ = parse_first_statement("z = s.zfill(5)", profile)
-        statements = parse_generation("a = s.zfill(5)\nreturn a", profile)
+        first, _ = parse_first_statement("z = s.zfill(5)", box)
+        statements = parse_generation("a = s.zfill(5)\nreturn a", box)
 
         assert _own(first).tool == ATTR_ALIAS
         assert _own(statements[0]).tool == ATTR_ALIAS
@@ -880,30 +882,28 @@ class TestParserReadsProfile:
             parse_generation("a = s.zfill(5)")
 
     def test_a_dunder_method_is_still_rejected(self) -> None:
-        profile = self._profile(extra_attrs={None: ["status"]})
+        box = _sandbox(unknown=["status"])
 
         with pytest.raises(BlackboardParseError, match="dunder"):
-            parse_statement("z = s.__len__()", profile)
+            parse_statement("z = s.__len__()", box)
 
 
 class TestAttrNamePossible:
     def test_a_table_name_is_possible(self) -> None:
-        assert attr_name_possible("upper", STATEMENT_STRICT)
+        assert attr_name_possible("upper", Sandbox())
 
     def test_a_box_name_is_possible(self) -> None:
-        import dataclasses
-
-        profile = dataclasses.replace(STATEMENT_STRICT, extra_attrs={None: frozenset({"zzbox"})})
+        profile = _sandbox(unknown=["zzbox"])
 
         assert attr_name_possible("zzbox", profile)
-        assert not attr_name_possible("zzbox", STATEMENT_STRICT)
+        assert not attr_name_possible("zzbox", Sandbox())
 
     def test_an_unknown_name_is_not_possible(self) -> None:
-        assert not attr_name_possible("definitely_not_a_method", STATEMENT_STRICT)
+        assert not attr_name_possible("definitely_not_a_method", Sandbox())
 
     def test_the_method_call_parse_message_is_unchanged(self) -> None:
         with pytest.raises(BlackboardParseError, match="method 'nope' is not in the currently available sandbox"):
-            _parse_statement("y = x.nope()", STATEMENT_STRICT)
+            _parse_statement("y = x.nope()", Sandbox())
 
 
 class TestValidateReferencesReadSentinel:
@@ -917,7 +917,7 @@ class TestDispatchInputsForAttrSteps:
     def test_read_binds_object_and_name_and_a_call_packs_its_arguments(self) -> None:
         from atomic_agentic.utils.script import dispatch_inputs
 
-        gate = make_attr_gate(STATEMENT_STRICT)
+        gate = make_attr_gate(Sandbox())
         read = Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None)
         call = Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "upper"), kwargs={})
 

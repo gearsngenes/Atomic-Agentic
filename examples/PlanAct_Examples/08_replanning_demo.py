@@ -52,7 +52,7 @@ agent = PlanActAgent(
     record_enabled=True,
     replanning_limit=2,
 )
-agent.toolbox.register_tool(divide)
+agent.sandbox.register_tool(divide)
 
 # ──────────────────────────  TASK  ─────────────────────────────
 # Class C's row is presented exactly like A and B's -- same shape, same

@@ -5,7 +5,8 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.constants.agents import ALLOWED_ATTR_METHODS, ALLOWED_PY_BUILTINS, FRAME_SUBJECTS
+from atomic_agentic.constants.agents import FRAME_SUBJECTS
+from atomic_agentic.constants.sandbox import ALLOWED_ATTR_METHODS, ALLOWED_PY_BUILTINS
 from atomic_agentic.constants.prompts import (
     CONTEXT_PREAMBLE,
     SANDBOX_NO_ATTRS,
@@ -15,7 +16,8 @@ from atomic_agentic.constants.prompts import (
     TOOLS_PREAMBLE,
 )
 from atomic_agentic.models.agents.context import ContextVariable
-from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT, SandboxProfile
+from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.tools import Tool
 from atomic_agentic.models.agents.thoughts import QAThought
 from atomic_agentic.utils.rendering import (
     elide_markers,
@@ -23,6 +25,7 @@ from atomic_agentic.utils.rendering import (
     render_context_entries,
     render_qa_thoughts,
     render_sandbox,
+    render_tools,
     render_task_block,
     stringify_value,
 )
@@ -401,12 +404,12 @@ class _Result:
     name = "n"
 
 
-class _EmptyFloorProfile(SandboxProfile):
-    BASE_ATTRS = {}
+def _add(x: int, y: int) -> int:
+    return x + y
 
 
-def _profile(**kwargs: Any) -> SandboxProfile:
-    return SandboxProfile(builtins=frozenset(ALLOWED_PY_BUILTINS), **kwargs)
+def _tool(name: str = "plus", description: str = "Adds.") -> Tool:
+    return Tool(function=_add, name=name, description=description)
 
 
 def _section(body: str, header: str, next_header: str | None) -> str:
@@ -415,17 +418,43 @@ def _section(body: str, header: str, next_header: str | None) -> str:
     return body[start:end]
 
 
+class TestRenderTools:
+    def test_no_tools_renders_nothing(self) -> None:
+        assert render_tools([]) == ""
+
+    def test_each_tool_is_its_signature_then_an_indented_description_joined_by_a_rule(self) -> None:
+        first, second = _tool("plus", "Adds."), _tool("plus2", "Adds again.")
+
+        blocks = render_tools([first, second]).split("\n---\n")
+
+        assert blocks == [
+            f'{first.signature}\n    """Adds."""',
+            f'{second.signature}\n    """Adds again."""',
+        ]
+
+    def test_the_rendered_name_is_the_bare_tool_name(self) -> None:
+        tool = _tool("plus")
+
+        assert tool.signature in render_tools([tool])
+
+    def test_a_multi_line_description_indents_the_continuation_and_leaves_blank_lines_bare(self) -> None:
+        text = render_tools([_tool("plus", "first\n\nthird")])
+
+        assert text.endswith('    """first\n\n    third\n    """')
+
+
 class TestRenderSandbox:
     def test_default_body_has_preamble_and_ordered_sections(self) -> None:
-        body = render_sandbox(_profile(), "def f(): ...")
+        box = Sandbox([_tool()])
+        body = render_sandbox(box)
 
         assert body.startswith(SANDBOX_PREAMBLE)
         order = [body.index(h) for h in ("# BUILTINS", "# TOOLS", "# ATTRIBUTES BY TYPE")]
         assert order == sorted(order)
-        assert TOOLS_PREAMBLE in body and "def f(): ..." in body
+        assert TOOLS_PREAMBLE in body and box["plus"].signature in body
 
     def test_default_body_lists_every_builtin_and_attribute_line(self) -> None:
-        body = render_sandbox(_profile(), "t")
+        body = render_sandbox(Sandbox())
         builtins_text = _section(body, "# BUILTINS", "# TOOLS")
         lines = body.splitlines()
 
@@ -439,65 +468,54 @@ class TestRenderSandbox:
         assert not any(line.startswith("bool:") for line in lines)
         assert "int: bit_length, to_bytes" in lines
 
-    def test_revoked_builtin_is_absent_and_added_builtin_present(self) -> None:
-        profile = SandboxProfile(builtins=frozenset(ALLOWED_PY_BUILTINS) - {"print"} | {"vars"})
+    def test_the_builtin_level_is_what_the_text_lists(self) -> None:
+        box = Sandbox(builtin_level="file")
+        assert "open" in _section(render_sandbox(box), "# BUILTINS", "# TOOLS")
 
-        builtins_text = _section(render_sandbox(profile, "t"), "# BUILTINS", "# TOOLS")
+        box.builtin_level = "none"
+        assert SANDBOX_NO_BUILTINS in render_sandbox(box)
 
-        assert "vars" in builtins_text
-        assert "print" not in builtins_text
+    def test_the_attr_level_is_what_the_text_lists(self) -> None:
+        box = Sandbox(attr_level="read_only")
+        lines = render_sandbox(box).splitlines()
+        assert next(line for line in lines if line.startswith("list: ")) == "list: copy, count, index"
 
-    def test_typed_extra_is_merged_and_sorted(self) -> None:
-        profile = _profile(extra_attrs={str: frozenset({"zfill", "center"})})
+        box.attr_level = "none"
+        assert SANDBOX_NO_ATTRS in render_sandbox(box)
 
-        lines = render_sandbox(profile, "t").splitlines()
+    def test_your_own_type_is_listed_and_sorted(self) -> None:
+        box = Sandbox()
+        box.allow(_Result, ["name"])
 
-        str_line = next(line for line in lines if line.startswith("str: "))
-        names = str_line[len("str: "):].split(", ")
-        assert names == sorted(names)
-        assert "zfill" in names and "center" in names and "strip" in names
-
-    def test_extra_on_int_alone_makes_a_bool_line_appear(self) -> None:
-        profile = _profile(extra_attrs={int: frozenset({"real"})})
-
-        lines = render_sandbox(profile, "t").splitlines()
-
-        assert any(line.startswith("bool: ") for line in lines)
-        assert next(line for line in lines if line.startswith("int: ")).endswith("real, to_bytes")
-
-    def test_new_type_extra_appears(self) -> None:
-        profile = _profile(extra_attrs={_Result: frozenset({"name"})})
-
-        assert "_Result: name" in render_sandbox(profile, "t").splitlines()
+        assert "_Result: name" in render_sandbox(box).splitlines()
 
     def test_unknown_box_adds_other_values_line_only_when_set(self) -> None:
-        assert "Other values:" not in render_sandbox(_profile(), "t")
+        box = Sandbox()
+        assert "Other values:" not in render_sandbox(box)
 
-        body = render_sandbox(_profile(extra_attrs={None: frozenset({"name", "id"})}), "t")
+        box.allow(None, ["name", "id"])
 
-        assert body.splitlines()[-1] == "Other values: id, name"
+        assert render_sandbox(box).splitlines()[-1] == "Other values: id, name"
 
-    def test_empty_tools_text_gives_the_no_tools_section(self) -> None:
-        body = render_sandbox(_profile(), "")
+    def test_no_tools_gives_the_no_tools_section(self) -> None:
+        body = render_sandbox(Sandbox())
 
         assert SANDBOX_NO_TOOLS in body
         assert TOOLS_PREAMBLE not in body
 
-    def test_non_empty_tools_text_follows_the_preamble(self) -> None:
-        body = render_sandbox(_profile(), "def f(): ...")
+    def test_tools_follow_the_preamble(self) -> None:
+        box = Sandbox([_tool()])
+        body = render_sandbox(box)
 
-        assert f"{TOOLS_PREAMBLE}\n\ndef f(): ..." in body
+        assert f"{TOOLS_PREAMBLE}\n\n{render_tools(box.values())}" in body
         assert SANDBOX_NO_TOOLS not in body
 
-    def test_empty_builtins_and_empty_table_render_none_texts(self) -> None:
-        body = render_sandbox(_EmptyFloorProfile(builtins=frozenset()), "t")
+    def test_a_codeact_sandbox_renders_its_extras(self) -> None:
+        body = render_sandbox(Sandbox(is_codeact=True))
 
-        assert SANDBOX_NO_BUILTINS in body
-        assert SANDBOX_NO_ATTRS in body
+        assert "Exception" in _section(body, "# BUILTINS", "# TOOLS")
+        assert "property: deleter, setter" in body.splitlines()
 
-    def test_strict_profile_renders(self) -> None:
-        assert "# BUILTINS" in render_sandbox(STATEMENT_STRICT, "")
-
-    @pytest.mark.parametrize("tools_text", ["", "def f(): ..."])
-    def test_no_blank_run(self, tools_text: str) -> None:
-        assert "\n\n\n" not in render_sandbox(_profile(), tools_text)
+    @pytest.mark.parametrize("with_tool", [False, True])
+    def test_no_blank_run(self, with_tool: bool) -> None:
+        assert "\n\n\n" not in render_sandbox(Sandbox([_tool()] if with_tool else None))

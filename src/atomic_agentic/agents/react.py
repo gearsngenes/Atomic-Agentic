@@ -50,6 +50,7 @@ import logging
 from collections.abc import Iterable
 from typing import Any, Callable, Mapping, Optional
 
+from .sandbox import Sandbox
 from .toolstatementagent import ToolStatementAgent
 from ..a2a import A2AClientHub
 from ..constants.prompts import (
@@ -69,7 +70,6 @@ from ..exceptions import BlackboardParseError, ToolAgentError
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
-from ..models.agents.sandbox import STATEMENT_STRICT
 from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, ToolStatementAgentRecord
 from ..models.agents.tasks import ReActTask
@@ -100,7 +100,6 @@ class ReActAgent(ToolStatementAgent):
     _TASK_CLS = ReActTask
     TOOL_INSTRUCTIONS = REACTOR_PROMPT
     _REJECTION_NOTICE = STATEMENT_REJECTION_NOTICE
-    SANDBOX_PROFILE = STATEMENT_STRICT
 
     def __init__(
         self,
@@ -108,7 +107,7 @@ class ReActAgent(ToolStatementAgent):
         description: str,
         llm_engine: LLMEngine,
         instructions: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        tools: Optional[list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
+        sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
         inputs_to_context: Iterable[str] | Mapping[str, str] = (),
@@ -140,7 +139,7 @@ class ReActAgent(ToolStatementAgent):
             response_to_post=response_to_post,
             use_runtime_context=use_runtime_context,
             records_window=records_window,
-            tools=tools,
+            sandbox=sandbox,
             instructions=instructions,
         )
 
@@ -272,7 +271,7 @@ class ReActAgent(ToolStatementAgent):
         # RULE: a parse error rejects the draft
         try:
             statements, dropped = compile_statements(
-                raw_text, self._toolbox.sandbox_profile, limit=1, start_ordinal=task.statements_used,
+                raw_text, self._sandbox, limit=1, start_ordinal=task.statements_used,
             )
         except BlackboardParseError as e:
             return str(e)
@@ -289,7 +288,7 @@ class ReActAgent(ToolStatementAgent):
         readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings and readonly writes reject the draft
         issues = check_statements(
-            [statement], self._toolbox, frozenset(task.context), readonly, None,
+            [statement], self._sandbox, frozenset(task.context), readonly, None,
         )
         if issues:
             return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
@@ -315,7 +314,7 @@ class ReActAgent(ToolStatementAgent):
         3. Commit the result (a batch of one); a failure recovers, a ``return``
            concludes, anything else leaves the loop to think again.
         """
-        statement = run_statement(task.statement, self._namespace(task), self._toolbox.dispatch_tools)
+        statement = run_statement(task.statement, self._namespace(task), self._sandbox.dispatch_tools)
         task.statement = None  # STATE
 
         failed = self._commit(task, [statement])
@@ -328,7 +327,7 @@ class ReActAgent(ToolStatementAgent):
     async def async_act(self, task: ReActTask) -> ReActTask:
         """Same as ``act``, awaiting ``async_run_statement``."""
         statement = await async_run_statement(
-            task.statement, self._namespace(task), self._toolbox.dispatch_tools,
+            task.statement, self._namespace(task), self._sandbox.dispatch_tools,
         )
         task.statement = None  # STATE
 

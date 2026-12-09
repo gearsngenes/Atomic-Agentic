@@ -121,10 +121,10 @@ class TestRejectUnsupportedForms:
 class TestStepSource:
     @staticmethod
     def _parsed(source: str) -> Statement:
-        from atomic_agentic.models.agents import STATEMENT_STRICT
+        from atomic_agentic.agents.sandbox import Sandbox
         from atomic_agentic.utils.script import parse_statement
 
-        return parse_statement(source, STATEMENT_STRICT)
+        return parse_statement(source, Sandbox())
 
     def test_nested_scratch_names_expand_recursively(self) -> None:
         st = self._parsed("y = add(mul(2, 3), 4)")

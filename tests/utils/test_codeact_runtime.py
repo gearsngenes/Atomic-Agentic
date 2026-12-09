@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.exceptions import ScriptTimeoutError
-from atomic_agentic.models.agents.sandbox import CODE_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.codeact import rewrite_script, vet_script
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
@@ -43,11 +43,11 @@ class Run:
         timeout: float | None = 2, limit: int | None = 2000, traced: bool = False,
     ) -> None:
         context, tools = context or {}, tools or {}
-        tree = vet_script(source, CODE_STRICT, tool_names=tools, context_names=context)
+        tree = vet_script(source, Sandbox(is_codeact=True), tool_names=tools, context_names=context)
         self.stdout = io.StringIO()
         self.calls: list | None = [] if traced else None
         self.namespace = build_namespace(
-            CODE_STRICT, tools=tools, context=context, stdout=self.stdout,
+            Sandbox(is_codeact=True), tools=tools, context=context, stdout=self.stdout,
             stdout_limit=limit, calls=self.calls,
         )
         self.error, self.line = execute_script(rewrite_script(tree), self.namespace, timeout)
@@ -70,7 +70,7 @@ class TestNamespace:
         run = Run("x = 1")
 
         names = set(run.namespace["__builtins__"])
-        assert CODE_STRICT.builtins <= names
+        assert Sandbox(is_codeact=True).builtins <= names
         assert not names & {"open", "eval", "exec", "getattr", "globals", "vars", "super"}
 
     def test_print_is_captured_and_cut(self, capsys) -> None:

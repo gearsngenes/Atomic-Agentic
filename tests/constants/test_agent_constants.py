@@ -7,12 +7,17 @@ import pytest
 
 import atomic_agentic.constants.agents as agent_constants
 
+from atomic_agentic.constants.sandbox import (
+    ALIAS_RETURNING_ATTR_METHODS,
+    ALLOWED_ATTR_METHODS,
+    ALLOWED_PY_BUILTINS,
+    MUTATING_ATTR_METHODS,
+)
 from atomic_agentic.constants.agents import (
     ATTR_ALIAS,
     CODE_FENCE_PATTERN,
     EMBEDDED_CODE_FENCE_PATTERN,
     DUNDER_ATTRIBUTE_PATTERN,
-    ALLOWED_PY_BUILTINS,
     FRAME_SUBJECTS,
     KWARGS_UNPACK_KEY,
     LEADING_CODE_FENCE_PATTERN,
@@ -197,14 +202,12 @@ class TestThinkingRoundsParamRemoved:
 
 class TestAttrMethodTable:
     def test_mutators_are_all_permitted_methods(self) -> None:
-        from atomic_agentic.constants.agents import ALLOWED_ATTR_METHODS, MUTATING_ATTR_METHODS
-
+        
         permitted = frozenset().union(*ALLOWED_ATTR_METHODS.values())
         assert MUTATING_ATTR_METHODS <= permitted
 
     def test_no_table_entry_has_a_dunder_or_format_method(self) -> None:
-        from atomic_agentic.constants.agents import ALLOWED_ATTR_METHODS
-
+        
         for methods in ALLOWED_ATTR_METHODS.values():
             assert not any(m.startswith("_") for m in methods)
         assert not {"format", "format_map"} & ALLOWED_ATTR_METHODS[str]

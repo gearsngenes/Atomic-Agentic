@@ -164,9 +164,9 @@ conv.remember("outline", "", "Story outline that breaks down the idea (outliner'
 # Registered under each agent's own bare name -- no id capture needed, the
 # task prompt below refers to them by the exact same names PlanActAgent
 # shows the LLM in its own tool list.
-orch.toolbox.register_tool(outliner)
-orch.toolbox.register_tool(writer)
-orch.toolbox.register_tool(reviewer)
+orch.sandbox.register_tool(outliner)
+orch.sandbox.register_tool(writer)
+orch.sandbox.register_tool(reviewer)
 
 if __name__ == "__main__":
     idea = input("\nStory idea: ").strip()

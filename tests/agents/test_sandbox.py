@@ -15,15 +15,13 @@ from atomic_agentic.constants.sandbox import (
     CODE_ATTRS,
     CODE_BUILTINS,
     FILE_TYPES,
+    MUTATING_ATTR_METHODS,
     NEVER_ALLOWED_BUILTINS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
 from atomic_agentic.exceptions import ToolDefinitionError, ToolRegistrationError
 from atomic_agentic.tools import Tool
-
-from atomic_agentic.constants.agents import MUTATING_ATTR_METHODS
-from atomic_agentic.models.agents.sandbox import CODE_STRICT, STATEMENT_STRICT
 
 from .conftest import add, multiply
 
@@ -177,34 +175,6 @@ class TestMappingAndRemoval:
         assert len(box) == 0
 
 
-class TestRender:
-    def test_an_empty_box_renders_nothing(self) -> None:
-        assert Sandbox().render() == ""
-
-    def test_each_tool_is_its_signature_then_an_indented_description_joined_by_a_rule(self) -> None:
-        box = Sandbox([_tool("plus", "Adds two numbers."), _tool("times", "Multiplies.")])
-
-        blocks = box.render().split("\n---\n")
-        assert len(blocks) == 2
-        assert blocks[0] == f'{box["plus"].signature}\n    """Adds two numbers."""'
-        assert blocks[1] == f'{box["times"].signature}\n    """Multiplies."""'
-
-    def test_the_rendered_name_is_the_bare_tool_name(self) -> None:
-        box = Sandbox([_tool("plus")])
-
-        assert box["plus"].signature in box.render()
-        assert "." not in box["plus"].signature.split("(")[0]
-
-    def test_single_line_description_closes_on_the_same_line(self) -> None:
-        assert Sandbox._render_docstring_block("hello") == '    """hello"""'
-
-    def test_multi_line_description_indents_continuation(self) -> None:
-        assert Sandbox._render_docstring_block("first\nsecond") == '    """first\n    second\n    """'
-
-    def test_blank_continuation_lines_are_left_bare(self) -> None:
-        assert Sandbox._render_docstring_block("first\n\nthird") == '    """first\n\n    third\n    """'
-
-
 class _Widget:
     size: int
 
@@ -242,16 +212,6 @@ class TestSettings:
     def test_the_levels_are_keyword_only(self) -> None:
         with pytest.raises(TypeError):
             Sandbox([], True)  # type: ignore[misc]
-
-
-class TestEquivalenceWithTheStrictProfiles:
-    @pytest.mark.parametrize("is_codeact, profile", [(False, STATEMENT_STRICT), (True, CODE_STRICT)])
-    def test_default_levels_read_exactly_like_the_profile(self, is_codeact: bool, profile) -> None:
-        box = Sandbox(is_codeact=is_codeact)
-
-        assert box.builtins == profile.builtins
-        assert dict(box.attr_table) == dict(profile.attr_table)
-        assert box.unknown_attrs == profile.unknown_attrs
 
 
 class TestBuiltinLevels:
@@ -369,7 +329,7 @@ class TestSettersTakeEffect:
             box.attr_level = 3  # type: ignore[assignment]
 
         assert (box.builtin_level, box.attr_level) == ("standard", "read_mutate")
-        assert box.builtins == STATEMENT_STRICT.builtins
+        assert box.builtins == STATEMENT_BUILTINS["standard"]
 
 
 class TestAllowAndRevoke:
@@ -454,16 +414,30 @@ class TestAllowAndRevoke:
         box.revoke(_Widget)
         box.revoke(None)
 
-        assert dict(box.attr_table) == dict(STATEMENT_STRICT.attr_table)
+        assert dict(box.attr_table) == dict(Sandbox().attr_table)
 
-    def test_revoke_rejects_a_never_added_name_and_a_built_in_type(self) -> None:
+    def test_revoke_rejects_a_never_added_name_and_a_bare_string(self) -> None:
         box = Sandbox()
         with pytest.raises(ValueError, match="never added"):
             box.revoke(_Widget, ["grow"])
-        with pytest.raises(ValueError, match="built-in type"):
-            box.revoke(list)
-        with pytest.raises(ValueError, match="built-in type"):
-            box.revoke(list, ["append"])
+        with pytest.raises(ValueError, match="never added"):
+            box.revoke(list, ["append"])  # a built-in type never had anything added
+        with pytest.raises(TypeError, match="bare str"):
+            box.revoke(_Widget, "grow")
+        box.revoke(list)  # nothing to clear: a no-op
+
+    def test_a_keyword_name_is_refused_and_a_name_is_stored_nfkc_normalized(self) -> None:
+        class _Ligature:
+            file = 1
+
+        box = Sandbox()
+        with pytest.raises(ValueError, match="keyword"):
+            box.allow(None, ["class"])
+        box.allow(_Ligature, ["\ufb01le"])  # the "fi" ligature normalizes to "file"
+
+        assert box.attr_table[_Ligature] == {"file"}
+        box.revoke(_Ligature, ["\ufb01le"])
+        assert _Ligature not in box.attr_table
 
     def test_an_allowed_attribute_is_usable_through_the_gate(self) -> None:
         box = Sandbox()
@@ -509,3 +483,58 @@ class TestDispatchTools:
 
         assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_ALIAS}
         assert tools["add"] is box["add"]
+
+
+class TestGatesFollowTheSettings:
+    def test_an_allowed_data_attribute_is_readable_and_a_revoked_one_is_refused(self) -> None:
+        class _Cfg:
+            level = 2
+
+        box = Sandbox()
+        with pytest.raises(Exception, match="not in the currently available sandbox"):
+            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
+
+        box.allow(_Cfg, ["level"])
+        assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"}).result == 2
+
+        box.revoke(_Cfg)
+        with pytest.raises(Exception, match="not in the currently available sandbox"):
+            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
+
+    def test_the_gates_are_stable_until_a_setting_changes(self) -> None:
+        box = Sandbox()
+        first = box.dispatch_tools
+
+        assert box.dispatch_tools[ATTR_ALIAS] is first[ATTR_ALIAS]
+        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is first[PY_BUILTIN_ALIAS]
+        box.builtin_level = "none"
+        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is not first[PY_BUILTIN_ALIAS]
+        assert box.dispatch_tools[ATTR_ALIAS] is not first[ATTR_ALIAS]
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda b: setattr(b, "builtin_level", "file"),
+            lambda b: setattr(b, "attr_level", "read_only"),
+            lambda b: b.allow(_Widget, ["grow"]),
+        ],
+    )
+    def test_every_change_rebuilds_both_gates(self, change) -> None:
+        box = Sandbox()
+        before = box.dispatch_tools
+        change(box)
+        after = box.dispatch_tools
+
+        assert after[PY_BUILTIN_ALIAS] is not before[PY_BUILTIN_ALIAS]
+        assert after[ATTR_ALIAS] is not before[ATTR_ALIAS]
+
+    def test_a_failed_change_leaves_the_gates_alone(self) -> None:
+        box = Sandbox()
+        before = box.dispatch_tools
+        with pytest.raises(ValueError):
+            box.allow(_Widget, ["nope"])
+        with pytest.raises(ValueError):
+            box.builtin_level = "bogus"
+
+        assert box.dispatch_tools[ATTR_ALIAS] is before[ATTR_ALIAS]
+        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is before[PY_BUILTIN_ALIAS]

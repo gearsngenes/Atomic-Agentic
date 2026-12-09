@@ -17,13 +17,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..constants.agents import ALIAS_RETURNING_ATTR_METHODS, ATTR_ALIAS
+from ..constants.agents import ATTR_ALIAS
 from ..constants.prompts import (
     FAILED_STATEMENT_NOTE,
     FAILED_SUBSTEP_NOTE,
     RAN_SUBSTEP_ITEM,
     RAN_SUBSTEPS_NOTE,
 )
+from ..constants.sandbox import ALIAS_RETURNING_ATTR_METHODS
 from ..models.agents.statement_models import Statement
 from .agents import (
     check_call_bindings,
@@ -42,7 +43,7 @@ from .script import (
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
-    from ..models.agents.sandbox import SandboxProfile
+    from ..agents.sandbox import Sandbox
 
 __all__ = [
     "compile_statements",
@@ -61,26 +62,26 @@ __all__ = [
 # Compile
 # --------------------------------------------------------------------------- #
 def compile_statements(
-    raw_text: str, profile: SandboxProfile, *, limit: Optional[int], start_ordinal: int = 0,
+    raw_text: str, sandbox: Sandbox, *, limit: Optional[int], start_ordinal: int = 0,
 ) -> tuple[list[Statement], int]:
     """
-    Parse a generation into ``Statement``s for the sandbox ``profile``.
+    Parse a generation into ``Statement``s for the sandbox ``sandbox``.
     ``limit=1`` keeps only the first statement (the rest are dropped
     unparsed); ``limit=None`` keeps them all.
     Returns ``(statements, dropped)`` where ``dropped`` counts the ignored
     later statements. Raises ``BlackboardParseError`` for every rejection.
     """
     if limit is None:
-        return parse_generation(raw_text, profile, start_ordinal=start_ordinal), 0
+        return parse_generation(raw_text, sandbox, start_ordinal=start_ordinal), 0
     if limit == 1:
-        statement, dropped = parse_first_statement(raw_text, profile, ordinal=start_ordinal)
+        statement, dropped = parse_first_statement(raw_text, sandbox, ordinal=start_ordinal)
         return [statement], dropped
     raise ValueError(f"compile_statements: limit must be 1 or None; got {limit!r}.")
 
 
 def check_statements(
     statements: Sequence[Statement],
-    toolbox: Mapping[str, AtomicInvokable],
+    tools: Mapping[str, AtomicInvokable],
     context_names: frozenset[str],
     readonly_names: frozenset[str],
     remaining_budget: Optional[int] = None,
@@ -94,8 +95,8 @@ def check_statements(
     its own ``_vet``). Returns the issue list, ``[]`` when clean.
     """
     issues = (
-        validate_references(statements, frozenset(toolbox), context_names, readonly_names)
-        + check_call_bindings(statements, toolbox)
+        validate_references(statements, frozenset(tools), context_names, readonly_names)
+        + check_call_bindings(statements, tools)
     )
     if remaining_budget is not None:
         total = sum(planned_calls(statement) for statement in statements)

@@ -109,9 +109,9 @@ class TestReActConstruction:
     def test_prompt_and_python_grammar_hooks(self) -> None:
         assert ReActAgent.TOOL_INSTRUCTIONS is REACTOR_PROMPT
         agent = make_react_agent([])
-        assert "add" in agent.toolbox and not ("return" in agent.toolbox)
+        assert "add" in agent.sandbox and not ("return" in agent.sandbox)
         with pytest.raises(Exception):
-            agent.toolbox.register_tool(lambda: None, name="len")
+            agent.sandbox.register_tool(lambda: None, name="len")
 
     def test_rejection_notice_is_the_statement_wording(self) -> None:
         assert "{issues}" in ReActAgent._REJECTION_NOTICE
@@ -505,7 +505,7 @@ class TestReActVetProfile:
         source = "z = 'ab'.zfill(5)"
 
         assert isinstance(agent._vet(source, new_task(agent)), str)
-        agent.toolbox.allow_attrs(str, ["zfill"])
+        agent.sandbox.allow(None, ["zfill"])
 
         assert isinstance(agent._vet(source, new_task(agent)), Statement)
         assert isinstance(other._vet(source, new_task(other)), str)
@@ -646,7 +646,7 @@ class TestReActExecutionFailure:
             raise KeyboardInterrupt
 
         agent = make_react_agent(["interrupt()"])
-        agent.toolbox.register_tool(interrupt)
+        agent.sandbox.register_tool(interrupt)
 
         with pytest.raises(KeyboardInterrupt):
             agent.invoke({"prompt": "run"})
@@ -711,7 +711,7 @@ class TestReActSyncAsyncParity:
             return 1
 
         agent = make_react_agent(["w = where()", "return w"])
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
 
         assert agent.invoke({"prompt": "run"}).result == 1
         assert seen == [threading.get_ident()]

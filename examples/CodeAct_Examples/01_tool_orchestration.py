@@ -45,7 +45,7 @@ agent = CodeActAgent(
     name="Cafe_Analyst",
     description="Answers questions about the cafe's orders by writing a script.",
     llm_engine=llm_engine,
-    tools=[list_orders, price_of, exchange_rate],
+    sandbox=[list_orders, price_of, exchange_rate],
     rewrite_limit=2,
 )
 

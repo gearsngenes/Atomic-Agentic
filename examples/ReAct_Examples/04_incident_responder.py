@@ -133,7 +133,7 @@ responder = ReActAgent(
     statements_limit=8,
     record_enabled=True,
 )
-responder.toolbox.register_tools([check_service_health, check_dependencies, restart_service, page_oncall])
+responder.sandbox.register_tools([check_service_health, check_dependencies, restart_service, page_oncall])
 
 task = (
     "The service 'checkout-api' is reporting errors. Investigate and resolve the issue if you "

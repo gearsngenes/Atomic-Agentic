@@ -31,7 +31,7 @@ from .core import run_coro_sync
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
-    from ..models.agents.sandbox import SandboxProfile
+    from ..agents.sandbox import Sandbox
 
 __all__ = ["build_namespace", "execute_script"]
 
@@ -78,13 +78,13 @@ def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
     return _Meta("type", (), {})
 
 
-def _make_gates(profile: SandboxProfile) -> tuple[Callable[..., Any], Callable[..., type], type]:
+def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., type], type]:
     """The attribute gate, the class-creation hook and the ``type`` of one namespace; they share its script-class registry."""
-    table = {id(cls): names for cls, names in profile.attr_table.items()}
-    unknown = profile.unknown_attrs
+    table = {id(cls): names for cls, names in sandbox.attr_table.items()}
+    unknown = sandbox.unknown_attrs
     script: dict[int, type] = {}  # classes this script created
     base_types = [
-        value for name in profile.builtins
+        value for name in sandbox.builtins
         if isinstance(value := getattr(builtins, name), type) and value is not type
     ]
 
@@ -232,7 +232,7 @@ def _isolated(value: Any, rebuilt: dict[int, Any]) -> Any:
 
 
 def build_namespace(
-    profile: SandboxProfile,
+    sandbox: Sandbox,
     *,
     tools: Mapping[str, AtomicInvokable],
     context: Mapping[str, Any],
@@ -257,10 +257,10 @@ def build_namespace(
         stdout.write(text.getvalue()[:room])
 
     # 1. The builtins a script can see, plus what its compiled code calls
-    allowed = {name: getattr(builtins, name) for name in profile.builtins}
+    allowed = {name: getattr(builtins, name) for name in sandbox.builtins}
     if "print" in allowed:
         allowed["print"] = script_print
-    attr, build_class, script_type = _make_gates(profile)
+    attr, build_class, script_type = _make_gates(sandbox)
     if "type" in allowed:
         allowed["type"] = script_type
     allowed.update({ATTR_ALIAS: attr, "__build_class__": build_class, "__import__": _guarded_import})

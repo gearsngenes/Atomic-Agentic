@@ -8,21 +8,21 @@ import io
 import pytest
 
 from atomic_agentic.exceptions import BlackboardParseError
-from atomic_agentic.models.agents.sandbox import CODE_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.utils.codeact import render_script_failure, rewrite_script, vet_script
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
 
 
 def vet(source: str, *, tools=(), context=()) -> ast.Module:
-    return vet_script(source, CODE_STRICT, tool_names=tools, context_names=context)
+    return vet_script(source, Sandbox(is_codeact=True), tool_names=tools, context_names=context)
 
 
 def failed_attempt(source: str, *, timeout: float | None = 2, limit: int | None = 2000) -> ScriptAttempt:
     """Run ``source`` for real, so the attempt carries a genuine traceback."""
     out = io.StringIO()
     namespace = build_namespace(
-        CODE_STRICT, tools={}, context={}, stdout=out, stdout_limit=limit, calls=None,
+        Sandbox(is_codeact=True), tools={}, context={}, stdout=out, stdout_limit=limit, calls=None,
     )
     error, line = execute_script(rewrite_script(vet(source)), namespace, timeout)
     assert error is not None

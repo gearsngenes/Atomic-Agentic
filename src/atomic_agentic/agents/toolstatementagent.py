@@ -2,12 +2,12 @@
 ToolStatementAgent: the statement family's shared ancestor.
 
 ``PlanActAgent`` and ``ReActAgent`` both have the model write Python-style
-statements that run against the toolbox. This class owns what is specific to
+statements that run against the sandbox. This class owns what is specific to
 that grammar and nothing else: ``_commit`` (file executed statements, bind
 their targets), ``_namespace`` (the context's current values, the snapshot a
 statement runs against), the failure text of an exhausted regeneration budget
 (``_exhaustion_detail``), and the statement fields of the result
-(``usage_report``, ``failed_call_count``). Everything generic (the toolbox, the
+(``usage_report``, ``failed_call_count``). Everything generic (the sandbox, the
 instructions, the context-name checks, ``_reject_draft``, the task frame) stays
 on ``ToolAgent``.
 
@@ -36,7 +36,7 @@ from ..utils.statements import render_statements
 class ToolStatementAgent(ToolAgent, ABC):
     """
     Abstract base of ``PlanActAgent`` and ``ReActAgent``: a ``ToolAgent`` whose
-    work is Python-style statements run against the toolbox. See the module
+    work is Python-style statements run against the sandbox. See the module
     docstring for what it owns.
 
     - ``_namespace`` and ``_commit``: what a statement runs against, and how
@@ -47,6 +47,8 @@ class ToolStatementAgent(ToolAgent, ABC):
     - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
       on top of ``ToolAgent``'s payload.
     """
+
+    _IS_CODEACT = False
 
     @staticmethod
     def _namespace(task: ToolStatementTask) -> dict[str, Any]:

@@ -16,7 +16,7 @@ from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
-from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask, ToolStatementTask
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, ToolResult
 from ..fake_engines import FakeLLMEngine
@@ -89,7 +89,7 @@ def register_math_tools(agent: PlanActAgent | ReActAgent) -> dict[str, str]:
     """Register add/multiply/join_text/fail_tool and return their tool names --
     each is just the function's own __name__."""
     for tool in (add, multiply, join_text, fail_tool):
-        agent.toolbox.register_tool(tool)
+        agent.sandbox.register_tool(tool)
     return {"add": "add", "multiply": "multiply", "join_text": "join_text", "fail_tool": "fail_tool"}
 
 
@@ -288,7 +288,7 @@ class _StubFamily:
     hooks; a test may reassign them between renders. Listed first in each
     stub's bases so its concrete hooks satisfy the abstract ones."""
 
-    SANDBOX_PROFILE = STATEMENT_STRICT
+    _IS_CODEACT = False
     _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 
     def __init__(

@@ -19,7 +19,7 @@ import pytest
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
-from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
@@ -51,8 +51,8 @@ def sources(batches: list[list[Statement]]) -> list[list[str]]:
 
 
 def run(agent: PlanActAgent, source: str) -> list[Statement]:
-    statements, _ = compile_statements(source, STATEMENT_STRICT, limit=None)
-    return [run_statement(s, {}, agent.toolbox.dispatch_tools) for s in statements]
+    statements, _ = compile_statements(source, Sandbox(), limit=None)
+    return [run_statement(s, {}, agent.sandbox.dispatch_tools) for s in statements]
 
 
 # --------------------------------------------------------------------------- #
@@ -140,9 +140,9 @@ class TestPlanActConstruction:
 
     def test_python_grammar_hooks(self) -> None:
         agent = make_planact_agent([])
-        assert "add" in agent.toolbox and not ("return" in agent.toolbox)
+        assert "add" in agent.sandbox and not ("return" in agent.sandbox)
         with pytest.raises(Exception):
-            agent.toolbox.register_tool(lambda: None, name="len")
+            agent.sandbox.register_tool(lambda: None, name="len")
 
 
 # --------------------------------------------------------------------------- #
@@ -295,7 +295,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = add(1, 1)\nnote('mid')\nb = add(2, 2)"], statement_concurrency_limit=None,
         )
-        agent.toolbox.register_tool(note)
+        agent.sandbox.register_tool(note)
         task = agent.think(new_task(agent))
         assert len(task.pending) == 1 and len(task.pending[0]) == 3
         task = agent.act(task)
@@ -323,7 +323,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
         )
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == ["x", "y"]
 
     def test_limit_one_never_overlaps(self) -> None:
@@ -334,7 +334,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         with pytest.raises(Exception):
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
@@ -348,7 +348,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
         )
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         assert agent.invoke({"prompt": "run"}).result == ["x", "y"]
 
     def test_sync_limit_one_never_overlaps(self) -> None:
@@ -359,7 +359,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         with pytest.raises(Exception):
             agent.invoke({"prompt": "run"})
 
@@ -736,7 +736,7 @@ class TestPlanActFailureAndRepair:
             return 1
 
         agent = make_planact_agent(["w = where()\nreturn w"])
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
         assert agent.invoke({"prompt": "run"}).result == 1
         assert seen == [threading.get_ident()]
 
@@ -752,7 +752,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(
             ["a = where('x')\nb = where('y')\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
         task = agent.think(new_task(agent))
         assert [len(b) for b in task.pending] == [2, 1]
         task = agent.act(task)
@@ -774,7 +774,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(
             ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        agent.toolbox.register_tool(slow_add)
+        agent.sandbox.register_tool(slow_add)
         task = agent.think(new_task(agent))
         assert [len(b) for b in task.pending] == [2, 1]
         task = agent.act(task)
@@ -783,7 +783,7 @@ class TestPlanActFailureAndRepair:
         again = make_planact_agent(
             ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        again.toolbox.register_tool(slow_add)
+        again.sandbox.register_tool(slow_add)
         assert again.invoke({"prompt": "run"}).result == [3, 7]
 
     def test_a_batch_of_one_runs_inline_even_with_a_high_limit(self) -> None:
@@ -794,7 +794,7 @@ class TestPlanActFailureAndRepair:
             return 1
 
         agent = make_planact_agent(["w = where()\nreturn w"], statement_concurrency_limit=4)
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
         agent.invoke({"prompt": "run"})
         assert seen == [threading.get_ident()]
 
@@ -868,7 +868,7 @@ class TestPlanActFailureAndRepair:
             raise KeyboardInterrupt
 
         agent = make_planact_agent(["interrupt()"], replanning_limit=1)
-        agent.toolbox.register_tool(interrupt)
+        agent.sandbox.register_tool(interrupt)
         with pytest.raises(KeyboardInterrupt):
             agent.invoke({"prompt": "run"})
 
@@ -1075,7 +1075,7 @@ class TestPlanActVetProfile:
         source = "z = 'ab'.zfill(5)"
 
         assert isinstance(agent._vet(source, new_task(agent)), str)
-        agent.toolbox.allow_attrs(str, ["zfill"])
+        agent.sandbox.allow(None, ["zfill"])
 
         assert isinstance(agent._vet(source, new_task(agent)), list)
         assert isinstance(other._vet(source, new_task(other)), str)

@@ -54,6 +54,7 @@ from typing import Any, Callable, ClassVar, Mapping, Optional
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..a2a.a2a_client_hub import A2AClientHub
 
+from .sandbox import Sandbox
 from .toolstatementagent import ToolStatementAgent
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -69,7 +70,6 @@ from ..constants.prompts import (
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
-from ..models.agents.sandbox import STATEMENT_STRICT
 from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
@@ -121,7 +121,6 @@ class PlanActAgent(ToolStatementAgent):
     result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
     TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
     _REJECTION_NOTICE = PLAN_REJECTION_NOTICE
-    SANDBOX_PROFILE = STATEMENT_STRICT
 
     def __init__(
         self,
@@ -129,7 +128,7 @@ class PlanActAgent(ToolStatementAgent):
         description: str,
         llm_engine: LLMEngine,
         instructions: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        tools: Optional[list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
+        sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
         inputs_to_context: Iterable[str] | Mapping[str, str] = (),
@@ -170,7 +169,7 @@ class PlanActAgent(ToolStatementAgent):
             response_to_post=response_to_post,
             use_runtime_context=use_runtime_context,
             records_window=records_window,
-            tools=tools,
+            sandbox=sandbox,
             instructions=instructions,
         )
 
@@ -355,7 +354,7 @@ class PlanActAgent(ToolStatementAgent):
         # RULE: a parse error rejects the draft
         try:
             statements, _ = compile_statements(
-                raw_text, self._toolbox.sandbox_profile, limit=None,
+                raw_text, self._sandbox, limit=None,
                 start_ordinal=len(task.completed) + len(task.failed_statements),
             )
         except BlackboardParseError as e:
@@ -366,7 +365,7 @@ class PlanActAgent(ToolStatementAgent):
         readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings, readonly writes and an over-budget plan reject the draft
         issues = check_statements(
-            statements, self._toolbox, frozenset(task.context), readonly, remaining,
+            statements, self._sandbox, frozenset(task.context), readonly, remaining,
         )
         if issues:
             return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
@@ -400,7 +399,7 @@ class PlanActAgent(ToolStatementAgent):
 
         batch = task.pending.pop(0)  # STATE
         namespace = self._namespace(task)
-        tools = self._toolbox.dispatch_tools
+        tools = self._sandbox.dispatch_tools
         # RULE: every statement of the batch runs even if one fails (a step's
         # Exception is already a failed step); results stay in batch order
         if len(batch) == 1:
@@ -425,7 +424,7 @@ class PlanActAgent(ToolStatementAgent):
 
         batch = task.pending.pop(0)  # STATE
         namespace = self._namespace(task)
-        tools = self._toolbox.dispatch_tools
+        tools = self._sandbox.dispatch_tools
         results = list(await asyncio.gather(
             *(async_run_statement(statement, namespace, tools) for statement in batch)
         ))

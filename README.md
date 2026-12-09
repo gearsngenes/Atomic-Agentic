@@ -283,7 +283,7 @@ agent = PlanActAgent(
     name="planner",
     description="Plans and solves tasks using tools.",
     llm_engine=engine,
-    tools=[add, multiply],
+    sandbox=[add, multiply],
 )
 
 result = agent.invoke({"prompt": "Compute (6*7) + 5. Return only the number."})
@@ -320,7 +320,7 @@ agent = ReActAgent(
     name="reactor",
     description="Solves tasks one statement at a time, using tools.",
     llm_engine=engine,
-    tools=[add],
+    sandbox=[add],
     statements_limit=10,
 )
 
@@ -355,7 +355,7 @@ agent = CodeActAgent(
     name="coder",
     description="Solves tasks by writing a script.",
     llm_engine=OpenAIEngine(model="gpt-4.1-mini"),
-    tools=[price_of],
+    sandbox=[price_of],
     rewrite_limit=2,
 )
 
@@ -375,7 +375,7 @@ Conversation variables are available to the script by name, as copies. After a
 successful run, the script's data variables are written back to the names the
 conversation already holds (read-only ones excepted). To reuse a class the model
 wrote, hold its name in context and register its attributes with
-`agent.toolbox.allow_attrs`. See `examples/CodeAct_Examples/`.
+`agent.sandbox.allow_attrs`. See `examples/CodeAct_Examples/`.
 
 ### Limits
 
@@ -537,11 +537,11 @@ names all follow Python's own rule, so one name works the same everywhere:
 - Not a Python keyword (`class`, `return`, ...) and not `__debug__`. Soft keywords such as `match` and `type` are fine.
 - NFKC-normalized: encodings of the same name are unified (a decomposed Telugu vowel sign, fullwidth letters). Names are never transliterated, and never stripped, so a padded name is rejected.
 - `_x`, `__x__` and `state` are legal.
-- Hub names and A2A remote names follow the same rule. Lookups by name (conversations, toolbox tools, A2A skills, input keys) match any NFKC-equivalent spelling.
+- Hub names and A2A remote names follow the same rule. Lookups by name (conversations, sandbox tools, A2A skills, input keys) match any NFKC-equivalent spelling.
 - An MCP tool's `remote_name` stays the server's raw spelling (not normalized); a padded one is rejected.
 - A remote tool whose name is not a valid identifier (`get-weather`) is rejected at registration with an error that names it; leave it out with the hub's `exclude_names`.
 
-A few kinds add their own limits: a toolbox tool name may not be one of the
+A few kinds add their own limits: a sandbox tool name may not be one of the
 parser's sentinel names (`py_builtin`, `__attr__`), a `_SUB_`-prefixed name or
 any real Python builtin; a parameter may not be named
 `return_atomic_result_object`; a context variable may not start with

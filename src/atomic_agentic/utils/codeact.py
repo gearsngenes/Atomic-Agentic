@@ -32,7 +32,7 @@ from ..exceptions import BlackboardParseError
 from .script import attr_name_possible
 
 if TYPE_CHECKING:
-    from ..models.agents.sandbox import SandboxProfile
+    from ..agents.sandbox import Sandbox
     from ..models.agents.script_models import ScriptAttempt
 
 __all__ = ["vet_script", "rewrite_script", "render_script_failure"]
@@ -72,7 +72,7 @@ def _reads_in_pattern(node: ast.AST) -> bool:
 
 def vet_script(
     source: str,
-    profile: SandboxProfile,
+    sandbox: Sandbox,
     *,
     tool_names: Iterable[str],
     context_names: Iterable[str],
@@ -99,7 +99,7 @@ def vet_script(
         node.attr for node in nodes
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
-    known_names = defined.union(profile.builtins, tool_names, context_names, {"__name__"})
+    known_names = defined.union(sandbox.builtins, tool_names, context_names, {"__name__"})
     known_attrs = defined | assigned_attrs | {"__name__"}  # a class's name is readable
 
     # 3. Check each node
@@ -120,7 +120,7 @@ def vet_script(
         elif (
             isinstance(node, ast.Attribute)
             and node.attr not in known_attrs
-            and not attr_name_possible(node.attr, profile)
+            and not attr_name_possible(node.attr, sandbox)
         ):
             text = f"attribute {node.attr!r} is {SANDBOX_REFUSAL}."
         else:

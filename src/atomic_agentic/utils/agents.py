@@ -322,7 +322,7 @@ def resolve_statement_args(
 
 def check_call_bindings(
     statements: Sequence[Statement],
-    toolbox: Mapping[str, AtomicInvokable],
+    tools: Mapping[str, AtomicInvokable],
 ) -> list[str]:
     """
     Dry bind: catch argument-shape mistakes at plan time. For each tool step
@@ -339,7 +339,7 @@ def check_call_bindings(
     issues: list[str] = []
     for statement in statements:
         for step in statement.steps:
-            if step.kind != "tool" or step.tool not in toolbox:
+            if step.kind != "tool" or step.tool not in tools:
                 continue
             if KWARGS_UNPACK_KEY in step.kwargs or any(
                 isinstance(arg, ast.Starred) for arg in step.args
@@ -347,7 +347,7 @@ def check_call_bindings(
                 continue
             try:
                 # framework-internal: the same positional/keyword binding as AtomicInvokable.__call__
-                toolbox[step.tool]._args_kwargs_to_dict(
+                tools[step.tool]._args_kwargs_to_dict(
                     *([None] * len(step.args)), **{key: None for key in step.kwargs}
                 )
             except TypeError as e:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pprint import pformat
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +23,8 @@ from ..models.agents.context import ContextVariable
 from ..models.agents.thoughts import QAThought
 
 if TYPE_CHECKING:
-    from ..models.agents.sandbox import SandboxProfile
+    from ..agents.sandbox import Sandbox
+    from ..invokables.atomic_invokable import AtomicInvokable
 
 __all__ = [
     "stringify_value",
@@ -32,6 +33,7 @@ __all__ = [
     "render_context_entries",
     "render_task_block",
     "render_qa_thoughts",
+    "render_tools",
     "render_sandbox",
 ]
 
@@ -201,23 +203,47 @@ def render_qa_thoughts(thoughts: Sequence[QAThought]) -> str:
     return "\n---\n".join(f"Q: {t.question}\nA: {t.answer}" for t in thoughts)
 
 
-def render_sandbox(
-    profile: SandboxProfile, tools_text: str, preamble: str = SANDBOX_PREAMBLE,
-) -> str:
+def _render_docstring_block(description: str) -> str:
     """
-    The body of the ``PYTHON SANDBOX`` frame, from ``profile`` and the toolbox's rendered tool text.
+    ``description`` as a 4-space-indented triple-quoted block. A single-line
+    description closes on the same line; a multi-line one continues indented
+    (blank lines left bare) with the closing triple-quote on its own indented line.
+    """
+    lines = description.splitlines() or [""]
+    if len(lines) == 1:
+        return f'    """{lines[0]}"""'
+
+    continuation = "\n".join(f"    {line}" if line.strip() else line for line in lines[1:])
+    return f'    """{lines[0]}\n{continuation}\n    """'
+
+
+def render_tools(tools: Iterable[AtomicInvokable]) -> str:
+    """
+    Every tool for prompt injection, one block per tool (its ``signature``
+    line plus an indented triple-quoted description), joined by a ``---``
+    line; no tools renders ``""``. Every name is bare, never dotted.
+    """
+    return "\n---\n".join(
+        f"{tool.signature}\n{_render_docstring_block(tool.description)}" for tool in tools
+    )
+
+
+def render_sandbox(sandbox: Sandbox, preamble: str = SANDBOX_PREAMBLE) -> str:
+    """
+    The body of the ``PYTHON SANDBOX`` frame, from ``sandbox`` and its rendered tools.
 
     1. ``preamble``.
-    2. Builtins: ``SANDBOX_BUILTINS`` with ``profile.builtins`` sorted and comma-joined, or ``SANDBOX_NO_BUILTINS``.
-    3. Tools: ``SANDBOX_TOOLS`` (``TOOLS_PREAMBLE`` + ``tools_text``), or ``SANDBOX_NO_TOOLS`` when ``tools_text`` is empty.
-    4. Attributes: one ``Type: a, b`` line per ``profile.attr_table`` entry (table order, names sorted; ``bool`` skipped when its set equals ``int``'s), then ``SANDBOX_UNKNOWN_ATTRS`` when ``profile.unknown_attrs`` is non-empty; no lines at all: ``SANDBOX_NO_ATTRS``.
+    2. Builtins: ``SANDBOX_BUILTINS`` with ``sandbox.builtins`` sorted and comma-joined, or ``SANDBOX_NO_BUILTINS``.
+    3. Tools: ``SANDBOX_TOOLS`` (``TOOLS_PREAMBLE`` + the ``render_tools`` text), or ``SANDBOX_NO_TOOLS`` when there are none.
+    4. Attributes: one ``Type: a, b`` line per ``sandbox.attr_table`` entry (table order, names sorted; ``bool`` skipped when its set equals ``int``'s), then ``SANDBOX_UNKNOWN_ATTRS`` when ``sandbox.unknown_attrs`` is non-empty; no lines at all: ``SANDBOX_NO_ATTRS``.
     5. The four parts joined by a blank line.
 
     Pure text; no elision here (the caller frames it with ``frame_content``).
     """
-    table = profile.attr_table
-    if profile.builtins:
-        builtins_part = SANDBOX_BUILTINS.format(names=", ".join(sorted(profile.builtins)))
+    table = sandbox.attr_table
+    tools_text = render_tools(sandbox.values())
+    if sandbox.builtins:
+        builtins_part = SANDBOX_BUILTINS.format(names=", ".join(sorted(sandbox.builtins)))
     else:
         builtins_part = SANDBOX_NO_BUILTINS
 
@@ -231,8 +257,8 @@ def render_sandbox(
         for owner, names in table.items()
         if not (owner is bool and names == table.get(int))  # shares int's set
     ]
-    if profile.unknown_attrs:
-        lines.append(SANDBOX_UNKNOWN_ATTRS.format(names=", ".join(sorted(profile.unknown_attrs))))
+    if sandbox.unknown_attrs:
+        lines.append(SANDBOX_UNKNOWN_ATTRS.format(names=", ".join(sorted(sandbox.unknown_attrs))))
     attrs_part = SANDBOX_ATTRS.format(lines="\n".join(lines)) if lines else SANDBOX_NO_ATTRS
 
     return "\n\n".join((preamble, builtins_part, tools_part, attrs_part))

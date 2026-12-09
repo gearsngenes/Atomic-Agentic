@@ -2,7 +2,7 @@
 ToolAgent: shared ancestor for every tool-registering Agent family.
 
 Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: the tool
-registry (a ``ToolBox`` on ``agent.toolbox``), the optional user-defined
+registry and level settings (a ``Sandbox`` on ``agent.sandbox``), the optional user-defined
 ``instructions``, the one execution knob common to every grammar
 (``regeneration_limit``; each family owns its own budget), the
 lifecycle helper every family uses (``_reject_draft``, with the
@@ -45,7 +45,6 @@ from collections.abc import Iterable
 from .base import Agent
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import ContextVariable
-from ..models.agents.sandbox import SandboxProfile
 from ..models.agents.tasks import AgentTask, ToolAgentTask
 from ..exceptions import AgentInvocationError, ToolAgentError
 from ..constants.agents import TASK_RESULT_PREFIX
@@ -62,7 +61,7 @@ from ..models.results.agents import ToolAgentResult
 from ..utils.core import find_non_data
 from ..utils.rendering import frame_content, render_sandbox
 from ..utils.script import script_context_clashes, script_reserved_context_names
-from .toolbox import ToolBox
+from .sandbox import Sandbox
 
 
 class ToolAgent(Agent, ABC):
@@ -73,15 +72,15 @@ class ToolAgent(Agent, ABC):
 
     What this class owns:
 
-    - The tool registry: a ``ToolBox`` (``agents/toolbox.py``) seeded from
-      ``tools`` at construction and exposed as the read-only ``toolbox``
-      property; every registry call goes through it
-      (``agent.toolbox.register_tool(...)``, ``name in agent.toolbox``). Tools
-      are keyed by ``name``, never the dotted ``full_name``; the box rejects
-      names a statement could never reach. The box also holds the family's
-      sandbox profile (the class variable ``SANDBOX_PROFILE``) and swaps in
-      changed copies through its own mutators; the class profile is never
-      mutated.
+    - The tools and the limits on what a script may do: a ``Sandbox``
+      (``agents/sandbox.py``), built from the ``sandbox`` argument (a
+      ``Sandbox``, or a tool list that builds a default one for the family's
+      ``_IS_CODEACT`` flag) and exposed as the ``sandbox`` property, which has
+      a setter that refuses a non-``Sandbox`` or a flag mismatch. Every
+      registry call goes through it (``agent.sandbox.register_tool(...)``,
+      ``name in agent.sandbox``). Tools are keyed by ``name``, never the dotted
+      ``full_name``. One ``Sandbox`` may be given to several agents; they then
+      share its tools and settings.
     - ``instructions`` (construction-time only, read-only property returning
       the instructions invokable or ``None``): standing user guidance rendered once per
       invoke into ``task.instructions`` and placed after the tools frame inside
@@ -100,8 +99,8 @@ class ToolAgent(Agent, ABC):
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
-      (``_render_tools()``: generated from the toolbox's sandbox profile and
-      its tool list by ``render_sandbox``), then the framed user instructions.
+      (``_render_tools()``: generated from the sandbox's settings and
+      tool list by ``render_sandbox``), then the framed user instructions.
     - ``to_dict()`` diagnostics for the above.
 
     What it does not own: any ``think``/``act`` body, any draft loop, or
@@ -132,12 +131,10 @@ class ToolAgent(Agent, ABC):
     #: What the model is told when a draft is rejected; each family sets it
     #: from ``constants/prompts.py``. ``{issues}`` is filled by ``_reject_draft``.
     _REJECTION_NOTICE: ClassVar[str]
-    #: The sandbox level (the builtins and attribute names a statement may use).
+    #: Which constant tables the agent's sandbox reads (``Sandbox.is_codeact``).
     #: A concrete family must set it; there is no default, so an omission
-    #: surfaces as an ``AttributeError`` when the toolbox is built. Shared by
-    #: every agent of the class and never mutated: ``agent.toolbox`` swaps in
-    #: changed copies of it.
-    SANDBOX_PROFILE: ClassVar[SandboxProfile]
+    #: surfaces as an ``AttributeError`` when the sandbox is built.
+    _IS_CODEACT: ClassVar[bool]
     #: Opening text of the ``PYTHON SANDBOX`` frame.
     _SANDBOX_PREAMBLE: ClassVar[str] = SANDBOX_PREAMBLE
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
@@ -148,7 +145,7 @@ class ToolAgent(Agent, ABC):
         description: str,
         llm_engine: LLMEngine,
         instructions: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        tools: Optional[list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
+        sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
         inputs_to_context: Iterable[str] | Mapping[str, str] = (),
@@ -177,9 +174,12 @@ class ToolAgent(Agent, ABC):
             whitespace-only string raises ``ValueError``. Rendered once per
             invoke in the pre stage. Frozen at construction -- read-only via
             the ``instructions`` property.
-        tools : list | None
-            Construction-time convenience: seeds the agent's ``toolbox`` (a duplicate name raises)
-            if given.
+        sandbox : Sandbox | list | None
+            A ``Sandbox`` is used as is (its ``is_codeact`` must match the
+            family's, else ``ValueError``; sharing one between agents shares its
+            tools and settings). A tool list builds a default sandbox for the
+            family and registers the tools (a duplicate name raises); ``None``
+            builds an empty one.
         pre_invoke, post_invoke, inputs_to_context, response_to_context,
             response_to_post, use_runtime_context, record_enabled,
             records_window
@@ -214,7 +214,7 @@ class ToolAgent(Agent, ABC):
             records_window=records_window,
         )
 
-        self._toolbox = ToolBox(self.SANDBOX_PROFILE, tools)  # a duplicate name in the seed batch raises
+        self.sandbox = sandbox if isinstance(sandbox, Sandbox) else Sandbox(sandbox, is_codeact=self._IS_CODEACT)
 
         if type(regeneration_limit) is not int or regeneration_limit < 0:
             raise ToolAgentError(
@@ -234,10 +234,25 @@ class ToolAgent(Agent, ABC):
         return self._regeneration_limit
 
     @property
-    def toolbox(self) -> ToolBox:
-        """The agent's tool registry: register, remove and look up tools here
-        (``agent.toolbox.register_tool(...)``, ``name in agent.toolbox``)."""
-        return self._toolbox
+    def sandbox(self) -> Sandbox:
+        """The agent's sandbox: register, remove and look up tools here
+        (``agent.sandbox.register_tool(...)``, ``name in agent.sandbox``) and
+        set the levels. Shared if one object is given to several agents."""
+        return self._sandbox
+
+    @sandbox.setter
+    def sandbox(self, value: Sandbox) -> None:
+        """Swap the sandbox: not a ``Sandbox`` is a ``TypeError``, an
+        ``is_codeact`` that differs from the family's a ``ValueError``. A run in
+        progress keeps the sandbox it started with."""
+        if not isinstance(value, Sandbox):
+            raise TypeError(f"{type(self).__name__}.{self.name}: sandbox must be a Sandbox, got {type(value).__name__}.")
+        if value.is_codeact != self._IS_CODEACT:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: sandbox.is_codeact is {value.is_codeact}, "
+                f"but this agent needs {self._IS_CODEACT}."
+            )
+        self._sandbox = value
 
     @property
     def instructions(self) -> Optional[AtomicInvokable]:
@@ -357,13 +372,10 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     def _render_tools(self) -> str:
         """
-        The ``PYTHON SANDBOX`` body, regenerated on every call from the toolbox's
-        sandbox profile and tool rendering, so a profile mutator changes the next
-        prompt.
+        The ``PYTHON SANDBOX`` body, regenerated on every call from the sandbox,
+        so a setting change shows in the next prompt.
         """
-        return render_sandbox(
-            self._toolbox.sandbox_profile, self._toolbox.render(), self._SANDBOX_PREAMBLE,
-        )
+        return render_sandbox(self._sandbox, self._SANDBOX_PREAMBLE)
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
         """
@@ -475,7 +487,7 @@ class ToolAgent(Agent, ABC):
             task.context[name] = ContextVariable(
                 name=name, value=value, readonly=True, preview_limit=0
             )
-        clashes = script_context_clashes(task.context, self._toolbox)
+        clashes = script_context_clashes(task.context, self._sandbox)
         if clashes:
             raise AgentInvocationError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
@@ -547,6 +559,6 @@ class ToolAgent(Agent, ABC):
             "instructions": (
                 None if self._instructions is None else self._instructions.to_dict()
             ),
-            "toolbox": self._toolbox.to_dict(),
+            "sandbox": self._sandbox.to_dict(),
         })
         return d

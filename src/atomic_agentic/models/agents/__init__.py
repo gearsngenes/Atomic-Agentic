@@ -12,7 +12,6 @@ from .statement_models import Statement, Step
 from .script_models import ScriptAttempt
 from .context import ContextVariable
 from .thoughts import QAThought
-from .sandbox import SandboxProfile, STATEMENT_STRICT, CODE_STRICT
 from .tasks import (
     AgentTask,
     ToolAgentTask,
@@ -50,7 +49,4 @@ __all__ = [
     "PlanAskTask",
     "SelfAskTask",
     "QAThought",
-    "SandboxProfile",
-    "STATEMENT_STRICT",
-    "CODE_STRICT",
 ]

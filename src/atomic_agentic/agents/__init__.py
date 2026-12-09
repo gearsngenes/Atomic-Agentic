@@ -4,6 +4,7 @@ from .toolagent import ToolAgent
 from .toolstatementagent import ToolStatementAgent
 from .react import ReActAgent
 from .codeact import CodeActAgent
+from .sandbox import Sandbox
 from .thinking import ThinkingAgent
 from .scratchpad import ScratchpadAgent
 from .planact import PlanActAgent
@@ -16,6 +17,7 @@ __all__ = ["Agent",
            "ToolStatementAgent",
            "ReActAgent",
            "CodeActAgent",
+    "Sandbox",
            "ThinkingAgent",
            "ScratchpadAgent",
            "PlanActAgent",

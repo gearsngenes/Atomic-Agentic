@@ -24,7 +24,7 @@ BASE_URL = f"http://{HOST}:{PORT}"
 
 # Plain functions are converted with to_tool on the fly here -- A2AtomicExecutor requires
 # real AtomicInvokable instances (calls .to_agent_card() directly, no
-# to_tool step of its own), unlike agent.toolbox.register_tools which normalizes a
+# to_tool step of its own), unlike agent.sandbox.register_tools which normalizes a
 # bare callable itself. A subset of the math tools is exposed, picked for
 # parameter variety: two floats (add, multiply), one float (sqrt), and a
 # sequence of floats (mean). They live in three separate lists, so all three

@@ -87,10 +87,10 @@ class TestRealHubRegistrationNaming:
         hub = MCPClientHub(sys.executable, "stdio", args=[_FIXTURE_SERVER], name="fx")
         try:
             agent = make_stub_tool_agent()
-            agent.toolbox.register_tools([hub])
-            assert "fx_echo" in agent.toolbox
-            assert "echo" not in agent.toolbox
-            assert dict(agent.toolbox)["fx_echo"].remote_name == "echo"
+            agent.sandbox.register_tools([hub])
+            assert "fx_echo" in agent.sandbox
+            assert "echo" not in agent.sandbox
+            assert dict(agent.sandbox)["fx_echo"].remote_name == "echo"
         finally:
             hub.close()
 
@@ -98,8 +98,8 @@ class TestRealHubRegistrationNaming:
         hub = MCPClientHub(sys.executable, "stdio", args=[_FIXTURE_SERVER])
         try:
             agent = make_stub_tool_agent()
-            agent.toolbox.register_tools([hub])
-            assert "echo" in agent.toolbox
+            agent.sandbox.register_tools([hub])
+            assert "echo" in agent.sandbox
         finally:
             hub.close()
 
@@ -108,9 +108,9 @@ class TestRealHubRegistrationNaming:
         hub_b = MCPClientHub(sys.executable, "stdio", args=[_FIXTURE_SERVER], name="b")
         try:
             agent = make_stub_tool_agent()
-            agent.toolbox.register_tools([hub_a, hub_b])
-            assert "a_echo" in agent.toolbox
-            assert "b_echo" in agent.toolbox
+            agent.sandbox.register_tools([hub_a, hub_b])
+            assert "a_echo" in agent.sandbox
+            assert "b_echo" in agent.sandbox
         finally:
             hub_a.close()
             hub_b.close()
@@ -121,7 +121,7 @@ class TestRealHubRegistrationNaming:
         try:
             agent = make_stub_tool_agent()
             with pytest.raises(ToolRegistrationError):
-                agent.toolbox.register_tools([hub_a, hub_b])
+                agent.sandbox.register_tools([hub_a, hub_b])
         finally:
             hub_a.close()
             hub_b.close()

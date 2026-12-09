@@ -11,7 +11,7 @@ from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
 from atomic_agentic.exceptions import AgentInvocationError, ToolAgentError
 from atomic_agentic.models.agents.records import AgentRecord
-from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.utils.statements import compile_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
@@ -31,8 +31,8 @@ def _new_task(agent: ToolAgent, prompt: str = "next", **extra_inputs: Any) -> An
 
 def _statement(source: str, agent: ToolAgent) -> Any:
     """Compile one statement and run it against the agent's own tools."""
-    statement = compile_statements(source, STATEMENT_STRICT, limit=1)[0][0]
-    return run_statement(statement, {}, agent.toolbox.dispatch_tools)
+    statement = compile_statements(source, Sandbox(), limit=1)[0][0]
+    return run_statement(statement, {}, agent.sandbox.dispatch_tools)
 
 
 class TestToolStatementAgentContract:
@@ -66,13 +66,13 @@ class TestNamespace:
 
 class TestSeedTask:
     def test_a_context_name_that_is_a_registered_tool_id_is_rejected(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add], inputs_to_context={"prompt": "add"})
+        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": "add"})
 
         with pytest.raises(AgentInvocationError, match="add"):
             _new_task(agent)
 
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add], inputs_to_context={"prompt": "add"})
+        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": "add"})
 
         with pytest.raises(AgentInvocationError, match=r"\['add'\] are also registered tool ids"):
             _new_task(agent)
@@ -81,19 +81,19 @@ class TestSeedTask:
         "name", ["__attr__", "py_builtin", "__result__", "__builtins__", "len", "id", "input", "_SUB_0", "_SUB_x"]
     )
     def test_a_reserved_context_name_is_rejected(self, name: str) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add], inputs_to_context={"prompt": name})
+        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": name})
 
         with pytest.raises(AgentInvocationError, match="are reserved"):
             _new_task(agent)
 
     @pytest.mark.parametrize("name", ["_hidden", "__random_name__"])
     def test_a_non_reserved_context_name_is_allowed(self, name: str) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add], inputs_to_context={"prompt": name})
+        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": name})
 
         _new_task(agent)
 
     def test_task_result_seeding_still_happens_before_the_clash_check(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         agent.get_conversation().commit(
             AgentRecord(user_prompt="q", generated_response="earlier", run_id="run-0"), {}
         )
@@ -111,7 +111,7 @@ class TestExhaustionDetail:
         assert agent._exhaustion_detail(_new_task(agent)) == ""
 
     def test_renders_the_round_failures(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
         task.round_failures.append(_statement("x = add(1, 'a', 3)", agent))
 
@@ -121,7 +121,7 @@ class TestExhaustionDetail:
         assert "x = add(1, 'a', 3)" in detail
 
     def test_the_exhaustion_message_ends_with_the_detail_after_the_feedback(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add], regeneration_limit=0)
+        agent = make_stub_tool_statement_agent(sandbox=[add], regeneration_limit=0)
         task = _new_task(agent)
         task.round_failures.append(_statement("x = add(1, 'a', 3)", agent))
 
@@ -143,7 +143,7 @@ class TestExhaustionDetail:
 
 class TestCommit:
     def test_success_is_filed_and_its_target_bound(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
 
         failed = agent._commit(task, [_statement("x = add(1, 2)", agent)])
@@ -154,7 +154,7 @@ class TestCommit:
         assert task.changed_context == {"x"}
 
     def test_failure_is_filed_and_returned_without_binding(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
 
         failed = agent._commit(task, [_statement("x = add(1, 'a', 3)", agent)])
@@ -165,7 +165,7 @@ class TestCommit:
         assert "x" not in task.context
 
     def test_a_bare_call_value_is_discarded(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
 
         agent._commit(task, [_statement("add(1, 2)", agent)])
@@ -175,7 +175,7 @@ class TestCommit:
         assert not any(name.startswith("__r") for name in task.context)
 
     def test_a_batch_binds_every_success_even_when_another_failed(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
         results = [
             _statement("a = add(1, 2)", agent),
@@ -191,7 +191,7 @@ class TestCommit:
         assert task.changed_context == {"a", "c"}
 
     def test_writes_the_context_once_per_commit(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
         calls: list[dict[str, Any]] = []
         original = agent._write_context
@@ -218,7 +218,7 @@ class TestCommitRefusesNonData:
         assert task.completed == [] and task.changed_context == set()
 
     def test_the_other_successes_of_the_batch_still_bind(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
 
         failed = agent._commit(
@@ -272,7 +272,7 @@ class TestCommitRefusesNonData:
 
 class TestResultPayload:
     def test_a_completed_and_a_failed_statement_fill_the_statement_fields(self) -> None:
-        agent = make_stub_tool_statement_agent(tools=[add])
+        agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
         agent._commit(task, [_statement("a = add(1, 2)", agent), _statement("b = add(1, 'x', 3)", agent)])
         task.regenerations_used = 2

@@ -32,9 +32,9 @@ orchestrator = ReActAgent(
     
 )
 
-orchestrator.toolbox.register_tools(BASIC_MATH_TOOLS)
-orchestrator.toolbox.register_tools(CONSOLE_TOOLS)
-orchestrator.toolbox.register_tools(EXPONENT_TOOLS)  # power/sqrt -- the task below needs both
+orchestrator.sandbox.register_tools(BASIC_MATH_TOOLS)
+orchestrator.sandbox.register_tools(CONSOLE_TOOLS)
+orchestrator.sandbox.register_tools(EXPONENT_TOOLS)  # power/sqrt -- the task below needs both
 
 # A fixed value the model may reference as PI: a readonly context variable
 # on the agent's conversation.

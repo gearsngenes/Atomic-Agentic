@@ -14,7 +14,7 @@ from atomic_agentic.agents import CodeActAgent, PlanActAgent
 from atomic_agentic.exceptions import AgentInvocationError, ScriptTimeoutError, ToolAgentError
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.models.agents.records import CodeActAgentRecord
-from atomic_agentic.models.agents.sandbox import CODE_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.results.agents import CodeActAgentResult
 
 from ..fake_engines import FakeLLMEngine
@@ -52,7 +52,7 @@ def make(*scripts: str, tools: list[Any] | None = None, **kwargs: Any) -> CodeAc
         name="coder",
         description="CodeAct agent under test.",
         llm_engine=RecordingEngine([fence(s) for s in scripts]),
-        tools=[price_of] if tools is None else tools,
+        sandbox=[price_of] if tools is None else tools,
         **kwargs,
     )
 
@@ -78,7 +78,7 @@ class TestSurface:
 
         assert not CodeActAgent.__abstractmethods__
         assert (agent.rewrite_limit, agent.timeout, agent.stdout_hint_limit, agent.trace_tool_calls) == (0, 30, 2000, True)
-        assert agent.toolbox.sandbox_profile is CODE_STRICT
+        assert agent.sandbox.is_codeact is True
 
     @pytest.mark.parametrize(
         ("setting", "value"),
@@ -274,7 +274,7 @@ class TestContext:
         remember(agent, ContextVariable(name="Cart", value=None))
         agent.invoke({"prompt": "go"})
 
-        agent.toolbox.allow_attrs(held(agent)["Cart"], ["total"])
+        agent.sandbox.allow(held(agent)["Cart"], ["total"])
 
         assert agent.invoke({"prompt": "go"}).result == 6
 

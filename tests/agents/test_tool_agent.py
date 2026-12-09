@@ -8,8 +8,8 @@ import pytest
 
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.agents.toolagent import ToolAgent
-from atomic_agentic.agents.toolbox import ToolBox
-from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
+from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
@@ -29,7 +29,7 @@ from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import INSTRUCTIONS_PRECEDENCE
-from atomic_agentic.utils.rendering import frame_content, render_sandbox
+from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
 from atomic_agentic.utils.statements import check_statements, compile_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
@@ -159,9 +159,9 @@ class TestToolAgentConstruction:
         assert not hasattr(StubToolAgent, "tool_concurrency_limit")
 
     def test_tools_construction_kwarg_registers_via_register_tools(self) -> None:
-        agent = make_stub_tool_agent(tools=[add, multiply])
-        assert "add" in agent.toolbox
-        assert "multiply" in agent.toolbox
+        agent = make_stub_tool_agent(sandbox=[add, multiply])
+        assert "add" in agent.sandbox
+        assert "multiply" in agent.sandbox
 
     @pytest.mark.parametrize(
         "kwarg",
@@ -337,78 +337,78 @@ class TestToolRegistration:
     def test_register_callable_adds_tool_under_bare_name(self) -> None:
         agent = make_stub_tool_agent()
 
-        registered = agent.toolbox.register_tool(add)
+        registered = agent.sandbox.register_tool(add)
 
         assert registered is True
-        assert "add" in agent.toolbox
-        assert agent.toolbox["add"].invoke({"x": 1, "y": 2}).result == 3
+        assert "add" in agent.sandbox
+        assert agent.sandbox["add"].invoke({"x": 1, "y": 2}).result == 3
 
     def test_register_tool_instance_stores_directly_not_rewrapped(self) -> None:
         agent = make_stub_tool_agent()
         tool = Tool(function=add, name="adder", description="Add values.")
 
-        registered = agent.toolbox.register_tool(tool)
+        registered = agent.sandbox.register_tool(tool)
 
         assert registered is True
-        assert agent.toolbox["adder"] is tool
+        assert agent.sandbox["adder"] is tool
 
     def test_register_renamed_tool_uses_its_name_as_the_key(self) -> None:
         agent = make_stub_tool_agent()
 
-        agent.toolbox.register_tool(Tool(function=add, name="plus", description="Adds."))
+        agent.sandbox.register_tool(Tool(function=add, name="plus", description="Adds."))
 
-        assert "plus" in agent.toolbox
-        assert "add" not in agent.toolbox
+        assert "plus" in agent.sandbox
+        assert "add" not in agent.sandbox
 
     def test_register_duplicate_raises_by_default(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
         with pytest.raises(ToolRegistrationError, match="already registered"):
-            agent.toolbox.register_tool(add)
+            agent.sandbox.register_tool(add)
 
     def test_register_duplicate_skip_returns_false_and_keeps_original(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(Tool(function=add, name="calc", description="Adds."))
+        agent.sandbox.register_tool(Tool(function=add, name="calc", description="Adds."))
 
-        result = agent.toolbox.register_tool(
+        result = agent.sandbox.register_tool(
             Tool(function=multiply, name="calc", description="Multiplies."),
             name_collision_policy="skip",
         )
 
         assert result is False
-        assert agent.toolbox["calc"].invoke({"x": 2, "y": 3}).result == 5
+        assert agent.sandbox["calc"].invoke({"x": 2, "y": 3}).result == 5
 
     def test_register_duplicate_replace_replaces_tool(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(Tool(function=add, name="calc", description="Adds."))
+        agent.sandbox.register_tool(Tool(function=add, name="calc", description="Adds."))
 
-        result = agent.toolbox.register_tool(
+        result = agent.sandbox.register_tool(
             Tool(function=multiply, name="calc", description="Multiplies."),
             name_collision_policy="replace",
         )
 
         assert result is True
-        assert agent.toolbox["calc"].invoke({"x": 3, "y": 4}).result == 12
+        assert agent.sandbox["calc"].invoke({"x": 3, "y": 4}).result == 12
 
     def test_register_invalid_collision_policy_raises(self) -> None:
         agent = make_stub_tool_agent()
 
         with pytest.raises(ToolRegistrationError, match="name_collision_policy"):
-            agent.toolbox.register_tool(add, name_collision_policy="bogus")  # type: ignore[arg-type]
+            agent.sandbox.register_tool(add, name_collision_policy="bogus")  # type: ignore[arg-type]
 
     def test_register_unsupported_type_raises_naturally(self) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(ToolDefinitionError, match="unsupported"):
-            agent.toolbox.register_tool(42)  # type: ignore[arg-type]
+            agent.sandbox.register_tool(42)  # type: ignore[arg-type]
 
     def test_register_tool_name_and_description_rename_through_a_wrapper(self) -> None:
         agent = make_stub_tool_agent()
         original = Tool(function=add, name="add", description="Adds.")
 
-        assert agent.toolbox.register_tool(original, name="plus", description="Plus.") is True
+        assert agent.sandbox.register_tool(original, name="plus", description="Plus.") is True
 
-        wrapper = agent.toolbox["plus"]
+        wrapper = agent.sandbox["plus"]
         assert wrapper is not original
         assert wrapper.description == "Plus."
         assert original.name == "add"
@@ -416,98 +416,96 @@ class TestToolRegistration:
     def test_register_tool_keeps_an_invokable_as_is_without_overrides(self) -> None:
         agent = make_stub_tool_agent()
         original = Tool(function=add, name="add", description="Adds.")
-        agent.toolbox.register_tool(original)
-        assert agent.toolbox["add"] is original
+        agent.sandbox.register_tool(original)
+        assert agent.sandbox["add"] is original
 
     def test_register_tools_conversion_failure_is_unwrapped_and_leaves_toolbox_alone(self) -> None:
         agent = make_stub_tool_agent()
-        before = set(agent.toolbox)
+        before = set(agent.sandbox)
         with pytest.raises(ToolDefinitionError):
-            agent.toolbox.register_tools([add, 42])  # type: ignore[list-item]
-        assert set(agent.toolbox) == before
+            agent.sandbox.register_tools([add, 42])  # type: ignore[list-item]
+        assert set(agent.sandbox) == before
 
     def test_register_tools_keeps_caller_order(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tools([multiply, add])
-        names = list(agent.toolbox)
+        agent.sandbox.register_tools([multiply, add])
+        names = list(agent.sandbox)
         assert names.index("multiply") < names.index("add")
 
     def test_an_unknown_tool_is_a_key_error_on_the_toolbox(self) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(KeyError):
-            agent.toolbox["missing"]
+            agent.sandbox["missing"]
 
     def test_remove_tool_returns_true_then_false(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
-        assert agent.toolbox.remove_tool("add") is True
-        assert agent.toolbox.remove_tool("add") is False
+        assert agent.sandbox.remove_tool("add") is True
+        assert agent.sandbox.remove_tool("add") is False
 
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
     def test_names_a_statement_could_never_reach_are_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(ToolRegistrationError):
-            agent.toolbox.register_tool(Tool(function=add, name=name, description="Adds."))
-        assert name not in agent.toolbox
+            agent.sandbox.register_tool(Tool(function=add, name=name, description="Adds."))
+        assert name not in agent.sandbox
 
     @pytest.mark.parametrize("name", ["for", "class", "lambda", "while"])
     def test_a_python_keyword_name_is_rejected(self, name: str) -> None:
-        # The invokable name door rejects a keyword before any toolbox sees the tool.
+        # The invokable name door rejects a keyword before any sandbox sees the tool.
         agent = make_stub_tool_agent()
         with pytest.raises(ValueError, match="keyword"):
-            agent.toolbox.register_tool(Tool(function=add, name=name, description="Adds."))
-        assert name not in agent.toolbox
+            agent.sandbox.register_tool(Tool(function=add, name=name, description="Adds."))
+        assert name not in agent.sandbox
 
     def test_a_keyword_name_is_rejected_before_register_tools_and_the_constructor(self) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(ValueError, match="keyword"):
-            agent.toolbox.register_tools([Tool(function=add, name="while", description="Adds.")])
+            agent.sandbox.register_tools([Tool(function=add, name="while", description="Adds.")])
         with pytest.raises(ValueError, match="keyword"):
-            make_stub_tool_agent(tools=[Tool(function=add, name="import", description="Adds.")])
+            make_stub_tool_agent(sandbox=[Tool(function=add, name="import", description="Adds.")])
 
-    def test_constructor_tools_seed_the_toolbox_and_a_duplicate_seed_raises(self) -> None:
-        agent = make_stub_tool_agent(tools=[add, multiply])
-        assert list(agent.toolbox) == ["add", "multiply"]
+    def test_a_constructor_tool_list_seeds_the_sandbox_and_a_duplicate_seed_raises(self) -> None:
+        agent = make_stub_tool_agent(sandbox=[add, multiply])
+        assert list(agent.sandbox) == ["add", "multiply"]
 
         with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
-            make_stub_tool_agent(tools=[add, add])
+            make_stub_tool_agent(sandbox=[add, add])
 
-    def test_toolbox_property_is_the_agents_registry(self) -> None:
-        agent = make_stub_tool_agent(tools=[add])
+    def test_sandbox_property_is_the_agents_registry(self) -> None:
+        agent = make_stub_tool_agent(sandbox=[add])
 
-        assert isinstance(agent.toolbox, ToolBox)
-        assert agent.toolbox is agent.toolbox and "add" in agent.toolbox
-        with pytest.raises(AttributeError):
-            agent.toolbox = ToolBox(STATEMENT_STRICT)  # type: ignore[misc]
+        assert isinstance(agent.sandbox, Sandbox)
+        assert agent.sandbox is agent.sandbox and "add" in agent.sandbox
 
     def test_list_tools_returns_shallow_copy(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
-        snapshot = dict(agent.toolbox)
+        snapshot = dict(agent.sandbox)
         snapshot.clear()
 
-        assert "add" in agent.toolbox
+        assert "add" in agent.sandbox
 
     def test_get_tool_returns_atomic_invokable(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
-        assert isinstance(agent.toolbox["add"], AtomicInvokable)
+        agent.sandbox.register_tool(add)
+        assert isinstance(agent.sandbox["add"], AtomicInvokable)
 
     def test_tools_context_lists_registered_tools(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
-        context = agent.toolbox.render()
+        context = render_tools(agent.sandbox.values())
 
         assert "add(" in context
 
     def test_tools_context_renders_the_tools_own_name(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(Tool(function=add, name="plus", description="Adds."))
+        agent.sandbox.register_tool(Tool(function=add, name="plus", description="Adds."))
 
-        context = agent.toolbox.render()
+        context = render_tools(agent.sandbox.values())
 
         assert "plus(" in context
         assert "add(" not in context
@@ -515,16 +513,16 @@ class TestToolRegistration:
     def test_register_tools_batch_registers_callables_under_bare_names(self) -> None:
         agent = make_stub_tool_agent()
 
-        result = agent.toolbox.register_tools([add, multiply])
+        result = agent.sandbox.register_tools([add, multiply])
 
         assert result is True
-        assert "add" in agent.toolbox
-        assert "multiply" in agent.toolbox
+        assert "add" in agent.sandbox
+        assert "multiply" in agent.sandbox
 
     def test_register_tools_intra_batch_duplicate_raises(self) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
-            agent.toolbox.register_tools([add, add])
+            agent.sandbox.register_tools([add, add])
 
     @pytest.mark.parametrize("policy", ["raise", "skip", "replace"])
     def test_register_tools_same_named_proxies_in_one_batch_raise(self, policy: str) -> None:
@@ -532,44 +530,44 @@ class TestToolRegistration:
         hubs = [FakeA2AClientHub(), FakeA2AClientHub()]
 
         with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
-            agent.toolbox.register_tools(hubs, name_collision_policy=policy)  # type: ignore[arg-type]
+            agent.sandbox.register_tools(hubs, name_collision_policy=policy)  # type: ignore[arg-type]
 
     def test_register_tools_skip_mode_excludes_existing_from_outcome(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
-        result = agent.toolbox.register_tools([add, multiply], name_collision_policy="skip")
+        result = agent.sandbox.register_tools([add, multiply], name_collision_policy="skip")
 
         assert result is False
-        assert "multiply" in agent.toolbox
+        assert "multiply" in agent.sandbox
 
     def test_register_tools_replace_mode_overwrites_existing(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(Tool(function=add, name="calc", description="Adds."))
+        agent.sandbox.register_tool(Tool(function=add, name="calc", description="Adds."))
 
-        result = agent.toolbox.register_tools(
+        result = agent.sandbox.register_tools(
             [Tool(function=multiply, name="calc", description="Multiplies.")],
             name_collision_policy="replace",
         )
 
         assert result is True
-        assert agent.toolbox["calc"].invoke({"x": 3, "y": 4}).result == 12
+        assert agent.sandbox["calc"].invoke({"x": 3, "y": 4}).result == 12
 
     def test_register_tools_mixed_invokables_and_callables(self) -> None:
         agent = make_stub_tool_agent()
         tool = Tool(function=multiply, name="mult", description="Mult.")
 
-        agent.toolbox.register_tools([add, tool])
+        agent.sandbox.register_tools([add, tool])
 
-        assert "add" in agent.toolbox
-        assert "mult" in agent.toolbox
+        assert "add" in agent.sandbox
+        assert "mult" in agent.sandbox
 
     def test_register_tools_raise_mode_rejects_existing_toolbox_entry(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
         with pytest.raises(ToolRegistrationError, match="already registered"):
-            agent.toolbox.register_tools([add])
+            agent.sandbox.register_tools([add])
 
 
 # --------------------------------------------------------------------------- #
@@ -592,12 +590,12 @@ class TestA2AHubRegistration:
             }
         )
 
-        agent.toolbox.register_tools([hub])
+        agent.sandbox.register_tools([hub])
 
-        assert "add" in agent.toolbox
-        assert "multiply" in agent.toolbox
-        assert "send_parts" in agent.toolbox
-        assert set(agent.toolbox) == {"add", "multiply", "send_parts"}
+        assert "add" in agent.sandbox
+        assert "multiply" in agent.sandbox
+        assert "send_parts" in agent.sandbox
+        assert set(agent.sandbox) == {"add", "multiply", "send_parts"}
 
     def test_register_tools_hub_include_names_filters_skills_only(self) -> None:
         """include_names is a hub-construction-time filter on
@@ -611,20 +609,20 @@ class TestA2AHubRegistration:
             include_names=["add"],
         )
 
-        agent.toolbox.register_tools([hub])
+        agent.sandbox.register_tools([hub])
 
-        assert "add" in agent.toolbox
-        assert "multiply" not in agent.toolbox
-        assert "send_parts" in agent.toolbox
+        assert "add" in agent.sandbox
+        assert "multiply" not in agent.sandbox
+        assert "send_parts" in agent.sandbox
 
     def test_register_tools_a2a_hub_zero_skills_still_registers_generic(self) -> None:
         agent = make_stub_tool_agent()
         hub = FakeA2AClientHub(skills={})
 
-        agent.toolbox.register_tools([hub])
+        agent.sandbox.register_tools([hub])
 
-        assert "send_parts" in agent.toolbox
-        assert "add" not in agent.toolbox
+        assert "send_parts" in agent.sandbox
+        assert "add" not in agent.sandbox
 
     def test_a2a_hub_include_names_empty_list_raises_at_construction(self) -> None:
         with pytest.raises(ValueError):
@@ -634,8 +632,8 @@ class TestA2AHubRegistration:
         agent = make_stub_tool_agent()
         hub = FakeA2AClientHub()
 
-        agent.toolbox.register_tools([hub])
-        tool = agent.toolbox["add"]
+        agent.sandbox.register_tools([hub])
+        tool = agent.sandbox["add"]
 
         assert tool.invoke({"a": 3, "b": 4}).result == 17
         assert hub.skill_calls == [("add", {"a": 3, "b": 4})]
@@ -650,32 +648,32 @@ class TestFamilyToolInstructions:
         assert isinstance(cls.TOOL_INSTRUCTIONS, str)
         assert cls.TOOL_INSTRUCTIONS
 
-    def test_the_base_renders_the_sandbox_from_the_profile_and_tool_list(self) -> None:
+    def test_the_base_renders_the_sandbox_from_its_settings_and_tool_list(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
         assert agent._render_tools() == (
-            render_sandbox(agent.toolbox.sandbox_profile, agent.toolbox.render())
+            render_sandbox(agent.sandbox)
         )
 
 
 class TestSystemMessageRendering:
     def test_default_tools_body_is_the_sandbox_render(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
         assert agent._render_tools() == (
-            render_sandbox(agent.toolbox.sandbox_profile, agent.toolbox.render())
+            render_sandbox(agent.sandbox)
         )
 
     def test_contract_and_tools_are_framed_in_order(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
         task = agent.create_task({"prompt": "p"})
 
         content = agent._render_system_message(task)[0]["content"]
 
-        tools_body = render_sandbox(agent.toolbox.sandbox_profile, agent.toolbox.render())
+        tools_body = render_sandbox(agent.sandbox)
         expected = "\n\n".join(
             [
                 frame_content("You are a stub.", "TOOL-CALLING INSTRUCTIONS"),
@@ -740,31 +738,31 @@ class TestSystemMessageRendering:
 
     def test_sandbox_body_is_framed_as_python_sandbox(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
         task = agent.create_task({"prompt": "p"})
 
         content = agent._render_system_message(task)[0]["content"]
 
         expected = frame_content(
-            render_sandbox(agent.toolbox.sandbox_profile, agent.toolbox.render()),
+            render_sandbox(agent.sandbox),
             "PYTHON SANDBOX",
         )
         assert expected in content
 
-    def test_profile_mutators_change_this_agents_next_render_only(self) -> None:
+    def test_level_changes_alter_this_agents_next_render_only(self) -> None:
         agent = make_stub_tool_agent()
         other = make_stub_tool_agent()
         before = agent._render_tools()
 
-        agent.toolbox.revoke_builtins(["print"])
-        agent.toolbox.allow_attrs(str, ["zfill"])
-        agent.toolbox.allow_builtins(["vars"])
+        agent.sandbox.builtin_level = "file"
+        agent.sandbox.attr_level = "read_only"
+        agent.sandbox.allow(None, ["zfill"])
 
         after = agent._render_tools()
         assert after != before
-        assert "vars" in after.split("# BUILTINS")[1].split("# TOOLS")[0]
-        assert "zfill" in after
-        assert "print" not in after.split("# BUILTINS")[1].split("# TOOLS")[0]
+        assert "open" in after.split("# BUILTINS")[1].split("# TOOLS")[0]
+        assert "append" not in after
+        assert "Other values: zfill" in after
         assert other._render_tools() == before
 
     def test_empty_tool_list_leaves_no_blank_run_in_the_tools_frame(self) -> None:
@@ -780,7 +778,7 @@ class TestSystemMessageRendering:
             return ""
 
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(evil)
+        agent.sandbox.register_tool(evil)
         task = agent.create_task({"prompt": "p"})
 
         content = agent._render_system_message(task)[0]["content"]
@@ -1058,9 +1056,9 @@ class TestContextNamesAcrossDoors:
         assert list(task.context) == [COMP]
         assert task.context[COMP].value == "from-input"
 
-        statements, _ = compile_statements(f"answer = {DEC}", STATEMENT_STRICT, limit=1)
+        statements, _ = compile_statements(f"answer = {DEC}", Sandbox(), limit=1)
         issues = check_statements(
-            statements, agent.toolbox, frozenset(task.context), frozenset()
+            statements, agent.sandbox, frozenset(task.context), frozenset()
         )
         assert issues == []
 
@@ -1146,67 +1144,97 @@ class TestToolAgentToDict:
         for removed in ("tool_calls_limit", "fail_fast", "tool_concurrency_limit"):
             assert removed not in d
 
-    def test_to_dict_includes_the_toolbox_snapshot(self) -> None:
+    def test_to_dict_includes_the_sandbox_snapshot(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(add)
+        agent.sandbox.register_tool(add)
 
         d = agent.to_dict()
 
-        assert set(d["toolbox"]["tools"]) == {"add"}
+        assert set(d["sandbox"]["tools"]) == {"add"}
 
     def test_to_dict_has_no_constants_key(self) -> None:
         assert "constants" not in make_stub_tool_agent().to_dict()
 
 
-class TestSandboxProfile:
-    def test_a_subclass_without_a_profile_fails_when_the_toolbox_is_built(self) -> None:
-        namespace: dict[str, Any] = {hook: (lambda self, task: task) for hook in _HOOKS}
-        no_profile = type(ToolAgent)("_NoProfile", (ToolAgent,), namespace)
+class TestSandboxArgument:
+    def test_none_and_a_list_build_a_default_sandbox_for_the_family(self) -> None:
+        assert len(make_stub_tool_agent().sandbox) == 0
+        assert make_stub_tool_agent().sandbox.is_codeact is False
+        assert (make_stub_tool_agent().sandbox.builtin_level, make_stub_tool_agent().sandbox.attr_level) == (
+            "standard", "read_mutate",
+        )
 
-        with pytest.raises(AttributeError, match="SANDBOX_PROFILE"):
-            no_profile(name="a", description="d", llm_engine=FakeLLMEngine([]))
+    def test_a_sandbox_is_used_as_is(self) -> None:
+        box = Sandbox([add])
 
-    def test_both_families_use_the_statement_level(self) -> None:
-        assert PlanActAgent.SANDBOX_PROFILE is STATEMENT_STRICT
-        assert ReActAgent.SANDBOX_PROFILE is STATEMENT_STRICT
+        assert make_stub_tool_agent(sandbox=box).sandbox is box
 
-    def test_the_toolbox_starts_with_the_class_profile(self) -> None:
-        assert make_stub_tool_agent().toolbox.sandbox_profile is StubToolAgent.SANDBOX_PROFILE
-
-    def test_a_mutation_stays_on_that_agents_toolbox(self) -> None:
-        first, second = make_stub_tool_agent(), make_stub_tool_agent()
-
-        first.toolbox.revoke_builtins(["print"])
-
-        assert "print" not in first.toolbox.sandbox_profile.builtins
-        assert "print" in second.toolbox.sandbox_profile.builtins
-        assert "print" in StubToolAgent.SANDBOX_PROFILE.builtins
-
-    def test_to_dict_reports_the_profile_and_follows_a_mutation(self) -> None:
+    def test_a_flag_mismatch_raises_on_the_constructor_and_the_setter(self) -> None:
+        with pytest.raises(ValueError, match="is_codeact"):
+            make_stub_tool_agent(sandbox=Sandbox(is_codeact=True))
         agent = make_stub_tool_agent()
-        assert agent.to_dict()["toolbox"]["sandbox_profile"] == STATEMENT_STRICT.to_dict()
+        with pytest.raises(ValueError, match="is_codeact"):
+            agent.sandbox = Sandbox(is_codeact=True)
 
-        agent.toolbox.allow_builtins(["vars"])
+    def test_the_setter_rejects_a_non_sandbox_and_a_valid_swap_takes_effect(self) -> None:
+        agent = make_stub_tool_agent(sandbox=[add])
+        with pytest.raises(TypeError, match="Sandbox"):
+            agent.sandbox = [add]  # type: ignore[assignment]
 
-        assert "vars" in agent.to_dict()["toolbox"]["sandbox_profile"]["builtins"]
+        replacement = Sandbox([multiply])
+        agent.sandbox = replacement
 
-    def test_each_agent_has_its_own_gates_and_a_mutation_reaches_only_its_own(self) -> None:
+        assert agent.sandbox is replacement and "multiply" in agent._render_tools()
+
+    def test_two_agents_given_one_sandbox_share_its_registry_and_settings(self) -> None:
+        box = Sandbox()
+        first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
+
+        first.sandbox.register_tool(add)
+        second.sandbox.attr_level = "none"
+
+        assert "add" in second.sandbox and first.sandbox.attr_level == "none"
+
+    def test_a_default_sandbox_is_never_shared_between_agents(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        assert first.toolbox.dispatch_tools[ATTR_ALIAS] is not second.toolbox.dispatch_tools[ATTR_ALIAS]
-        assert first.toolbox.dispatch_tools[PY_BUILTIN_ALIAS] is not second.toolbox.dispatch_tools[PY_BUILTIN_ALIAS]
+        assert first.sandbox is not second.sandbox
 
-        before = first.toolbox.dispatch_tools[ATTR_ALIAS]
-        first.toolbox.allow_attrs(str, ["zfill"])
-        assert first.toolbox.dispatch_tools[ATTR_ALIAS] is not before  # rebuilt with the new profile
+        first.sandbox.builtin_level = "none"
+
+        assert second.sandbox.builtin_level == "standard"
+        assert first.sandbox.dispatch_tools[ATTR_ALIAS] is not second.sandbox.dispatch_tools[ATTR_ALIAS]
+        assert first.sandbox.dispatch_tools[PY_BUILTIN_ALIAS] is not second.sandbox.dispatch_tools[PY_BUILTIN_ALIAS]
+
+    def test_a_subclass_without_the_flag_fails_when_the_sandbox_is_built(self) -> None:
+        namespace: dict[str, Any] = {hook: (lambda self, task: task) for hook in _HOOKS}
+        no_flag = type(ToolAgent)("_NoFlag", (ToolAgent,), namespace)
+
+        with pytest.raises(AttributeError, match="_IS_CODEACT"):
+            no_flag(name="a", description="d", llm_engine=FakeLLMEngine([]))
+
+    def test_the_families_set_the_flag(self) -> None:
+        assert PlanActAgent._IS_CODEACT is False and ReActAgent._IS_CODEACT is False
+
+    def test_to_dict_reports_the_sandbox_and_follows_a_change(self) -> None:
+        agent = make_stub_tool_agent()
+        assert agent.to_dict()["sandbox"]["builtin_level"] == "standard"
+        assert "toolbox" not in agent.to_dict()
+
+        agent.sandbox.builtin_level = "file"
+
+        assert agent.to_dict()["sandbox"]["builtin_level"] == "file"
+
+    def test_a_change_reaches_only_its_own_gates_end_to_end(self) -> None:
+        first, second = make_stub_tool_agent(), make_stub_tool_agent()
+        first.sandbox.allow(None, ["zfill"])
         source = "r = 'ab'.zfill(5)"
 
-        statement = compile_statements(source, first.toolbox.sandbox_profile, limit=1)[0][0]
-        assert run_statement(statement, {}, first.toolbox.dispatch_tools).steps[-1].value == "000ab"
-        with pytest.raises(BlackboardParseError):
-            compile_statements(source, second.toolbox.sandbox_profile, limit=1)
-        # a statement parsed for `first` is still refused at run time by `second`'s own gate
-        failed = run_statement(statement, {}, second.toolbox.dispatch_tools)
+        statement = compile_statements(source, first.sandbox, limit=1)[0][0]
+        failed = run_statement(statement, {}, first.sandbox.dispatch_tools)
+        # 'ab' is a str, which has its own table entry: zfill is refused at run time either way
         assert failed.steps[-1].error is not None
+        with pytest.raises(BlackboardParseError):
+            compile_statements(source, second.sandbox, limit=1)
 
 
 class TestRejectDraft:
@@ -1293,13 +1321,13 @@ class TestResultClassWiring:
 
 
 class TestRegistrationKeyIsToolName:
-    """Stage 4 Pass 4: aliases are gone; the toolbox key is always ``tool.name``."""
+    """Stage 4 Pass 4: aliases are gone; the sandbox key is always ``tool.name``."""
 
     def test_registration_apis_signatures_and_keyword_only_policy(self) -> None:
         import inspect
 
-        register_tool = inspect.signature(ToolBox.register_tool).parameters
-        register_tools = inspect.signature(ToolBox.register_tools).parameters
+        register_tool = inspect.signature(Sandbox.register_tool).parameters
+        register_tools = inspect.signature(Sandbox.register_tools).parameters
 
         assert list(register_tool) == ["self", "tool", "name", "description", "name_collision_policy"]
         assert register_tool["name_collision_policy"].kind is inspect.Parameter.KEYWORD_ONLY
@@ -1313,19 +1341,19 @@ class TestRegistrationKeyIsToolName:
                 return x + y
 
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tool(Calculator().total)
+        agent.sandbox.register_tool(Calculator().total)
 
-        tool = agent.toolbox["total"]
+        tool = agent.sandbox["total"]
         assert "Add two numbers." in tool.description
         assert [p.name for p in tool.parameters] == ["x", "y"]
         assert tool.invoke({"x": 2, "y": 3}).result == 5
 
     def test_the_toolbox_key_is_always_the_tool_name(self) -> None:
         agent = make_stub_tool_agent()
-        agent.toolbox.register_tools([Tool(function=add, name="plus", description="Adds."), multiply])
+        agent.sandbox.register_tools([Tool(function=add, name="plus", description="Adds."), multiply])
 
-        assert set(agent.toolbox) == {"plus", "multiply"}
-        assert all(key == tool.name for key, tool in dict(agent.toolbox).items())
+        assert set(agent.sandbox) == {"plus", "multiply"}
+        assert all(key == tool.name for key, tool in dict(agent.sandbox).items())
 
     @pytest.mark.parametrize(
         "agent_cls", ["ToolAgent", "PlanActAgent", "ReActAgent"]

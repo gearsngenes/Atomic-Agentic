@@ -5,17 +5,15 @@ allowed to reach."""
 from __future__ import annotations
 
 import builtins
-import dataclasses
 from typing import Any
 
 import pytest
 
-from atomic_agentic.agents.toolbox import ToolBox
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.tools import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.prompts import SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolInvocationError
-from atomic_agentic.models.agents.sandbox import STATEMENT_STRICT
 
 
 class _Node:
@@ -30,8 +28,8 @@ class _Node:
         return obj
 
 
-_DEFAULT_ATTR_GATE = make_attr_gate(STATEMENT_STRICT)
-_DEFAULT_BUILTIN_GATE = make_builtin_gate(STATEMENT_STRICT)
+_DEFAULT_ATTR_GATE = make_attr_gate(Sandbox())
+_DEFAULT_BUILTIN_GATE = make_builtin_gate(Sandbox())
 
 
 def _attr_on(gate: Any, target: Any, method: str, *args: Any, **kwargs: Any) -> Any:
@@ -112,8 +110,8 @@ class TestAttrCallTool:
         assert items == [(1, "a"), (2, "b")]
 
     def test_method_with_a_keyword_named_obj_dispatches(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
-        box.allow_attrs(_Node, ["attach"])
+        box = Sandbox()
+        box.allow(_Node, ["attach"])
 
         assert _attr_on(box.dispatch_tools[ATTR_ALIAS], _Node(), "attach", obj=5) == 5
 
@@ -179,58 +177,61 @@ class _MyDict(dict):
         return "extra"
 
 
-def _attr_gate(box: ToolBox) -> Any:
+def _attr_gate(box: Sandbox) -> Any:
     return box.dispatch_tools[ATTR_ALIAS]
 
 
-def _builtin_gate(box: ToolBox) -> Any:
+def _builtin_gate(box: Sandbox) -> Any:
     return box.dispatch_tools[PY_BUILTIN_ALIAS]
 
 
-class TestGatesFollowTheToolBoxProfile:
-    def test_a_revoked_builtin_is_refused_by_the_toolbox_gate(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
+class TestGatesFollowTheSandboxSettings:
+    def test_a_lowered_builtin_level_is_refused_by_the_gate(self) -> None:
+        box = Sandbox()
         assert _builtin_on(_builtin_gate(box), "len", [1]) == 1
 
-        box.revoke_builtins(["len"])
+        box.builtin_level = "none"
 
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
             _builtin_on(_builtin_gate(box), "len", [1])
 
-    def test_an_added_builtin_works_through_the_toolbox_gate(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
+    def test_a_raised_builtin_level_works_through_the_gate(self, tmp_path) -> None:
+        path = tmp_path / "f.txt"
+        path.write_text("hi")
+        box = Sandbox()
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
-            _builtin_on(_builtin_gate(box), "vars", _Plain())
+            _builtin_on(_builtin_gate(box), "open", str(path))
 
-        box.allow_builtins(["vars"])
+        box.builtin_level = "file"
 
-        assert _builtin_on(_builtin_gate(box), "vars", _Plain()) == {}
+        with _builtin_on(_builtin_gate(box), "open", str(path)) as handle:
+            assert handle.read() == "hi"
 
-    def test_a_method_added_is_per_toolbox(self) -> None:
-        box, other = ToolBox(STATEMENT_STRICT), ToolBox(STATEMENT_STRICT)
+    def test_a_method_added_is_per_sandbox(self) -> None:
+        box, other = Sandbox(), Sandbox()
 
-        box.allow_attrs(str, ["zfill"])
+        box.allow(_Point, ["move"])
 
-        assert _attr_on(_attr_gate(box), "ab", "zfill", 5) == "000ab"
+        assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
-            _attr_on(_attr_gate(other), "ab", "zfill", 5)
+            _attr_on(_attr_gate(other), _Point(), "move")
 
-    def test_a_gate_is_a_snapshot_of_the_profile_it_was_built_from(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
+    def test_a_gate_is_a_snapshot_of_the_settings_it_was_built_from(self) -> None:
+        box = Sandbox()
         before = _attr_gate(box)
 
-        box.allow_attrs(str, ["zfill"])
+        box.allow(_Point, ["move"])
 
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
-            _attr_on(before, "ab", "zfill", 5)
-        assert _attr_on(_attr_gate(box), "ab", "zfill", 5) == "000ab"
+            _attr_on(before, _Point(), "move")
+        assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
 
     def test_the_unknown_box_allows_a_listed_name_off_the_class(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
+        box = Sandbox()
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
             _attr_on(_attr_gate(box), _Plain(), "state")
 
-        box.allow_attrs(None, ["state"])
+        box.allow(None, ["state"])
         value = _Plain()
         value.state = lambda: "instance"  # type: ignore[method-assign]
         gate = _attr_gate(box)
@@ -240,17 +241,17 @@ class TestGatesFollowTheToolBoxProfile:
             _attr_on(gate, value, "other")
 
     def test_a_method_that_exists_only_through_getattr_is_not_found_in_the_box(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
-        box.allow_attrs(None, ["run"])
+        box = Sandbox()
+        box.allow(None, ["run"])
 
         with pytest.raises(ToolInvocationError):
             _attr_on(_attr_gate(box), _Proxy(), "run")
 
     def test_a_subclass_entry_replaces_its_parents(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
+        box = Sandbox()
         assert _attr_on(_attr_gate(box), _MyDict(a=1), "get", "a") == 1
 
-        box.allow_attrs(_MyDict, ["extra"])
+        box.allow(_MyDict, ["extra"])
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
@@ -258,18 +259,18 @@ class TestGatesFollowTheToolBoxProfile:
             _attr_on(gate, _MyDict(a=1), "get", "a")
 
     def test_a_subclass_entry_composed_from_the_parents_keeps_both(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
-        box.allow_attrs(_MyDict, [*box.sandbox_profile.attr_table[dict], "extra"])
+        box = Sandbox()
+        box.allow(_MyDict, [*box.attr_table[dict], "extra"])
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
         assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
 
     def test_revoking_a_subclass_entry_restores_inheritance(self) -> None:
-        box = ToolBox(STATEMENT_STRICT)
-        box.allow_attrs(_MyDict, ["extra"])
+        box = Sandbox()
+        box.allow(_MyDict, ["extra"])
 
-        box.revoke_attrs(_MyDict)
+        box.revoke(_MyDict)
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
@@ -295,8 +296,10 @@ class _SubPoint(_Point):
 
 
 def _read_gate(extra: dict | None = None) -> Any:
-    profile = dataclasses.replace(STATEMENT_STRICT, extra_attrs=extra or {})
-    return make_attr_gate(profile)
+    box = Sandbox()
+    for owner, names in (extra or {}).items():
+        box.allow(owner, names)
+    return make_attr_gate(box)
 
 
 def _read(gate: Any, target: Any, name: str) -> Any:
@@ -338,7 +341,7 @@ class TestAttrGateRead:
             _read(_read_gate(), _Point(), "x")
 
     def test_a_method_read_returns_the_callable(self) -> None:
-        gate = _read_gate({str: frozenset({"upper"})})
+        gate = _read_gate()
 
         assert _read(gate, "abc", "upper")() == "ABC"
 
@@ -381,7 +384,7 @@ class TestAttrGateCallVersusRead:
 
 @pytest.mark.parametrize("cls", [int, str, Exception, type])
 def test_type_of_a_class_is_refused(cls: type) -> None:
-    with pytest.raises(ToolInvocationError, match="type\(\) of a class"):
+    with pytest.raises(ToolInvocationError, match=r"type\(\) of a class"):
         _DEFAULT_BUILTIN_GATE.invoke(_DEFAULT_BUILTIN_GATE._args_kwargs_to_dict("type", (cls,), {}))
 
 

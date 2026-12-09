@@ -25,6 +25,7 @@ from collections.abc import Iterable
 from types import CodeType
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
+from .sandbox import Sandbox
 from .toolagent import ToolAgent
 from ..a2a import A2AClientHub
 from ..constants.agents import SCRIPT_RESULT_NAME
@@ -41,7 +42,6 @@ from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..models.agents.records import CodeActAgentRecord, LLMRecord
-from ..models.agents.sandbox import CODE_STRICT
 from ..models.agents.script_models import ScriptAttempt
 from ..models.agents.statement_models import Step
 from ..models.agents.tasks import CodeActTask
@@ -78,7 +78,7 @@ class CodeActAgent(ToolAgent):
 
     _TASK_CLS = CodeActTask
     result_cls: ClassVar[type[CodeActAgentResult]] = CodeActAgentResult
-    SANDBOX_PROFILE = CODE_STRICT
+    _IS_CODEACT = True
     TOOL_INSTRUCTIONS = CODEACT_PROMPT
     _REJECTION_NOTICE = CODEACT_REJECTION_NOTICE
     _SANDBOX_PREAMBLE = CODEACT_SANDBOX_PREAMBLE
@@ -89,7 +89,7 @@ class CodeActAgent(ToolAgent):
         description: str,
         llm_engine: LLMEngine,
         instructions: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        tools: Optional[list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
+        sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
         inputs_to_context: Iterable[str] | Mapping[str, str] = (),
@@ -111,7 +111,7 @@ class CodeActAgent(ToolAgent):
             description=description,
             llm_engine=llm_engine,
             instructions=instructions,
-            tools=tools,
+            sandbox=sandbox,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,
@@ -279,8 +279,8 @@ class CodeActAgent(ToolAgent):
         source = strip_code_fence(raw_text)  # not stripped further: indentation matters
         try:
             tree = vet_script(
-                source, self._toolbox.sandbox_profile,
-                tool_names=self._toolbox, context_names=task.context,
+                source, self._sandbox,
+                tool_names=self._sandbox, context_names=task.context,
             )
         except BlackboardParseError as e:
             return str(e)
@@ -314,8 +314,8 @@ class CodeActAgent(ToolAgent):
         stdout = io.StringIO()
         calls: Optional[list[Step]] = [] if self._trace_tool_calls else None
         namespace = build_namespace(
-            self._toolbox.sandbox_profile,
-            tools=self._toolbox,
+            self._sandbox,
+            tools=self._sandbox,
             context={name: variable.value for name, variable in task.context.items()},
             stdout=stdout,
             stdout_limit=self._stdout_hint_limit,
@@ -356,7 +356,7 @@ class CodeActAgent(ToolAgent):
             for name, value in namespace.items()
             if not (name.startswith("__") and name.endswith("__"))
             and name not in reserved
-            and name not in self._toolbox
+            and name not in self._sandbox
             and find_non_data(value) is None
         }
         self._write_context(task, bound, create=True)

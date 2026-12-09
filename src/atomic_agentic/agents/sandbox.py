@@ -1,8 +1,8 @@
 """
 Sandbox: the tools a ``ToolAgent`` can call and what a script run by it may do.
 
-One mutable object per agent (or shared by several; sharing shares the tool
-registry). It holds:
+One mutable object per agent, or one given to several agents (the registry
+and the settings are then shared). It holds:
 
 - the tools, keyed by each tool's own ``name`` (never the dotted ``full_name``),
   as a read-only ``Mapping`` of name to ``AtomicInvokable``; ``register_tool`` /
@@ -29,9 +29,10 @@ construction.
 from __future__ import annotations
 
 import inspect
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from types import MappingProxyType
-from typing import Any, ClassVar, Literal, Optional
+from typing import Any, Literal, Optional
 
 from ..a2a import A2AClientHub
 from ..adapters import to_tool, to_tools
@@ -48,45 +49,13 @@ from ..constants.sandbox import (
 from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
-from ..utils.core import normalize_name_key
+from ..utils.core import normalize_name_key, validate_name
 from ..utils.script import check_script_tool_name
 from .tools import make_attr_gate, make_builtin_gate
 
 __all__ = ["Sandbox"]
 
 _ToolSource = AtomicInvokable | Callable | MCPClientHub | A2AClientHub
-
-
-def _name_set(value: Iterable[str], label: str) -> frozenset[str]:
-    """Normalize a collection of names to a frozenset; each must be a ``str`` identifier not starting with ``_``."""
-    if isinstance(value, (str, bytes)):
-        raise TypeError(f"{label} must be an iterable of names, not a bare {type(value).__name__}.")
-    try:
-        members = list(value)
-    except TypeError:
-        raise TypeError(f"{label} must be an iterable of names, got {type(value).__name__}.") from None
-    for name in members:
-        if not isinstance(name, str):
-            raise TypeError(f"{label} names must be str, got {type(name).__name__}: {name!r}.")
-        if not name.isidentifier():
-            raise ValueError(f"{label}: {name!r} is not an identifier.")
-        if name.startswith("_"):
-            raise ValueError(f"{label}: {name!r} starts with '_' and can never be allowed.")
-    return frozenset(members)
-
-
-def _has_attribute(owner: type, name: str) -> bool:
-    """A class attribute of ``owner`` or a field annotated anywhere along its MRO."""
-    return hasattr(owner, name) or any(name in inspect.get_annotations(base) for base in owner.__mro__)
-
-
-def _type_label(owner: type | None) -> str:
-    """A snapshot key: ``"None"`` for the box, the bare qualname for a builtin type, else ``module.qualname``."""
-    if owner is None:
-        return "None"
-    if owner.__module__ == "builtins":
-        return owner.__qualname__
-    return f"{owner.__module__}.{owner.__qualname__}"
 
 
 def _check_level(value: str, levels: tuple[str, ...], label: str) -> str:
@@ -100,8 +69,6 @@ def _check_level(value: str, levels: tuple[str, ...], label: str) -> str:
 
 class Sandbox(Mapping[str, AtomicInvokable]):
     """Tools plus the level settings that bound a script. Lookups match any NFKC-equivalent spelling. See the module docstring."""
-
-    _COLLISION_POLICIES: ClassVar[tuple[str, ...]] = ("raise", "skip", "replace")
 
     def __init__(
         self,
@@ -185,55 +152,41 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         or the raw remote name for an unnamed hub). Conversion errors propagate
         unwrapped.
 
-        1. Convert the whole batch (hubs expanded).
-        2. Check every candidate name with ``check_script_tool_name``.
-        3. A duplicate name inside the batch raises, whatever the policy.
-        4. Against the existing tools: ``"raise"`` raises, ``"skip"`` leaves the
+        1. Check the policy and convert the whole batch (hubs expanded).
+        2. Check every name with ``check_script_tool_name``; a duplicate name
+           inside the batch raises, whatever the policy.
+        3. Against the existing tools: ``"raise"`` raises, ``"skip"`` leaves the
            existing tool and reports it, ``"replace"`` overwrites.
-        5. Only then is the box mutated, so a failing batch changes nothing.
+        4. Only then is the registry mutated, so a failing batch changes nothing.
 
         Returns ``True`` iff every item was newly registered (only ``"skip"``
         can make this ``False``).
         """
-        policy = self._normalize_collision_policy(name_collision_policy)
+        policy = name_collision_policy.lower().strip()
+        if policy not in ("raise", "skip", "replace"):
+            raise ToolRegistrationError(
+                "name_collision_policy must be one of: 'raise', 'skip', 'replace'."
+            )
 
-        converted: list[AtomicInvokable] = []
+        incoming: dict[str, AtomicInvokable] = {}
         for item in tools:
-            if isinstance(item, AtomicInvokable):
-                converted.append(item)
-            else:
-                converted.extend(to_tools([item]))
-
-        candidates: list[tuple[str, AtomicInvokable]] = []
-        for invokable in converted:
-            check_script_tool_name(invokable.name)
-            candidates.append((invokable.name, invokable))
-
-        seen: set[str] = set()
-        for tool_name, _ in candidates:
-            if tool_name in seen:
-                raise ToolRegistrationError(
-                    f"Sandbox: duplicate tool name in incoming batch: {tool_name!r}."
-                )
-            seen.add(tool_name)
-
-        any_skipped = False
-        vetted: list[tuple[str, AtomicInvokable]] = []
-        for tool_name, invokable in candidates:
-            if tool_name in self._tools:
-                if policy == "raise":
+            for invokable in [item] if isinstance(item, AtomicInvokable) else to_tools([item]):
+                check_script_tool_name(invokable.name)
+                if invokable.name in incoming:
                     raise ToolRegistrationError(
-                        f"Sandbox: tool already registered: {tool_name!r}."
+                        f"Sandbox: duplicate tool name in incoming batch: {invokable.name!r}."
                     )
-                if policy == "skip":
-                    any_skipped = True
-                    continue
-            vetted.append((tool_name, invokable))
+                incoming[invokable.name] = invokable
 
-        for tool_name, invokable in vetted:
-            self._tools[tool_name] = invokable
+        clashes = [name for name in incoming if name in self._tools]
+        if clashes and policy == "raise":
+            raise ToolRegistrationError(f"Sandbox: tool already registered: {clashes[0]!r}.")
+        if policy == "skip":
+            for name in clashes:
+                del incoming[name]
 
-        return not any_skipped
+        self._tools.update(incoming)
+        return not (policy == "skip" and clashes)
 
     def remove_tool(self, tool_id: str) -> bool:
         """Remove the tool stored under ``tool_id``; ``False`` if it was absent."""
@@ -293,10 +246,28 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         types; ``None`` addresses the unknown-type box. Applies at every level.
 
         1. ``type_`` is ``None`` or a type that is not a built-in type (the
-           attribute level owns those); each name must exist on it.
-        2. Nothing new: return. Otherwise replace the table and refresh.
+           attribute level owns those).
+        2. Each name passes ``validate_name`` (stored in its NFKC form), does
+           not start with ``_``, and, for a type, exists on it (a class
+           attribute or a field annotated along its MRO).
+        3. Nothing new: return. Otherwise replace the table and refresh.
         """
-        added = self._checked_attrs(type_, names)
+        if type_ is not None:
+            if not isinstance(type_, type):
+                raise TypeError(f"Sandbox: type_ must be a type or None, got {type(type_).__name__}.")
+            if type_.__module__ == "builtins":
+                raise ValueError(f"Sandbox: {type_.__name__} is a built-in type; set attr_level instead.")
+        if isinstance(names, (str, bytes)):
+            raise TypeError(f"Sandbox: names must be an iterable of names, not a bare {type(names).__name__}.")
+        added = frozenset(validate_name(name, "attribute name") for name in names)
+        for name in sorted(added):
+            if name.startswith("_"):
+                raise ValueError(f"Sandbox: {name!r} starts with '_' and can never be allowed.")
+            if type_ is not None and not (
+                hasattr(type_, name)
+                or any(name in inspect.get_annotations(base) for base in type_.__mro__)
+            ):
+                raise ValueError(f"Sandbox: {type_.__name__} has no attribute {name!r}.")
         current = self._user_attrs.get(type_, frozenset())
         if added <= current:
             return
@@ -308,14 +279,17 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         Remove names added through ``allow``; ``names=None`` removes every
         addition for ``type_`` (a no-op when there is none).
 
-        1. Validate ``type_`` and ``names`` as ``allow`` does.
-        2. A name that was never added raises ``ValueError``.
-        3. Replace the table (dropping the key once empty) and refresh.
+        1. A name that was never added raises ``ValueError`` (so does any name
+           for a type that was never allowed).
+        2. Replace the table (dropping the key once empty) and refresh.
         """
-        if names is None:
-            self._checked_attrs(type_, ())
         current = self._user_attrs.get(type_, frozenset())
-        removing = current if names is None else self._checked_attrs(type_, names)
+        if names is None:
+            removing = current
+        else:
+            if isinstance(names, (str, bytes)):
+                raise TypeError(f"Sandbox: names must be an iterable of names, not a bare {type(names).__name__}.")
+            removing = frozenset(unicodedata.normalize("NFKC", name) for name in names)
         never_added = sorted(removing - current)
         if never_added:
             raise ValueError(f"Sandbox: attribute(s) were never added: {', '.join(never_added)}.")
@@ -336,23 +310,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             PY_BUILTIN_ALIAS: self._builtin_gate,
             ATTR_ALIAS: self._attr_gate,
         }
-
-    def _checked_attrs(self, type_: type | None, names: Iterable[str]) -> frozenset[str]:
-        """``names`` validated for ``type_`` (raises before anything changes)."""
-        if type_ is not None:
-            if not isinstance(type_, type):
-                raise TypeError(f"Sandbox: type_ must be a type or None, got {type(type_).__name__}.")
-            if type_.__module__ == "builtins":
-                raise ValueError(
-                    f"Sandbox: {type_.__name__} is a built-in type; set attr_level instead."
-                )
-        label = "None" if type_ is None else type_.__name__
-        checked = _name_set(names, f"attrs[{label}]")
-        if type_ is not None:
-            for name in sorted(checked):
-                if not _has_attribute(type_, name):
-                    raise ValueError(f"Sandbox: {label} has no attribute {name!r}.")
-        return checked
 
     def _refresh(self) -> None:
         """
@@ -384,7 +341,12 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     # ------------------------------------------------------------------ #
     def to_dict(self) -> dict[str, Any]:
         """Debugging snapshot: each tool's snapshot by name, the flag, both levels and your own types."""
-        user_types = {_type_label(owner): sorted(names) for owner, names in self._user_attrs.items()}
+        user_types = {
+            "None" if owner is None
+            else owner.__qualname__ if owner.__module__ == "builtins"
+            else f"{owner.__module__}.{owner.__qualname__}": sorted(names)
+            for owner, names in self._user_attrs.items()
+        }
         return {
             "tools": {name: tool.to_dict() for name, tool in self._tools.items()},
             "is_codeact": self._is_codeact,
@@ -392,45 +354,3 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             "attr_level": self._attr_level,
             "user_types": dict(sorted(user_types.items())),
         }
-
-    # ------------------------------------------------------------------ #
-    # Rendering
-    # ------------------------------------------------------------------ #
-    def render(self) -> str:
-        """
-        Every tool for prompt injection, one block per tool (its ``signature``
-        line plus an indented triple-quoted description), joined by a ``---``
-        line; an empty box renders ``""``. Every name is bare, never dotted.
-        """
-        blocks = [
-            f"{tool.signature}\n{self._render_docstring_block(tool.description)}"
-            for tool in self._tools.values()
-        ]
-        return "\n---\n".join(blocks)
-
-    @classmethod
-    def _normalize_collision_policy(cls, name_collision_policy: str) -> str:
-        policy = name_collision_policy.lower().strip()
-        if policy not in cls._COLLISION_POLICIES:
-            raise ToolRegistrationError(
-                f"name_collision_policy must be one of: "
-                f"{', '.join(repr(p) for p in cls._COLLISION_POLICIES)}."
-            )
-        return policy
-
-    @staticmethod
-    def _render_docstring_block(description: str) -> str:
-        """
-        ``description`` as a 4-space-indented triple-quoted block. A single-line
-        description closes on the same line (``    \"\"\"text\"\"\"``); a multi-line
-        one continues indented (blank lines left bare) with the closing
-        triple-quote on its own indented line.
-        """
-        lines = description.splitlines() or [""]
-        if len(lines) == 1:
-            return f'    """{lines[0]}"""'
-
-        continuation = "\n".join(
-            f"    {line}" if line.strip() else line for line in lines[1:]
-        )
-        return f'    """{lines[0]}\n{continuation}\n    """'

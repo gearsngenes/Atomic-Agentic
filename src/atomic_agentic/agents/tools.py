@@ -8,7 +8,7 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..tools import Tool
 
 if TYPE_CHECKING:
-    from ..models.agents.sandbox import SandboxProfile
+    from ..agents.sandbox import Sandbox
 
 __all__ = [
     "make_builtin_gate",
@@ -16,16 +16,16 @@ __all__ = [
 ]
 
 
-def make_builtin_gate(profile: SandboxProfile) -> Tool:
+def make_builtin_gate(sandbox: Sandbox) -> Tool:
     """
-    The dispatcher for approved-Python-builtin calls under ``profile``, a
-    snapshot: the profile is immutable, so a changed sandbox needs a new gate.
-    ``ToolBox`` owns the gate and rebuilds it whenever it swaps in a changed
-    profile; it is never registered as a tool, and appears in the toolbox's
+    The dispatcher for approved-Python-builtin calls under ``sandbox``, read
+    once when the gate is built (a snapshot: a changed sandbox needs a new
+    gate). ``Sandbox`` owns the gate and rebuilds it whenever a setting
+    changes; it is never registered as a tool, and appears in the sandbox's
     dispatch map under the ``PY_BUILTIN_ALIAS`` sentinel, which a
     builtin-call step names as its tool.
     """
-    builtin_names = profile.builtins
+    builtin_names = sandbox.builtins
 
     def call_python_builtin(name: str, args: tuple, kwargs: dict) -> Any:
         """
@@ -38,7 +38,7 @@ def make_builtin_gate(profile: SandboxProfile) -> Tool:
         dispatcher's own ``name`` parameter during ``Tool``-level binding.
         Unpacked only internally, right at the real invocation.
 
-        1. A name outside the profile's builtins raises ``ValueError``:
+        1. A name outside the sandbox's builtins raises ``ValueError``:
            the authoritative runtime gate (the parser already refuses what it
            cannot dispatch, but this check doesn't trust that guarantee).
         2. ``type`` takes exactly one positional argument, and not a class: the
@@ -60,22 +60,22 @@ def make_builtin_gate(profile: SandboxProfile) -> Tool:
         name=PY_BUILTIN_ALIAS,
         description=(
             "Internal dispatcher for approved Python builtin calls (PlanActAgent "
-            "and ReActAgent). Never registered into any agent's toolbox -- "
-            "ToolBox builds one per profile and adds it to its dispatch map "
+            "and ReActAgent). Never registered into any agent's sandbox -- "
+            "Sandbox builds one per setting change and adds it to its dispatch map "
             "under the PY_BUILTIN_ALIAS sentinel."
         ),
     )
 
 
-def make_attr_gate(profile: SandboxProfile) -> Tool:
+def make_attr_gate(sandbox: Sandbox) -> Tool:
     """
     The dispatcher for attribute steps (``obj.y`` reads and ``obj.method(...)``
-    calls) under ``profile``, a snapshot like ``make_builtin_gate``'s: the
-    effective table is merged once here, not on every call. ``ToolBox`` owns
+    calls) under ``sandbox``, a snapshot like ``make_builtin_gate``'s: the
+    effective table is merged once here, not on every call. ``Sandbox`` owns
     the gate and appears in its dispatch map under the ``ATTR_ALIAS`` sentinel.
     """
-    table = profile.attr_table
-    unknown_names = profile.unknown_attrs
+    table = sandbox.attr_table
+    unknown_names = sandbox.unknown_attrs
 
     def attr(
         obj: Any,
@@ -93,11 +93,11 @@ def make_attr_gate(profile: SandboxProfile) -> Tool:
         with this dispatcher's own same-named parameters during ``Tool``-level
         binding. Both ``None`` marks a read (no call), both set marks a call.
 
-        1. Walk ``type(obj).__mro__`` over the profile's attribute table and
+        1. Walk ``type(obj).__mro__`` over the sandbox's attribute table and
            take the first class with an entry. A class with its own entry does
            not inherit its parent's (explicit per type). Entry found:
            ``attr_name`` must be in it, else ``ValueError``. No entry:
-           ``attr_name`` must be in the profile's unknown-type names, else
+           ``attr_name`` must be in the sandbox's unknown-type names, else
            ``ValueError``.
         2. A read (``args`` and ``kwargs`` both ``None``) returns
            ``getattr(obj, attr_name)`` (a data attribute lives on the
@@ -132,7 +132,7 @@ def make_attr_gate(profile: SandboxProfile) -> Tool:
         description=(
             "Internal dispatcher for attribute reads and method calls on a "
             "value the statement already holds (PlanActAgent and ReActAgent). "
-            "Never registered into any agent's toolbox -- ToolBox builds one "
-            "per profile and adds it to its dispatch map under the ATTR_ALIAS sentinel."
+            "Never registered into any agent's sandbox -- Sandbox builds one "
+            "per sandbox and adds it to its dispatch map under the ATTR_ALIAS sentinel."
         ),
     )
