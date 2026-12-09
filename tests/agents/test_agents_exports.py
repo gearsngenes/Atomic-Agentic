@@ -1,6 +1,7 @@
-"""Export surface of ``atomic_agentic.agents``: the statement family."""
+"""Export surface of ``atomic_agentic.agents``: the tool-agent families."""
 
 import atomic_agentic.agents as agents
+from atomic_agentic.agents.codeact import CodeActAgent as ModuleCodeActAgent
 from atomic_agentic.agents import PlanActAgent, ReActAgent, ToolStatementAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import (
@@ -22,3 +23,10 @@ def test_statement_family_hierarchy():
     assert issubclass(ToolStatementAgent, ToolAgent)
     assert issubclass(PlanActAgent, ToolStatementAgent)
     assert issubclass(ReActAgent, ToolStatementAgent)
+
+
+def test_code_act_agent_is_exported_beside_the_statement_family():
+    assert "CodeActAgent" in agents.__all__
+    assert agents.CodeActAgent is ModuleCodeActAgent
+    assert issubclass(agents.CodeActAgent, ToolAgent)
+    assert not issubclass(agents.CodeActAgent, ToolStatementAgent)
