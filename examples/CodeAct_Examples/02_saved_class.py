@@ -48,7 +48,9 @@ first = agent.invoke({"prompt": (
     "for prices. Then try it on one coffee and answer with that total."
 )})
 tab_class = conversation.context["Tab"].value
-print(agent.get_conversation().records[-1].attempts[-1].source.rstrip())
+attempts = conversation.records[-1].attempts
+print(f"TURN 1 ATTEMPTS: {len(attempts)} (rewrites used: {first.rewrites_used} of 2)")
+print(attempts[-1].source.rstrip())
 print(f"\nTURN 1 RESULT: {first.result}")
 
 # You choose which attributes a later script may use
@@ -60,5 +62,7 @@ conversation.describe("Tab", (
 second = agent.invoke({"prompt": (
     "Using the saved Tab class, work out what Bo owes for two teas and a bagel."
 )})
-print(f"\n{agent.get_conversation().records[-1].attempts[-1].source.rstrip()}")
+attempts = conversation.records[-1].attempts
+print(f"\nTURN 2 ATTEMPTS: {len(attempts)} (rewrites used: {second.rewrites_used} of 2)")
+print(attempts[-1].source.rstrip())
 print(f"\nTURN 2 RESULT: {second.result}")

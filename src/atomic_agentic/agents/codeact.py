@@ -310,6 +310,8 @@ class CodeActAgent(ToolAgent):
             error=error, error_line=line,
         ))
         task.script, task.code = "", None  # STATE: nothing stays staged
+        if calls is not None:
+            calls[:] = [None]  # the tools' wrappers see this and stop recording
 
         if error is None:
             self._commit(task, namespace)

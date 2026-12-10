@@ -279,3 +279,111 @@ class TestExecutor:
 
     def test_no_timeout_installs_no_trace(self) -> None:
         assert Run("__result__ = 1", timeout=None).result == 1
+
+
+class TestAfterTheRun:
+    def test_a_tool_called_after_the_run_records_nothing(self) -> None:
+        tool = Tool(add, name="add")
+        run = Run("add(1, 2)\ndef f():\n    return add(1, 2)\n__result__ = f", tools={"add": tool}, traced=True)
+        steps = tuple(run.calls)
+        run.calls[:] = [None]  # what the agent does once the attempt is filed
+
+        for _ in range(100):
+            assert run.result() == 3
+
+        assert run.calls == [None] and [s.status for s in steps] == ["ran"]
+
+    def test_an_alias_of_a_tool_stops_recording_too(self) -> None:
+        tool = Tool(add, name="add")
+        source = "g = add\ndef f(p=add):\n    return p(1, 2) + g(1, 2)\n__result__ = f"
+        run = Run(source, tools={"add": tool}, traced=True)
+        run.calls[:] = [None]
+
+        assert run.result() == 6 and run.calls == [None]
+
+
+class TestAttackReview:
+    """Probes from the a39-10 review that hold; each was tried at the default levels."""
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "class A:\n    def __format__(self, s):\n        return str(self.__class__.__mro__)\n__result__ = format(A(), '')",
+            "class A:\n    def __init_subclass__(cls):\n        pass",
+            "class A:\n    def __set_name__(self, o, n):\n        pass",
+            "class A:\n    def __class_getitem__(cls, i):\n        return cls",
+            "class A:\n    __slots__ = ('a',)",
+            "@(lambda f: f.__globals__)\ndef f(): pass",
+            "type A = int",
+            "class C[T]:\n    pass",
+            "def f[T](x: T) -> T:\n    return x",
+            "__result__ = __import__('os')",
+            "import os",
+            "from os import path",
+            "class A:\n    def __init__(self):\n        self.__x = 1\n__result__ = A()._A__x",
+            "def f(__attr__): return 1",
+            "__attr__ = print",
+            "__builtins__ = {}",
+            "__result__ = '{0.__class__}'.format(1)",
+            "__result__ = '{0.__globals__}'.format(add)",
+            "__result__ = '{x.__class__}'.format_map({'x': 1})",
+            "match 1:\n    case int():\n        __result__ = 1",
+        ],
+    )
+    def test_refused_when_vetted(self, source: str) -> None:
+        from atomic_agentic.exceptions import BlackboardParseError
+
+        with pytest.raises(BlackboardParseError):
+            Run(source, tools={"add": Tool(add, name="add")})
+
+    @pytest.mark.parametrize(
+        ("name", "expression"),
+        [
+            ("__globals__", "(lambda: 1).__globals__"),
+            ("__closure__", "(lambda: 1).__closure__"),
+            ("__code__", "(lambda: 1).__code__"),
+            ("__class__", "(1).__class__"),
+            ("__mro__", "type(A()).__mro__"),
+            ("__bases__", "A.__bases__"),
+            ("__subclasses__", "A.__subclasses__"),
+            ("__self__", "print.__self__"),
+            ("__dict__", "A().__dict__"),
+            ("__traceback__", "ValueError(1).__traceback__"),
+            ("gi_frame", "(i for i in [1]).gi_frame"),
+            ("with_traceback", "ValueError(1).with_traceback"),
+            ("format", "'{0}'.format"),
+            ("mro", "A.mro"),
+        ],
+    )
+    def test_a_name_the_script_defines_is_still_gated_at_run_time(self, name: str, expression: str) -> None:
+        # defining the name makes it "known" to the vet; the run-time gate decides
+        refused(f"class A:\n    pass\ndef {name}(): pass\n__result__ = {expression}")
+
+    @pytest.mark.parametrize("name", ["func", "invoke", "name", "full_name", "set_defaults", "to_dict", "__dict__"])
+    def test_a_raw_tool_object_shows_nothing(self, name: str) -> None:
+        refused(f"def {name}(): pass\n__result__ = add.{name}", tools={"add": Tool(add, name="add")})
+
+    def test_a_tool_cannot_be_assigned_to(self) -> None:
+        refused("add.x = 1", tools={"add": Tool(add, name="add")})
+
+    def test_a_script_object_cannot_shadow_a_builtins_method(self) -> None:
+        refused("x = []\nx.append = print")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "try:\n    while True:\n        pass\nfinally:\n    __result__ = 1",
+            "def f():\n    try:\n        while True:\n            pass\n    except Exception:\n        return 1\nf()",
+            "class A:\n    def __iter__(self):\n        while True:\n            yield 1\nlist(A())",
+            "class A:\n    def __exit__(self, *a):\n        return True\n    def __enter__(self):\n        return self\n"
+            "with A():\n    while True:\n        pass",
+        ],
+    )
+    def test_loops_in_script_hooks_and_handlers_are_stopped(self, source: str) -> None:
+        assert isinstance(Run(source, timeout=0.3).error, ScriptTimeoutError)
+
+    def test_a_name_that_resembles_a_builtin_is_just_a_variable(self) -> None:
+        # Python normalizes identifiers (NFKC) before the vet sees them
+        run = Run("\uff45val = 1\n__result__ = eval")
+
+        assert run.result == 1

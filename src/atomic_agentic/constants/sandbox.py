@@ -201,8 +201,8 @@ CODE_NODES: frozenset[str] = frozenset({
 """The ``ast`` node types a CodeAct script may contain, by name (a name a Python version lacks
 never matches; a node type nobody listed is refused). Absent on purpose: ``Import``,
 ``ImportFrom``, ``alias`` (no imports); ``MatchClass`` (reads attributes with nothing to
-rewrite); the PEP 695 nodes (``TypeAlias``, ``TypeVar``, ``ParamSpec``, ``TypeVarTuple``; not
-yet attacked, a39-10); and whatever a later Python adds."""
+rewrite); the PEP 695 nodes (``TypeAlias``, ``TypeVar``, ``ParamSpec``, ``TypeVarTuple``; their
+lazily evaluated bounds would run outside the script's own lines); and whatever a later Python adds."""
 
 _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", "divmod", "pow",
                    "lshift", "rshift", "and", "xor", "or")

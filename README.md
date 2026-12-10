@@ -393,13 +393,17 @@ wrote, hold its name in context and register its attributes with
 The sandbox is an allowlist inside your process, **not** OS-level isolation. Do
 not treat it as a boundary against a hostile author.
 
-- Memory is not capped, some calls cannot be interrupted, and a script can
-  outlast the timeout (`finally: continue`).
+- Memory is not capped. The timeout stops a script between its own lines only, so one long
+  builtin call (`sum(range(10**9))`, `10**10**7`, `list(iter(int, 1))`) runs to its end, or forever, and a
+  script can outlast the timeout (`finally: continue`).
 - `getattr`, `eval` and the other builtins that get around the gates are never allowed at any level.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
 - A saved class or a returned function keeps access to the tools of its run.
+- A returned object, function or generator keeps running the model's code with no timeout, wherever it
+  is used: your own `str(result)` or `result.method()`, and the history render of the next turn (a
+  `__str__` that loops or raises there hangs or fails that turn).
 - A context object that cannot be deep-copied is shared with the script, not
   copied (the lists, dicts and sets around it are still copies).
 - With tracing on, tool outputs stay in memory as long as the record does.

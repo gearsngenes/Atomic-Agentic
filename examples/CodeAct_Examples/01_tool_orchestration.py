@@ -57,8 +57,9 @@ result = agent.invoke({"prompt": task})
 record = agent.get_conversation().records[-1]
 
 print(f"TASK: {task}")
+print(f"ATTEMPTS: {len(record.attempts)} (rewrites used: {result.rewrites_used} of 2)")
 for number, attempt in enumerate(record.attempts, start=1):
-    print(f"\n--- script {number} ({attempt.status}) ---")
+    print(f"\n--- script {number} of {len(record.attempts)} ({attempt.status}) ---")
     print(attempt.source.rstrip())
     if attempt.error is not None:
         print(f"--- failed with: {attempt.error}")

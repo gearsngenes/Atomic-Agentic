@@ -158,6 +158,16 @@ class TestAct:
         assert result.result == 7 and result.rewrites_used == 0
         assert result.usage_report.total_dispatched == 2
 
+    def test_a_returned_function_calling_a_tool_later_records_nothing(self) -> None:
+        agent = make("price_of('tea')\ndef f():\n    return price_of('coffee')\n__result__ = f")
+
+        result = agent.invoke({"prompt": "go"})
+        for _ in range(50):
+            assert result.result() == 4
+
+        attempt = agent.get_conversation().records[-1].attempts[-1]
+        assert [c.tool for c in attempt.calls] == ["price_of"] and result.usage_report.total_dispatched == 1
+
     def test_an_unset_result_is_none(self) -> None:
         assert make("x = 1").invoke({"prompt": "go"}).result is None
 

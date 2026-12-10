@@ -194,19 +194,25 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
 def _traced_tool_function(
     tool_name: str, tool: AtomicInvokable, calls: list[Step],
 ) -> Callable[..., Any]:
-    """``tool`` as a function that records each call, failed ones included, in ``calls``."""
+    """
+    ``tool`` as a function that records each call, failed ones included, in
+    ``calls``. Once the run is over ``calls`` holds only ``None`` and a call
+    (from a returned function, say) records nothing.
+    """
 
     def call(*args: Any, **kwargs: Any) -> Any:
+        envelope = error = None
         try:
             envelope = tool.invoke(tool._args_kwargs_to_dict(*args, **kwargs))
         except Exception as e:
+            error = e
+        if not (calls and calls[0] is None):  # the run is over once it holds only None
             calls.append(Step(
-                kind="tool", tool=tool_name, args=args, kwargs=kwargs, error=e, status="failed",
+                kind="tool", tool=tool_name, args=args, kwargs=kwargs,
+                output=envelope, error=error, status="failed" if error else "ran",
             ))
-            raise
-        calls.append(Step(
-            kind="tool", tool=tool_name, args=args, kwargs=kwargs, output=envelope, status="ran",
-        ))
+        if error is not None:
+            raise error
         return envelope.result
 
     return call
