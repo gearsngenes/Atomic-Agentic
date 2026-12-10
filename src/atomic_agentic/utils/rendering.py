@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -8,18 +9,27 @@ from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import FRAME_SUBJECTS
 from ..constants.prompts import (
+    CODEACT_SANDBOX_PREAMBLE,
     CONTEXT_PREAMBLE,
-    SANDBOX_ATTRS,
     SANDBOX_BUILTINS,
-    SANDBOX_NO_ATTRS,
+    SANDBOX_EXCEPTION_ARGS,
+    SANDBOX_EXCEPTIONS,
+    SANDBOX_FILE_OBJECTS,
+    SANDBOX_KIND_LINE,
     SANDBOX_NO_BUILTINS,
     SANDBOX_NO_TOOLS,
+    SANDBOX_NO_TYPES,
+    SANDBOX_OTHER_VALUES,
     SANDBOX_PREAMBLE,
     SANDBOX_TOOLS,
-    SANDBOX_UNKNOWN_ATTRS,
+    SANDBOX_TYPES,
+    SANDBOX_TYPES_READ_ONLY,
+    SANDBOX_USER_TYPES,
     TOOLS_PREAMBLE,
 )
+from ..constants.sandbox import FILE_TYPES
 from ..models.agents.context import ContextVariable
+from ..models.agents.sandbox import TypeMembers
 from ..models.agents.thoughts import QAThought
 
 if TYPE_CHECKING:
@@ -228,37 +238,95 @@ def render_tools(tools: Iterable[AtomicInvokable]) -> str:
     )
 
 
-def render_sandbox(sandbox: Sandbox, preamble: str = SANDBOX_PREAMBLE) -> str:
-    """
-    The body of the ``PYTHON SANDBOX`` frame, from ``sandbox`` and its rendered tools.
+def _render_type_blocks(
+    rows: Iterable[tuple[str, TypeMembers]], kinds: tuple[str, ...] = ("accessors", "mutators", "attributes"),
+) -> str:
+    """One block per ``(label, members)`` row: the label, then a line per non-empty kind
+    (methods written ``name()``, attributes bare), names sorted."""
+    blocks = []
+    for label, members in rows:
+        lines = [label]
+        for kind in kinds:
+            names = sorted(getattr(members, kind))
+            if names:
+                shown = names if kind == "attributes" else [f"{name}()" for name in names]
+                lines.append(SANDBOX_KIND_LINE.format(kind=kind, names=", ".join(shown)))
+        blocks.append("\n".join(lines))
+    return "\n".join(blocks)
 
-    1. ``preamble``.
-    2. Builtins: ``SANDBOX_BUILTINS`` with ``sandbox.builtins`` sorted and comma-joined, or ``SANDBOX_NO_BUILTINS``.
-    3. Tools: ``SANDBOX_TOOLS`` (``TOOLS_PREAMBLE`` + the ``render_tools`` text), or ``SANDBOX_NO_TOOLS`` when there are none.
-    4. Attributes: one ``Type: a, b`` line per ``sandbox.attr_table`` entry (table order, names sorted; ``bool`` skipped when its set equals ``int``'s), then ``SANDBOX_UNKNOWN_ATTRS`` when ``sandbox.unknown_attrs`` is non-empty; no lines at all: ``SANDBOX_NO_ATTRS``.
-    5. The four parts joined by a blank line.
 
-    Pure text; no elision here (the caller frames it with ``frame_content``).
+def _builtin_type_rows(sandbox: Sandbox) -> list[tuple[str, TypeMembers]]:
+    """The rows of the builtin-type section: types the sandbox did not get from ``allow``,
+    never an exception class or ``property``; rows with equal members share one block."""
+    groups: list[tuple[list[type], TypeMembers]] = []
+    for owner, members in sandbox.members.items():
+        if owner in sandbox.user_members or owner is property or issubclass(owner, BaseException):
+            continue
+        for group_types, group_members in groups:
+            if group_members == members:
+                group_types.append(owner)
+                break
+        else:
+            groups.append(([owner], members))
+    return [
+        (
+            SANDBOX_FILE_OBJECTS if tuple(types) == FILE_TYPES else ", ".join(t.__name__ for t in types),
+            members,
+        )
+        for types, members in groups
+    ]
+
+
+def render_sandbox(sandbox: Sandbox) -> str:
     """
-    table = sandbox.attr_table
-    tools_text = render_tools(sandbox.values())
-    if sandbox.builtins:
-        builtins_part = SANDBOX_BUILTINS.format(names=", ".join(sorted(sandbox.builtins)))
+    The body of the ``PYTHON SANDBOX`` frame for ``sandbox``; ``Sandbox.render`` calls it.
+
+    1. The opening preamble (CodeAct's or the statement family's, by the sandbox's flag).
+    2. ``# BUILTINS``: the functions and types, then the exception classes on their own
+       list; ``SANDBOX_NO_BUILTINS`` when there are none.
+    3. ``# TOOLS``: the registered tools, or ``SANDBOX_NO_TOOLS``.
+    4. ``# BUILTIN-TYPE METHODS``: accessor and mutator lines per builtin type (equal rows
+       share a block); no exception or ``property`` rows; ``SANDBOX_NO_TYPES`` when the
+       attribute level is ``none``.
+    5. ``# USER-DEFINED TYPES``, only when ``allow`` added something.
+    6. The parts joined by a blank line. Pure text; the caller frames it.
+    """
+    preamble = CODEACT_SANDBOX_PREAMBLE if sandbox.is_codeact else SANDBOX_PREAMBLE
+
+    exceptions = sorted(
+        n for n in sandbox.builtins
+        if isinstance(getattr(builtins, n, None), type) and issubclass(getattr(builtins, n), BaseException)
+    )
+    plain = sorted(n for n in sandbox.builtins if n not in exceptions)
+    if plain or exceptions:
+        builtins_part = SANDBOX_BUILTINS.format(names=", ".join(plain))
+        if exceptions:
+            note = SANDBOX_EXCEPTION_ARGS if BaseException in sandbox.attr_table else ""
+            builtins_part += "\n" + SANDBOX_EXCEPTIONS.format(note=note, names=", ".join(exceptions))
     else:
         builtins_part = SANDBOX_NO_BUILTINS
 
+    tools_text = render_tools(sandbox.values())
     if tools_text:
         tools_part = SANDBOX_TOOLS.format(preamble=TOOLS_PREAMBLE, tools=tools_text)
     else:
         tools_part = SANDBOX_NO_TOOLS
 
-    lines = [
-        f"{owner.__name__}: {', '.join(sorted(names))}"
-        for owner, names in table.items()
-        if not (owner is bool and names == table.get(int))  # shares int's set
-    ]
-    if sandbox.unknown_attrs:
-        lines.append(SANDBOX_UNKNOWN_ATTRS.format(names=", ".join(sorted(sandbox.unknown_attrs))))
-    attrs_part = SANDBOX_ATTRS.format(lines="\n".join(lines)) if lines else SANDBOX_NO_ATTRS
+    rows = _builtin_type_rows(sandbox)
+    if rows:
+        template = SANDBOX_TYPES_READ_ONLY if sandbox.attr_level == "read_only" else SANDBOX_TYPES
+        types_part = template.format(blocks=_render_type_blocks(rows))
+    else:
+        types_part = SANDBOX_NO_TYPES
 
-    return "\n\n".join((preamble, builtins_part, tools_part, attrs_part))
+    parts = [preamble, builtins_part, tools_part, types_part]
+    user_rows = [
+        (owner.__qualname__, members) for owner, members in sandbox.user_members.items() if owner is not None
+    ]
+    if None in sandbox.user_members:
+        user_rows.append((SANDBOX_OTHER_VALUES, sandbox.user_members[None]))
+    if user_rows:
+        parts.append(
+            SANDBOX_USER_TYPES.format(blocks=_render_type_blocks(user_rows, ("attributes", "accessors", "mutators")))
+        )
+    return "\n\n".join(parts)

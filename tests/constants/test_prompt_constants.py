@@ -10,15 +10,17 @@ import atomic_agentic.constants.prompts as prompt_constants
 from atomic_agentic.constants.agents import FRAME_SUBJECTS
 from atomic_agentic.constants.prompts import (
     DEFAULT_INSTRUCTIONS,
-    SANDBOX_ATTRS,
     SANDBOX_BUILTINS,
-    SANDBOX_NO_ATTRS,
+    SANDBOX_EXCEPTIONS,
     SANDBOX_NO_BUILTINS,
     SANDBOX_NO_TOOLS,
+    SANDBOX_NO_TYPES,
     SANDBOX_PREAMBLE,
     SANDBOX_REFUSAL,
     SANDBOX_TOOLS,
-    SANDBOX_UNKNOWN_ATTRS,
+    SANDBOX_TYPES,
+    SANDBOX_TYPES_READ_ONLY,
+    SANDBOX_USER_TYPES,
     LAST_STATEMENT_NOTICE,
     PLAN_COMPLETED_HEADING,
     PLAN_REJECTION_NOTICE,
@@ -83,9 +85,15 @@ EXPECTED_NAMES = {
     "SANDBOX_NO_BUILTINS",
     "SANDBOX_TOOLS",
     "SANDBOX_NO_TOOLS",
-    "SANDBOX_ATTRS",
-    "SANDBOX_NO_ATTRS",
-    "SANDBOX_UNKNOWN_ATTRS",
+    "SANDBOX_EXCEPTIONS",
+    "SANDBOX_EXCEPTION_ARGS",
+    "SANDBOX_TYPES",
+    "SANDBOX_TYPES_READ_ONLY",
+    "SANDBOX_NO_TYPES",
+    "SANDBOX_USER_TYPES",
+    "SANDBOX_OTHER_VALUES",
+    "SANDBOX_FILE_OBJECTS",
+    "SANDBOX_KIND_LINE",
     "SANDBOX_REFUSAL",
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
@@ -146,9 +154,10 @@ class TestSandboxFrameProse:
     def test_templates_carry_their_placeholders(self) -> None:
         assert "{names}" in SANDBOX_BUILTINS
         assert "{preamble}" in SANDBOX_TOOLS and "{tools}" in SANDBOX_TOOLS
-        assert "{lines}" in SANDBOX_ATTRS
-        assert "{names}" in SANDBOX_UNKNOWN_ATTRS
-        for text in (SANDBOX_PREAMBLE, SANDBOX_NO_BUILTINS, SANDBOX_NO_TOOLS, SANDBOX_NO_ATTRS):
+        assert "{note}" in SANDBOX_EXCEPTIONS and "{names}" in SANDBOX_EXCEPTIONS
+        for text in (SANDBOX_TYPES, SANDBOX_TYPES_READ_ONLY, SANDBOX_USER_TYPES):
+            assert "{blocks}" in text
+        for text in (SANDBOX_PREAMBLE, SANDBOX_NO_BUILTINS, SANDBOX_NO_TOOLS, SANDBOX_NO_TYPES):
             assert "{" not in text
 
     def test_section_headers(self) -> None:
@@ -156,8 +165,9 @@ class TestSandboxFrameProse:
         assert SANDBOX_NO_BUILTINS.startswith("# BUILTINS")
         assert SANDBOX_TOOLS.startswith("# TOOLS")
         assert SANDBOX_NO_TOOLS.startswith("# TOOLS")
-        assert SANDBOX_ATTRS.startswith("# ATTRIBUTES BY TYPE")
-        assert SANDBOX_NO_ATTRS.startswith("# ATTRIBUTES BY TYPE")
+        for text in (SANDBOX_TYPES, SANDBOX_TYPES_READ_ONLY, SANDBOX_NO_TYPES):
+            assert text.startswith("# BUILTIN-TYPE METHODS")
+        assert SANDBOX_USER_TYPES.startswith("# USER-DEFINED TYPES")
 
     def test_refusal_text(self) -> None:
         assert SANDBOX_REFUSAL == "not in the currently available sandbox, try a different strategy"

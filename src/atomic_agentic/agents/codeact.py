@@ -34,7 +34,6 @@ from ..constants.prompts import (
     CODEACT_PROMPT,
     CODEACT_REJECTION_NOTICE,
     CODEACT_REWRITE_DIRECTIVE,
-    CODEACT_SANDBOX_PREAMBLE,
     DEFAULT_PRE_INVOKE,
 )
 from ..exceptions import BlackboardParseError, ToolAgentError
@@ -80,7 +79,6 @@ class CodeActAgent(ToolAgent):
     _IS_CODEACT = True
     TOOL_INSTRUCTIONS = CODEACT_PROMPT
     _REJECTION_NOTICE = CODEACT_REJECTION_NOTICE
-    _SANDBOX_PREAMBLE = CODEACT_SANDBOX_PREAMBLE
 
     def __init__(
         self,

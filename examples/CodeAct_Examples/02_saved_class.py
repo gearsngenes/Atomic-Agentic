@@ -52,7 +52,7 @@ print(agent.get_conversation().records[-1].attempts[-1].source.rstrip())
 print(f"\nTURN 1 RESULT: {first.result}")
 
 # You choose which attributes a later script may use
-agent.sandbox.allow(tab_class, ["add", "total"])
+agent.sandbox.allow(tab_class, mutators=["add"], accessors=["total"])
 conversation.describe("Tab", (
     "Running-bill class: Tab(customer), then add(item) for each item, then total()."
 ))

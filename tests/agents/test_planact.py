@@ -1098,7 +1098,7 @@ class TestPlanActVetProfile:
         source = "z = 'ab'.zfill(5)"
 
         assert isinstance(agent._vet(source, new_task(agent)), str)
-        agent.sandbox.allow(None, ["zfill"])
+        agent.sandbox.allow(None, accessors=["zfill"])
 
         assert isinstance(agent._vet(source, new_task(agent)), list)
         assert isinstance(other._vet(source, new_task(other)), str)

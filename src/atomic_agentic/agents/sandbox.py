@@ -13,12 +13,16 @@ and the settings are then shared). It holds:
   (``constants/sandbox.py``) read for the builtins and attributes;
 - ``builtin_level`` (``"none"``, ``"standard"``, ``"file"``) and ``attr_level``
   (``"none"``, ``"read_only"``, ``"read_mutate"``), each a validated property;
-- your own types: ``allow`` / ``revoke`` attribute names for a type you define
-  (``None`` is the unknown-type box). They apply at every level; built-in types
-  are owned by the attribute level and refused.
+- your own types: ``allow`` / ``revoke`` names for a type you define
+  (``None`` is the unknown-type box), each declared as an accessor, a mutator
+  or an attribute (``TypeMembers``). They apply at every level; built-in types
+  are owned by the attribute level and refused;
+- ``render()``: the text the model is shown for this sandbox.
 
-The three derived read surfaces (``builtins``, ``attr_table``, ``unknown_attrs``)
-are what the gates and the parsers read. Every change (a level or ``allow`` /
+The derived read surfaces are what the gates and the parsers read: ``builtins``,
+the flat ``attr_table`` / ``unknown_attrs``, and the by-kind ``members`` /
+``unknown_members`` / ``user_members`` plus ``mutators`` (every mutator name,
+which the readonly check uses). Every change (a level or ``allow`` /
 ``revoke``) replaces the underlying sets, never edits them, then rebuilds the
 two gates, so ``dispatch_tools`` always reflects the settings in force (a gate
 fetched earlier keeps its old tables). No name starting with ``_`` can ever be
@@ -50,7 +54,9 @@ from ..constants.sandbox import (
 from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
+from ..models.agents.sandbox import TypeMembers
 from ..utils.core import normalize_name_key, validate_name
+from ..utils.rendering import render_sandbox
 from ..utils.script import check_script_tool_name
 from .tools import make_attr_gate, make_builtin_gate
 
@@ -91,7 +97,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._builtin_level = _check_level(builtin_level, BUILTIN_LEVELS, "builtin_level")
         self._attr_level = _check_level(attr_level, ATTR_LEVELS, "attr_level")
         self._tools: dict[str, AtomicInvokable] = {}
-        self._user_attrs: Mapping[type | None, frozenset[str]] = MappingProxyType({})
+        self._user_attrs: Mapping[type | None, TypeMembers] = MappingProxyType({})
         self._refresh()
         if tools is not None:
             self.register_tools(list(tools))
@@ -231,6 +237,26 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         return self._builtins
 
     @property
+    def members(self) -> Mapping[type, TypeMembers]:
+        """Every type's members at the current levels (builtin, file-object and your own types), by kind."""
+        return self._members
+
+    @property
+    def unknown_members(self) -> TypeMembers:
+        """The names allowed on a value whose type has no entry, by kind."""
+        return self._unknown_members
+
+    @property
+    def user_members(self) -> Mapping[type | None, TypeMembers]:
+        """What ``allow`` added, by type (``None`` is the unknown-type box)."""
+        return self._user_attrs
+
+    @property
+    def mutators(self) -> frozenset[str]:
+        """Every mutator name of every type: the methods that change a value in place."""
+        return self._mutators
+
+    @property
     def attr_table(self) -> Mapping[type, frozenset[str]]:
         """Type to allowed attribute names: the level's table plus your own types. No ``None`` key."""
         return self._attr_table
@@ -240,63 +266,107 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         """Names allowed on a value whose type has no entry (the unknown-type box)."""
         return self._unknown_attrs
 
-    def allow(self, type_: type | None, names: Iterable[str]) -> None:
+    def allow(
+        self,
+        type_: type | None,
+        *,
+        mutators: Iterable[str] = (),
+        accessors: Iterable[str] = (),
+        attributes: Iterable[str] = (),
+    ) -> None:
         """
-        Add attribute names (methods or data attributes) for one of your own
-        types; ``None`` addresses the unknown-type box. Applies at every level.
+        Add names for one of your own types, each under the kind it is:
+        ``accessors`` (methods that return a value and leave the object
+        unchanged), ``mutators`` (methods that change it in place) and
+        ``attributes`` (read without calling). ``None`` addresses the
+        unknown-type box. Applies at every level.
 
         1. ``type_`` is ``None`` or a type that is not a built-in type (the
-           attribute level owns those).
+           attribute level owns those); at least one name overall.
         2. Each name passes ``validate_name`` (stored in its NFKC form), does
            not start with ``_``, and, for a type, exists on it (a class
-           attribute or a field annotated along its MRO).
-        3. Nothing new: return. Otherwise replace the table and refresh.
+           attribute or a field annotated along its MRO). Accessors and
+           mutators must be methods of the class; an attribute must not be.
+        3. A name already held under another kind for the type raises
+           (``revoke`` it first). Nothing new: return. Otherwise replace the
+           table and refresh.
         """
         if type_ is not None:
             if not isinstance(type_, type):
                 raise TypeError(f"Sandbox: type_ must be a type or None, got {type(type_).__name__}.")
             if type_.__module__ == "builtins":
                 raise ValueError(f"Sandbox: {type_.__name__} is a built-in type; set attr_level instead.")
-        if isinstance(names, (str, bytes)):
-            raise TypeError(f"Sandbox: names must be an iterable of names, not a bare {type(names).__name__}.")
-        added = frozenset(validate_name(name, "attribute name") for name in names)
-        for name in sorted(added):
-            if name.startswith("_"):
-                raise ValueError(f"Sandbox: {name!r} starts with '_' and can never be allowed.")
-            if type_ is not None and not (
-                hasattr(type_, name)
-                or any(name in inspect.get_annotations(base) for base in type_.__mro__)
-            ):
-                raise ValueError(f"Sandbox: {type_.__name__} has no attribute {name!r}.")
-        current = self._user_attrs.get(type_, frozenset())
-        if added <= current:
+        kinds: dict[str, frozenset[str]] = {}
+        for kind, names in (("accessors", accessors), ("mutators", mutators), ("attributes", attributes)):
+            if isinstance(names, (str, bytes)):
+                raise TypeError(f"Sandbox: {kind} must be an iterable of names, not a bare {type(names).__name__}.")
+            kinds[kind] = frozenset(validate_name(name, "attribute name") for name in names)
+        if not any(kinds.values()):
+            raise ValueError("Sandbox.allow needs at least one of mutators, accessors, attributes.")
+        for kind, names in kinds.items():
+            for name in sorted(names):
+                if name.startswith("_"):
+                    raise ValueError(f"Sandbox: {name!r} starts with '_' and can never be allowed.")
+                if type_ is None:
+                    continue
+                if not (
+                    hasattr(type_, name)
+                    or any(name in inspect.get_annotations(base) for base in type_.__mro__)
+                ):
+                    raise ValueError(f"Sandbox: {type_.__name__} has no attribute {name!r}.")
+                is_method = callable(getattr(type_, name, None))
+                if kind == "attributes" and is_method:
+                    raise ValueError(
+                        f"Sandbox: {name!r} is a method of {type_.__name__}; declare it under accessors or mutators."
+                    )
+                if kind != "attributes" and not is_method:
+                    raise ValueError(
+                        f"Sandbox: {name!r} is not a method of {type_.__name__}; declare it under attributes."
+                    )
+        added = TypeMembers(**kinds)
+        current = self._user_attrs.get(type_, TypeMembers())
+        try:
+            merged = current | added
+        except ValueError:
+            held = sorted(
+                f"{name} ({kind})"
+                for kind in ("accessors", "mutators", "attributes")
+                for name in getattr(current, kind) & added.names - getattr(added, kind)
+            )
+            label = "the unknown-type box" if type_ is None else type_.__name__
+            raise ValueError(
+                f"Sandbox: already allowed under another kind for {label}: {', '.join(held)}; revoke it first."
+            ) from None
+        if merged == current:
             return
-        self._user_attrs = MappingProxyType({**self._user_attrs, type_: current | added})
+        self._user_attrs = MappingProxyType({**self._user_attrs, type_: merged})
         self._refresh()
 
     def revoke(self, type_: type | None, names: Optional[Iterable[str]] = None) -> None:
         """
-        Remove names added through ``allow``; ``names=None`` removes every
-        addition for ``type_`` (a no-op when there is none).
+        Remove names added through ``allow``, from whichever kind holds them;
+        ``names=None`` removes every addition for ``type_`` (a no-op when there
+        is none).
 
         1. A name that was never added raises ``ValueError`` (so does any name
            for a type that was never allowed).
         2. Replace the table (dropping the key once empty) and refresh.
         """
-        current = self._user_attrs.get(type_, frozenset())
+        current = self._user_attrs.get(type_, TypeMembers())
         if names is None:
-            removing = current
+            removing = current.names
         else:
             if isinstance(names, (str, bytes)):
                 raise TypeError(f"Sandbox: names must be an iterable of names, not a bare {type(names).__name__}.")
             removing = frozenset(unicodedata.normalize("NFKC", name) for name in names)
-        never_added = sorted(removing - current)
+        never_added = sorted(removing - current.names)
         if never_added:
             raise ValueError(f"Sandbox: attribute(s) were never added: {', '.join(never_added)}.")
         if not removing:
             return
-        table = {**self._user_attrs, type_: current - removing}
-        if not table[type_]:
+        remaining = current.without(removing)
+        table = {**self._user_attrs, type_: remaining}
+        if not remaining:
             del table[type_]
         self._user_attrs = MappingProxyType(table)
         self._refresh()
@@ -315,27 +385,39 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         """
         The one place derived state is recomputed.
 
-        1. Builtins and the base attribute table come from the flag's tables at the current levels.
-        2. At the ``"file"`` builtin level the file-object names join the table.
+        1. Builtins and the base member table come from the flag's tables at the current levels.
+        2. At the ``"file"`` builtin level the file-object members join the table.
         3. Your own types join it; the ``None`` key is the unknown box.
-        4. Both gates are rebuilt from the result.
+        4. The flat views and the mutator set are derived, and both gates are rebuilt.
         """
         builtins_by_level = CODE_BUILTINS if self._is_codeact else STATEMENT_BUILTINS
         attrs_by_level = CODE_ATTRS if self._is_codeact else STATEMENT_ATTRS
-        table: dict[type, frozenset[str]] = dict(attrs_by_level[self._attr_level])
+        table: dict[type, TypeMembers] = dict(attrs_by_level[self._attr_level])
         extras = [self._user_attrs]
         if self._builtin_level == "file":
             file_attrs = CODE_FILE_ATTRS if self._is_codeact else FILE_ATTRS
             extras.insert(0, file_attrs[self._attr_level])
         for extra in extras:
-            for owner, names in extra.items():
+            for owner, members in extra.items():
                 if owner is not None:
-                    table[owner] = table.get(owner, frozenset()) | names
+                    table[owner] = table.get(owner, TypeMembers()) | members
+        unknown = self._user_attrs.get(None, TypeMembers())
         self._builtins = builtins_by_level[self._builtin_level]
-        self._attr_table = MappingProxyType(table)
-        self._unknown_attrs = self._user_attrs.get(None, frozenset())
+        self._members = MappingProxyType(table)
+        self._unknown_members = unknown
+        self._attr_table = MappingProxyType({owner: members.names for owner, members in table.items()})
+        self._unknown_attrs = unknown.names
+        self._mutators = frozenset().union(unknown.mutators, *(m.mutators for m in table.values()))
         self._builtin_gate = make_builtin_gate(self)
         self._attr_gate = make_attr_gate(self)
+
+    # ------------------------------------------------------------------ #
+    # Rendering
+    # ------------------------------------------------------------------ #
+    def render(self) -> str:
+        """The body of the ``PYTHON SANDBOX`` frame: what the model is shown of this sandbox,
+        generated from its current settings, tools and types."""
+        return render_sandbox(self)
 
     # ------------------------------------------------------------------ #
     # Snapshot
@@ -345,8 +427,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         user_types = {
             "None" if owner is None
             else owner.__qualname__ if owner.__module__ == "builtins"
-            else f"{owner.__module__}.{owner.__qualname__}": sorted(names)
-            for owner, names in self._user_attrs.items()
+            else f"{owner.__module__}.{owner.__qualname__}": members.to_dict()
+            for owner, members in self._user_attrs.items()
         }
         return {
             "tools": {name: tool.to_dict() for name, tool in self._tools.items()},

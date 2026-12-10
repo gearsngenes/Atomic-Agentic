@@ -290,7 +290,8 @@ class ReActAgent(ToolStatementAgent):
         readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings and readonly writes reject the draft
         issues = check_statements(
-            [statement], self._sandbox, frozenset(task.context), readonly, None,
+            [statement], self._sandbox, frozenset(task.context), readonly,
+            self._sandbox.mutators, None,
         )
         if issues:
             return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))

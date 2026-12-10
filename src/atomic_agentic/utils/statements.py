@@ -84,6 +84,7 @@ def check_statements(
     tools: Mapping[str, AtomicInvokable],
     context_names: frozenset[str],
     readonly_names: frozenset[str],
+    mutators: frozenset[str],
     remaining_budget: Optional[int] = None,
 ) -> list[str]:
     """
@@ -95,7 +96,7 @@ def check_statements(
     its own ``_vet``). Returns the issue list, ``[]`` when clean.
     """
     issues = (
-        validate_references(statements, frozenset(tools), context_names, readonly_names)
+        validate_references(statements, frozenset(tools), context_names, readonly_names, mutators)
         + check_call_bindings(statements, tools)
     )
     if remaining_budget is not None:

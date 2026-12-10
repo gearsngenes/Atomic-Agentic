@@ -295,9 +295,11 @@ yourself. A `Sandbox` holds the tools and the limits on what a script may do:
 `builtin_level` (`"none"` for tools only, `"standard"`, `"file"` which adds
 `open`) and `attr_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
 for the methods a script may call on built-in types, and
-`allow(type_, names)` / `revoke(type_, names)` for the attributes of your own
-classes. `agent.sandbox` is the agent's own; give one `Sandbox` to several agents
-and they share its tools and settings.
+`allow(type_, accessors=..., mutators=..., attributes=...)` / `revoke(type_, names)`
+for your own classes (accessors return a value, mutators change the object in
+place, attributes are read without calling). `agent.sandbox` is the agent's own;
+give one `Sandbox` to several agents and they share its tools and settings.
+`print(agent.sandbox.render())` shows exactly what the model is told about it.
 
 Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
 builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;

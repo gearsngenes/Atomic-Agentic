@@ -111,7 +111,7 @@ class TestAttrCallTool:
 
     def test_method_with_a_keyword_named_obj_dispatches(self) -> None:
         box = Sandbox()
-        box.allow(_Node, ["attach"])
+        box.allow(_Node, accessors=["attach"])
 
         assert _attr_on(box.dispatch_tools[ATTR_ALIAS], _Node(), "attach", obj=5) == 5
 
@@ -210,7 +210,7 @@ class TestGatesFollowTheSandboxSettings:
     def test_a_method_added_is_per_sandbox(self) -> None:
         box, other = Sandbox(), Sandbox()
 
-        box.allow(_Point, ["move"])
+        box.allow(_Point, accessors=["move"])
 
         assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
@@ -220,7 +220,7 @@ class TestGatesFollowTheSandboxSettings:
         box = Sandbox()
         before = _attr_gate(box)
 
-        box.allow(_Point, ["move"])
+        box.allow(_Point, accessors=["move"])
 
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
             _attr_on(before, _Point(), "move")
@@ -231,7 +231,7 @@ class TestGatesFollowTheSandboxSettings:
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
             _attr_on(_attr_gate(box), _Plain(), "state")
 
-        box.allow(None, ["state"])
+        box.allow(None, accessors=["state"])
         value = _Plain()
         value.state = lambda: "instance"  # type: ignore[method-assign]
         gate = _attr_gate(box)
@@ -242,7 +242,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_a_method_that_exists_only_through_getattr_is_not_found_in_the_box(self) -> None:
         box = Sandbox()
-        box.allow(None, ["run"])
+        box.allow(None, accessors=["run"])
 
         with pytest.raises(ToolInvocationError):
             _attr_on(_attr_gate(box), _Proxy(), "run")
@@ -251,7 +251,7 @@ class TestGatesFollowTheSandboxSettings:
         box = Sandbox()
         assert _attr_on(_attr_gate(box), _MyDict(a=1), "get", "a") == 1
 
-        box.allow(_MyDict, ["extra"])
+        box.allow(_MyDict, accessors=["extra"])
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
@@ -260,7 +260,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_a_subclass_entry_composed_from_the_parents_keeps_both(self) -> None:
         box = Sandbox()
-        box.allow(_MyDict, [*box.attr_table[dict], "extra"])
+        box.allow(_MyDict, accessors=[*box.members[dict].accessors, "extra"], mutators=box.members[dict].mutators)
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
@@ -268,7 +268,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_revoking_a_subclass_entry_restores_inheritance(self) -> None:
         box = Sandbox()
-        box.allow(_MyDict, ["extra"])
+        box.allow(_MyDict, accessors=["extra"])
 
         box.revoke(_MyDict)
         gate = _attr_gate(box)
@@ -298,7 +298,8 @@ class _SubPoint(_Point):
 def _read_gate(extra: dict | None = None) -> Any:
     box = Sandbox()
     for owner, names in (extra or {}).items():
-        box.allow(owner, names)
+        methods = [n for n in names if owner is None or callable(getattr(owner, n, None))]
+        box.allow(owner, accessors=methods, attributes=[n for n in names if n not in methods])
     return make_attr_gate(box)
 
 

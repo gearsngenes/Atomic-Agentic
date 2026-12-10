@@ -4,12 +4,16 @@ Level tables for the ``Sandbox`` (``agents/sandbox.py``): literals only.
 A sandbox picks one table per flag (``is_codeact``) and per level. The builtin
 levels are cumulative: ``"file"`` holds everything ``"standard"`` does. The
 attribute levels decide which methods a script may call on built-in types;
-``"read_only"`` is the full table minus the methods that change their receiver
-in place (it limits methods, not ``d[k] = 1`` or ``+=``).
+every table maps a type to a ``TypeMembers`` (accessors, mutators, attributes),
+and ``"read_only"`` is the full table without the mutators (it limits methods,
+not ``d[k] = 1`` or ``+=``).
 """
 
 import builtins
 import io
+from dataclasses import replace
+
+from ..models.agents.sandbox import TypeMembers
 
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
     {
@@ -33,51 +37,61 @@ specific regen-repair message instead of the generic "unregistered tool" one).
 
 _INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
 
-# Method calls (`obj.method(...)`) a PlanAct script may make, keyed by the
-# builtin class they belong to. The attribute gate made by agents.tools.make_attr_gate resolves the
+# What a script may use on a value of each builtin type, in three kinds: accessors
+# (return a value, leave the object unchanged), mutators (change it in place) and
+# attributes. The attribute gate made by agents.tools.make_attr_gate resolves the
 # receiver's most specific class in the sandbox's table (walking its MRO, so a
 # subclass resolves to its nearest table class) and calls the method off
 # that class itself, never off the instance. ``format``/``format_map`` are
 # deliberately absent from ``str`` (format-field syntax can traverse
 # attributes inside the template string); padding methods
 # (``center``/``ljust``/``rjust``/``zfill``) are absent until unbounded-size
-# evaluation is capped.
-ALLOWED_ATTR_METHODS: dict[type, frozenset[str]] = {
-    str: frozenset({
+# evaluation is capped. The mutators of every type in a sandbox feed the
+# readonly check of utils/script.py's validate_references.
+_INT_MEMBERS = TypeMembers(accessors=frozenset({"bit_length", "to_bytes"}))
+_SET_ACCESSORS: frozenset[str] = frozenset({
+    "copy", "difference", "intersection", "issubset", "issuperset",
+    "symmetric_difference", "union",
+})
+
+BUILTIN_TYPE_MEMBERS: dict[type, TypeMembers] = {
+    str: TypeMembers(accessors=frozenset({
         "capitalize", "casefold", "count", "endswith", "find", "index",
         "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "islower",
         "isnumeric", "isspace", "istitle", "isupper", "join", "lower",
         "lstrip", "partition", "removeprefix", "removesuffix", "replace",
         "rfind", "rindex", "rpartition", "rsplit", "rstrip", "split",
         "splitlines", "startswith", "strip", "swapcase", "title", "upper",
-    }),
-    bytes: frozenset({"decode", "hex"}),
-    int: _INT_METHODS,
-    bool: _INT_METHODS,
-    float: frozenset({"is_integer"}),
-    list: frozenset({
-        "append", "copy", "count", "extend", "index", "insert", "pop",
-        "remove", "reverse", "sort",
-    }),
-    tuple: frozenset({"count", "index"}),
-    dict: frozenset({"copy", "get", "items", "keys", "pop", "setdefault", "update", "values"}),
-    set: frozenset({
-        "add", "copy", "difference", "discard", "intersection", "issubset",
-        "issuperset", "remove", "symmetric_difference", "union", "update",
-    }),
-    frozenset: frozenset({
-        "copy", "difference", "intersection", "issubset", "issuperset",
-        "symmetric_difference", "union",
-    }),
+    })),
+    bytes: TypeMembers(accessors=frozenset({"decode", "hex"})),
+    int: _INT_MEMBERS,
+    bool: _INT_MEMBERS,
+    float: TypeMembers(accessors=frozenset({"is_integer"})),
+    list: TypeMembers(
+        accessors=frozenset({"copy", "count", "index"}),
+        mutators=frozenset({"append", "extend", "insert", "pop", "remove", "reverse", "sort"}),
+    ),
+    tuple: TypeMembers(accessors=frozenset({"count", "index"})),
+    dict: TypeMembers(
+        accessors=frozenset({"copy", "get", "items", "keys", "values"}),
+        mutators=frozenset({"pop", "setdefault", "update"}),
+    ),
+    set: TypeMembers(
+        accessors=_SET_ACCESSORS,
+        mutators=frozenset({"add", "discard", "remove", "update"}),
+    ),
+    frozenset: TypeMembers(accessors=_SET_ACCESSORS),
 }
 
-# Method names in the table above that change their receiver in place.
-# utils/script.py's validate_references rejects one called on a read-only
-# context variable (or a name aliasing one).
-MUTATING_ATTR_METHODS: frozenset[str] = frozenset({
-    "add", "append", "discard", "extend", "insert", "pop", "remove",
-    "reverse", "setdefault", "sort", "update",
-})
+
+def _levels(table: dict[type, TypeMembers]) -> dict[str, dict[type, TypeMembers]]:
+    """The three attribute levels of one table: none, read-only (no mutators), read-and-mutate."""
+    return {
+        "none": {},
+        "read_only": {t: replace(m, mutators=frozenset()) for t, m in table.items()},
+        "read_mutate": dict(table),
+    }
+
 
 # Method names whose result may be the very object they were read from, or a
 # part of it (so a mutation of the result mutates the receiver). Both
@@ -123,33 +137,28 @@ CODE_BUILTINS: dict[str, frozenset[str]] = {
 method decorators and every ``Exception`` subclass; the ``OSError`` family joins at
 ``"file"``, where file errors can happen."""
 
-STATEMENT_ATTRS: dict[str, dict[type, frozenset[str]]] = {
-    "none": {},
-    "read_only": {t: names - MUTATING_ATTR_METHODS for t, names in ALLOWED_ATTR_METHODS.items()},
-    "read_mutate": dict(ALLOWED_ATTR_METHODS),
-}
-"""Attribute level -> {built-in type: method names}, for PlanAct and ReAct sandboxes."""
+STATEMENT_ATTRS: dict[str, dict[type, TypeMembers]] = _levels(BUILTIN_TYPE_MEMBERS)
+"""Attribute level -> {built-in type: members}, for PlanAct and ReAct sandboxes."""
 
-_CODE_ONLY_ATTRS: dict[type, frozenset[str]] = {property: frozenset({"deleter", "setter"})}
+_CODE_ONLY_MEMBERS: dict[type, TypeMembers] = {property: TypeMembers(accessors=frozenset({"deleter", "setter"}))}
 
 # `with_traceback` and `__traceback__` stay out: a traceback leads to frames.
-_EXCEPTION_READ: dict[type, frozenset[str]] = {
-    BaseException: frozenset({"args"}),
-    StopIteration: frozenset({"value"}),
-    ExceptionGroup: frozenset({"exceptions", "message", "split", "subgroup"}),
+_EXCEPTION_MEMBERS: dict[type, TypeMembers] = {
+    BaseException: TypeMembers(attributes=frozenset({"args"}), mutators=frozenset({"add_note"})),
+    StopIteration: TypeMembers(attributes=frozenset({"value"})),
+    ExceptionGroup: TypeMembers(
+        attributes=frozenset({"exceptions", "message"}),
+        accessors=frozenset({"split", "subgroup"}),
+    ),
 }
-_EXCEPTION_MUTATE: dict[type, frozenset[str]] = {
-    **_EXCEPTION_READ,
-    BaseException: frozenset({"args", "add_note"}),
+_OS_MEMBERS: dict[type, TypeMembers] = {
+    OSError: TypeMembers(attributes=frozenset({"errno", "strerror", "filename", "filename2"})),
 }
-_OS_ATTRS: dict[type, frozenset[str]] = {OSError: frozenset({"errno", "strerror", "filename", "filename2"})}
 
-CODE_ATTRS: dict[str, dict[type, frozenset[str]]] = {
-    "none": {},
-    "read_only": {**STATEMENT_ATTRS["read_only"], **_CODE_ONLY_ATTRS, **_EXCEPTION_READ},
-    "read_mutate": {**STATEMENT_ATTRS["read_mutate"], **_CODE_ONLY_ATTRS, **_EXCEPTION_MUTATE},
-}
-"""Attribute level -> {type: names}, for CodeAct sandboxes: the statement table plus
+CODE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels(
+    {**BUILTIN_TYPE_MEMBERS, **_CODE_ONLY_MEMBERS, **_EXCEPTION_MEMBERS}
+)
+"""Attribute level -> {type: members}, for CodeAct sandboxes: the statement table plus
 ``property``'s ``setter``/``deleter`` so a script's own class can define a writable property,
 and the data attributes of the exception classes."""
 
@@ -163,18 +172,13 @@ FILE_READ_ATTRS: frozenset[str] = frozenset({
 })
 FILE_WRITE_ATTRS: frozenset[str] = frozenset({"flush", "truncate", "writable", "write", "writelines"})
 
-FILE_ATTRS: dict[str, dict[type, frozenset[str]]] = {
-    "none": {},
-    "read_only": {t: FILE_READ_ATTRS for t in FILE_TYPES},
-    "read_mutate": {t: FILE_READ_ATTRS | FILE_WRITE_ATTRS for t in FILE_TYPES},
-}
-"""Attribute level -> file-object names, added only when the builtin level is ``"file"``."""
+# For a file object the mutators are the write side (what ``read_only`` leaves out).
+_FILE_MEMBERS = TypeMembers(accessors=FILE_READ_ATTRS, mutators=FILE_WRITE_ATTRS)
 
-CODE_FILE_ATTRS: dict[str, dict[type, frozenset[str]]] = {
-    "none": {},
-    "read_only": {**FILE_ATTRS["read_only"], **_OS_ATTRS},
-    "read_mutate": {**FILE_ATTRS["read_mutate"], **_OS_ATTRS},
-}
+FILE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels({t: _FILE_MEMBERS for t in FILE_TYPES})
+"""Attribute level -> file-object members, added only when the builtin level is ``"file"``."""
+
+CODE_FILE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels({**{t: _FILE_MEMBERS for t in FILE_TYPES}, **_OS_MEMBERS})
 """``FILE_ATTRS`` for CodeAct sandboxes: plus the ``OSError`` family's attributes."""
 
 CODE_NODES: frozenset[str] = frozenset({
@@ -231,8 +235,7 @@ CLASS_DUNDERS: frozenset[str] = frozenset({
 
 __all__ = [
     "ALLOWED_PY_BUILTINS",
-    "ALLOWED_ATTR_METHODS",
-    "MUTATING_ATTR_METHODS",
+    "BUILTIN_TYPE_MEMBERS",
     "ALIAS_RETURNING_ATTR_METHODS",
     "BUILTIN_LEVELS",
     "ATTR_LEVELS",

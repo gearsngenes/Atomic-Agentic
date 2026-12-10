@@ -9,9 +9,12 @@ import atomic_agentic.constants.agents as agent_constants
 
 from atomic_agentic.constants.sandbox import (
     ALIAS_RETURNING_ATTR_METHODS,
-    ALLOWED_ATTR_METHODS,
     ALLOWED_PY_BUILTINS,
-    MUTATING_ATTR_METHODS,
+    BUILTIN_TYPE_MEMBERS,
+    CODE_ATTRS,
+    CODE_FILE_ATTRS,
+    FILE_ATTRS,
+    STATEMENT_ATTRS,
 )
 from atomic_agentic.constants.agents import (
     ATTR_ALIAS,
@@ -201,16 +204,46 @@ class TestThinkingRoundsParamRemoved:
 
 
 class TestAttrMethodTable:
-    def test_mutators_are_all_permitted_methods(self) -> None:
-        
-        permitted = frozenset().union(*ALLOWED_ATTR_METHODS.values())
-        assert MUTATING_ATTR_METHODS <= permitted
+    def test_the_mutators_of_each_builtin_type(self) -> None:
+        assert BUILTIN_TYPE_MEMBERS[list].mutators == {"append", "extend", "insert", "pop", "remove", "reverse", "sort"}
+        assert BUILTIN_TYPE_MEMBERS[dict].mutators == {"pop", "setdefault", "update"}
+        assert BUILTIN_TYPE_MEMBERS[set].mutators == {"add", "discard", "remove", "update"}
+        for owner in (str, bytes, int, bool, float, tuple, frozenset):
+            assert not BUILTIN_TYPE_MEMBERS[owner].mutators
 
     def test_no_table_entry_has_a_dunder_or_format_method(self) -> None:
-        
-        for methods in ALLOWED_ATTR_METHODS.values():
-            assert not any(m.startswith("_") for m in methods)
-        assert not {"format", "format_map"} & ALLOWED_ATTR_METHODS[str]
+        for members in BUILTIN_TYPE_MEMBERS.values():
+            assert not any(m.startswith("_") for m in members.names)
+        assert not {"format", "format_map"} & BUILTIN_TYPE_MEMBERS[str].names
+
+    def test_the_builtin_types_have_no_attributes_and_no_name_is_in_two_kinds(self) -> None:
+        assert not any(members.attributes for members in BUILTIN_TYPE_MEMBERS.values())
+
+    @pytest.mark.parametrize("tables", [STATEMENT_ATTRS, CODE_ATTRS, FILE_ATTRS, CODE_FILE_ATTRS])
+    def test_read_only_is_the_full_table_without_mutators_and_none_is_empty(self, tables: dict) -> None:
+        assert tables["none"] == {}
+        assert set(tables["read_only"]) == set(tables["read_mutate"])
+        for owner, members in tables["read_mutate"].items():
+            assert tables["read_only"][owner].names == members.names - members.mutators
+            assert not tables["read_only"][owner].mutators
+
+    def test_the_flat_names_of_each_level_are_unchanged(self) -> None:
+        flat = {t: m.names for t, m in STATEMENT_ATTRS["read_only"].items()}
+        assert flat[list] == {"copy", "count", "index"}
+        assert flat[dict] == {"copy", "get", "items", "keys", "values"}
+        assert flat[set] == {"copy", "difference", "intersection", "issubset", "issuperset", "symmetric_difference", "union"}
+        code = {t: m.names for t, m in CODE_ATTRS["read_mutate"].items()}
+        assert code[BaseException] == {"args", "add_note"} and code[StopIteration] == {"value"}
+        assert code[ExceptionGroup] == {"exceptions", "message", "split", "subgroup"}
+        assert code[property] == {"setter", "deleter"}
+        assert {t: m.names for t, m in CODE_ATTRS["read_only"].items()}[BaseException] == {"args"}
+        assert CODE_FILE_ATTRS["read_mutate"][OSError].names == {"errno", "strerror", "filename", "filename2"}
+        file_write = {"flush", "truncate", "writable", "write", "writelines"}
+        for owner, members in FILE_ATTRS["read_mutate"].items():
+            assert members.mutators == file_write
+            assert FILE_ATTRS["read_only"][owner].names == {
+                "close", "read", "readable", "readline", "readlines", "seek", "seekable", "tell",
+            }
 
 
 class TestSelfAskSchemaTemplates:

@@ -51,7 +51,6 @@ from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     INSTRUCTIONS_PRECEDENCE,
-    SANDBOX_PREAMBLE,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
@@ -59,7 +58,7 @@ from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
 from ..utils.core import find_non_data
-from ..utils.rendering import frame_content, render_sandbox
+from ..utils.rendering import frame_content
 from ..utils.script import script_context_clashes, script_reserved_context_names
 from .sandbox import Sandbox
 
@@ -101,7 +100,7 @@ class ToolAgent(Agent, ABC):
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
       (``_render_tools()``: generated from the sandbox's settings and
-      tool list by ``render_sandbox``), then the framed user instructions.
+      tool list by ``Sandbox.render``), then the framed user instructions.
     - ``to_dict()`` diagnostics for the above.
 
     What it does not own: any ``think``/``act`` body, any draft loop, or
@@ -136,8 +135,6 @@ class ToolAgent(Agent, ABC):
     #: A concrete family must set it; there is no default, so an omission
     #: surfaces as an ``AttributeError`` when the sandbox is built.
     _IS_CODEACT: ClassVar[bool]
-    #: Opening text of the ``PYTHON SANDBOX`` frame.
-    _SANDBOX_PREAMBLE: ClassVar[str] = SANDBOX_PREAMBLE
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
 
     def __init__(
@@ -397,7 +394,7 @@ class ToolAgent(Agent, ABC):
         The ``PYTHON SANDBOX`` body, regenerated on every call from the sandbox,
         so a setting change shows in the next prompt.
         """
-        return render_sandbox(self._sandbox, self._SANDBOX_PREAMBLE)
+        return self._sandbox.render()
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
         """

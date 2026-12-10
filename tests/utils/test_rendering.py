@@ -6,12 +6,15 @@ from typing import Any
 import pytest
 
 from atomic_agentic.constants.agents import FRAME_SUBJECTS
-from atomic_agentic.constants.sandbox import ALLOWED_ATTR_METHODS, ALLOWED_PY_BUILTINS
+from atomic_agentic.constants.sandbox import ALLOWED_PY_BUILTINS, BUILTIN_TYPE_MEMBERS
 from atomic_agentic.constants.prompts import (
     CONTEXT_PREAMBLE,
-    SANDBOX_NO_ATTRS,
+    CODEACT_SANDBOX_PREAMBLE,
+    SANDBOX_FILE_OBJECTS,
     SANDBOX_NO_BUILTINS,
     SANDBOX_NO_TOOLS,
+    SANDBOX_NO_TYPES,
+    SANDBOX_OTHER_VALUES,
     SANDBOX_PREAMBLE,
     TOOLS_PREAMBLE,
 )
@@ -443,30 +446,59 @@ class TestRenderTools:
         assert text.endswith('    """first\n\n    third\n    """')
 
 
+class _Loan:
+    book: str
+    due_day: int
+
+    def days_late(self) -> int:
+        return 0
+
+    def renew(self) -> None:
+        return None
+
+
 class TestRenderSandbox:
     def test_default_body_has_preamble_and_ordered_sections(self) -> None:
         box = Sandbox([_tool()])
         body = render_sandbox(box)
 
         assert body.startswith(SANDBOX_PREAMBLE)
-        order = [body.index(h) for h in ("# BUILTINS", "# TOOLS", "# ATTRIBUTES BY TYPE")]
+        order = [body.index(h) for h in ("# BUILTINS", "# TOOLS", "# BUILTIN-TYPE METHODS")]
         assert order == sorted(order)
+        assert "# USER-DEFINED TYPES" not in body
         assert TOOLS_PREAMBLE in body and box["plus"].signature in body
 
-    def test_default_body_lists_every_builtin_and_attribute_line(self) -> None:
+    def test_each_section_opens_with_a_preamble_line(self) -> None:
+        box = Sandbox([_tool()])
+        box.allow(_Loan, attributes=["book"])
+        body = render_sandbox(box)
+
+        assert "called like tools" in _section(body, "# BUILTINS", "# TOOLS")
+        assert TOOLS_PREAMBLE in _section(body, "# TOOLS", "# BUILTIN-TYPE METHODS")
+        assert "An accessor returns a value" in _section(body, "# BUILTIN-TYPE METHODS", "# USER-DEFINED TYPES")
+        assert "Types specific to this task" in _section(body, "# USER-DEFINED TYPES", None)
+
+    def test_the_builtin_type_blocks_split_accessors_from_mutators(self) -> None:
+        lines = render_sandbox(Sandbox()).splitlines()
+
+        assert "int, bool" in lines
+        assert not any(line == "bool" for line in lines)
+        at = lines.index("list")
+        assert lines[at + 1] == "  accessors: copy(), count(), index()"
+        assert lines[at + 2] == "  mutators: append(), extend(), insert(), pop(), remove(), reverse(), sort()"
+        assert lines[lines.index("tuple") + 1] == "  accessors: count(), index()"
+        assert lines[lines.index("tuple") + 2] == "dict"
+
+    def test_default_body_lists_every_builtin_and_every_type_member(self) -> None:
         body = render_sandbox(Sandbox())
         builtins_text = _section(body, "# BUILTINS", "# TOOLS")
-        lines = body.splitlines()
 
         for name in ALLOWED_PY_BUILTINS:
             assert name in builtins_text
         assert "eval" not in builtins_text
-        for cls, methods in ALLOWED_ATTR_METHODS.items():
-            if cls is bool:
-                continue
-            assert f"{cls.__name__}: {', '.join(sorted(methods))}" in lines
-        assert not any(line.startswith("bool:") for line in lines)
-        assert "int: bit_length, to_bytes" in lines
+        for cls, members in BUILTIN_TYPE_MEMBERS.items():
+            for name in members.names:
+                assert f"{name}()" in body
 
     def test_the_builtin_level_is_what_the_text_lists(self) -> None:
         box = Sandbox(builtin_level="file")
@@ -475,27 +507,57 @@ class TestRenderSandbox:
         box.builtin_level = "none"
         assert SANDBOX_NO_BUILTINS in render_sandbox(box)
 
-    def test_the_attr_level_is_what_the_text_lists(self) -> None:
-        box = Sandbox(attr_level="read_only")
-        lines = render_sandbox(box).splitlines()
-        assert next(line for line in lines if line.startswith("list: ")) == "list: copy, count, index"
+    def test_the_file_level_adds_one_file_object_block(self) -> None:
+        lines = render_sandbox(Sandbox(builtin_level="file")).splitlines()
+        at = lines.index(SANDBOX_FILE_OBJECTS)
 
-        box.attr_level = "none"
-        assert SANDBOX_NO_ATTRS in render_sandbox(box)
+        assert lines[at + 1].startswith("  accessors: close(), read(), readable()")
+        assert lines[at + 2] == "  mutators: flush(), truncate(), writable(), write(), writelines()"
+        assert SANDBOX_FILE_OBJECTS not in render_sandbox(Sandbox())
 
-    def test_your_own_type_is_listed_and_sorted(self) -> None:
+    def test_read_only_uses_its_own_preamble_and_lists_no_mutators(self) -> None:
+        body = render_sandbox(Sandbox(attr_level="read_only"))
+
+        assert "are not available" in body and "mutators:" not in body
+        lines = body.splitlines()
+        assert lines[lines.index("list") + 1] == "  accessors: copy(), count(), index()"
+
+    def test_attribute_level_none_is_one_sentence(self) -> None:
+        body = render_sandbox(Sandbox(attr_level="none"))
+
+        assert SANDBOX_NO_TYPES in body
+        assert "accessors:" not in body
+
+    def test_your_own_type_lists_its_three_kinds(self) -> None:
         box = Sandbox()
-        box.allow(_Result, ["name"])
+        box.allow(_Loan, attributes=["due_day", "book"], accessors=["days_late"], mutators=["renew"])
+        user = _section(render_sandbox(box), "# USER-DEFINED TYPES", None)
 
-        assert "_Result: name" in render_sandbox(box).splitlines()
+        assert user.splitlines()[-4:] == [
+            "_Loan",
+            "  attributes: book, due_day",
+            "  accessors: days_late()",
+            "  mutators: renew()",
+        ]
 
-    def test_unknown_box_adds_other_values_line_only_when_set(self) -> None:
+    def test_your_own_types_apply_with_no_builtin_attributes(self) -> None:
+        box = Sandbox(attr_level="none")
+        box.allow(_Loan, accessors=["days_late"])
+        body = render_sandbox(box)
+
+        assert SANDBOX_NO_TYPES in body and "days_late()" in body
+
+    def test_unknown_box_is_a_block_only_when_set(self) -> None:
         box = Sandbox()
-        assert "Other values:" not in render_sandbox(box)
+        assert SANDBOX_OTHER_VALUES not in render_sandbox(box)
 
-        box.allow(None, ["name", "id"])
+        box.allow(None, accessors=["zfill"], attributes=["name", "id"])
 
-        assert render_sandbox(box).splitlines()[-1] == "Other values: id, name"
+        assert render_sandbox(box).splitlines()[-3:] == [
+            SANDBOX_OTHER_VALUES,
+            "  attributes: id, name",
+            "  accessors: zfill()",
+        ]
 
     def test_no_tools_gives_the_no_tools_section(self) -> None:
         body = render_sandbox(Sandbox())
@@ -510,11 +572,30 @@ class TestRenderSandbox:
         assert f"{TOOLS_PREAMBLE}\n\n{render_tools(box.values())}" in body
         assert SANDBOX_NO_TOOLS not in body
 
-    def test_a_codeact_sandbox_renders_its_extras(self) -> None:
+    def test_a_codeact_sandbox_lists_exceptions_apart_and_no_exception_rows(self) -> None:
         body = render_sandbox(Sandbox(is_codeact=True))
+        builtins_text = _section(body, "# BUILTINS", "# TOOLS")
+        lines = body.splitlines()
 
-        assert "Exception" in _section(body, "# BUILTINS", "# TOOLS")
-        assert "property: deleter, setter" in body.splitlines()
+        assert body.startswith(CODEACT_SANDBOX_PREAMBLE)
+        assert "Exception classes, for `raise` and `except` (a caught `e` has `e.args`):" in lines
+        assert "ValueError" in builtins_text and "BaseException" not in builtins_text.replace("BaseExceptionGroup", "")
+        for owner in ("BaseException", "StopIteration", "ExceptionGroup", "property", "OSError"):
+            assert owner not in lines
+        assert "add_note()" not in body and "errno" not in body
+
+    def test_the_exceptions_note_needs_the_exception_attributes(self) -> None:
+        body = render_sandbox(Sandbox(is_codeact=True, attr_level="none"))
+
+        assert "Exception classes, for `raise` and `except`:" in body.splitlines()
+
+    def test_a_statement_sandbox_has_no_exception_line(self) -> None:
+        assert "Exception classes" not in render_sandbox(Sandbox())
+
+    def test_the_sandbox_renders_itself(self) -> None:
+        box = Sandbox([_tool()], is_codeact=True)
+
+        assert box.render() == render_sandbox(box)
 
     @pytest.mark.parametrize("with_tool", [False, True])
     def test_no_blank_run(self, with_tool: bool) -> None:

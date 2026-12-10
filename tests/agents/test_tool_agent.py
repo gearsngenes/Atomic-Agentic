@@ -756,13 +756,13 @@ class TestSystemMessageRendering:
 
         agent.sandbox.builtin_level = "file"
         agent.sandbox.attr_level = "read_only"
-        agent.sandbox.allow(None, ["zfill"])
+        agent.sandbox.allow(None, accessors=["zfill"])
 
         after = agent._render_tools()
         assert after != before
         assert "open" in after.split("# BUILTINS")[1].split("# TOOLS")[0]
         assert "append" not in after
-        assert "Other values: zfill" in after
+        assert "Other values (any type not listed)" in after and "zfill()" in after
         assert other._render_tools() == before
 
     def test_empty_tool_list_leaves_no_blank_run_in_the_tools_frame(self) -> None:
@@ -1058,7 +1058,7 @@ class TestContextNamesAcrossDoors:
 
         statements, _ = compile_statements(f"answer = {DEC}", Sandbox(), limit=1)
         issues = check_statements(
-            statements, agent.sandbox, frozenset(task.context), frozenset()
+            statements, agent.sandbox, frozenset(task.context), frozenset(), agent.sandbox.mutators
         )
         assert issues == []
 
@@ -1226,7 +1226,7 @@ class TestSandboxArgument:
 
     def test_a_change_reaches_only_its_own_gates_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        first.sandbox.allow(None, ["zfill"])
+        first.sandbox.allow(None, accessors=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
         statement = compile_statements(source, first.sandbox, limit=1)[0][0]

@@ -125,7 +125,7 @@ class TestThink:
 
         system = agent.llm_engine.sent[0][0]["content"]
         assert "core building blocks" in system and "price_of" in system
-        assert "property: deleter, setter" in system and "Be brief." in system
+        assert "Exception classes" in system and "Be brief." in system
 
     @pytest.mark.parametrize("mode", MODES)
     def test_a_rejected_draft_is_explained_and_regenerated(self, mode: str) -> None:
@@ -281,7 +281,7 @@ class TestContext:
         remember(agent, ContextVariable(name="Cart", value=None))
         agent.invoke({"prompt": "go"})
 
-        agent.sandbox.allow(held(agent)["Cart"], ["total"])
+        agent.sandbox.allow(held(agent)["Cart"], accessors=["total"])
 
         assert agent.invoke({"prompt": "go"}).result == 6
 

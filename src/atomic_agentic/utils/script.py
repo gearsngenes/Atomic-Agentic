@@ -16,7 +16,7 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
 )
 from ..constants.prompts import SANDBOX_REFUSAL
-from ..constants.sandbox import ALIAS_RETURNING_ATTR_METHODS, MUTATING_ATTR_METHODS
+from ..constants.sandbox import ALIAS_RETURNING_ATTR_METHODS
 from ..exceptions import BlackboardParseError, ToolRegistrationError
 from ..models.agents.statement_models import Statement, Step
 from .agents import (
@@ -770,6 +770,7 @@ def validate_references(
     known_tools: frozenset[str],
     context_names: frozenset[str],
     readonly_names: frozenset[str],
+    mutators: frozenset[str],
 ) -> list[str]:
     """
     Walk ``statements`` step by step, tracking every previously-bound name
@@ -786,7 +787,7 @@ def validate_references(
     tool id. An assignment target that names a read-only context variable
     (``readonly_names``) or a registered tool id is rejected; a writable
     context name is allowed (it updates the variable). A mutating method call
-    (``MUTATING_ATTR_METHODS``) called or read on a read-only variable, or on
+    (a name in ``mutators``, the sandbox's mutator names) called or read on a read-only variable, or on
     a name assigned from one (directly, through an attribute read, or via
     ``get``/``pop``/``setdefault``), is also rejected. Comprehensive, not fail-fast: every unresolvable reference
     across the whole sequence is collected and returned, never just the
@@ -843,7 +844,7 @@ def validate_references(
                         "only names assigned earlier or listed in RUNTIME CONTEXT exist."
                     )
 
-            if step.tool == ATTR_ALIAS and step.args[1] in MUTATING_ATTR_METHODS:
+            if step.tool == ATTR_ALIAS and step.args[1] in mutators:
                 verb = "calls" if step.kwargs is not None else "reads"
                 hit = protected & set(extract_identifiers(step.args[0]))
                 for ref in sorted({root for name in hit for root in roots[name]}):

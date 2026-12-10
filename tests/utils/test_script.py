@@ -283,7 +283,7 @@ def _sandbox(*, unknown=(), **kwargs) -> Sandbox:
     """A statement sandbox at the given levels, with names added to the unknown-type box."""
     box = Sandbox(**kwargs)
     if unknown:
-        box.allow(None, unknown)
+        box.allow(None, accessors=unknown)
     return box
 
 
@@ -643,13 +643,16 @@ def _stmt(kind: str, target, *steps: Step) -> Statement:
     return Statement(ordinal=0, source="", kind=kind, target=target, steps=steps)
 
 
+_MUTATORS = Sandbox().mutators
+
+
 def _eval(expr: ast.expr) -> Step:
     return Step(kind="eval", args=(expr,))
 
 
 def _issues(statements, tools=(), context=(), readonly=()) -> list[str]:
     return validate_references(
-        statements, frozenset(tools), frozenset(context), frozenset(readonly),
+        statements, frozenset(tools), frozenset(context), frozenset(readonly), _MUTATORS,
     )
 
 
@@ -737,10 +740,23 @@ class TestValidateReferences:
 
 
 class TestValidateReferencesMutatorsOnReadonly:
+    def test_a_declared_mutator_on_a_readonly_name_is_flagged_and_an_accessor_is_not(self) -> None:
+        box = Sandbox()
+        box.allow(None, mutators=["renew"], accessors=["peek"])
+        readonly = frozenset({"ro"})
+
+        def check(script: str) -> list[str]:
+            return validate_references(
+                parse_generation(script, box), frozenset(), frozenset({"ro"}), readonly, box.mutators,
+            )
+
+        assert any("mutating method 'renew'" in i for i in check("ro.renew()"))
+        assert check("ro.peek()") == []
+
     @staticmethod
     def _check(script: str, readonly: frozenset[str] = frozenset({"ro"})) -> list[str]:
         return validate_references(
-            parse_generation(script), frozenset(), frozenset({"ro", "rw"}) | readonly, readonly,
+            parse_generation(script), frozenset(), frozenset({"ro", "rw"}) | readonly, readonly, _MUTATORS,
         )
 
     def test_direct_mutator_on_a_readonly_name_is_flagged(self) -> None:
@@ -800,7 +816,7 @@ class TestValidateReferencesMutatorsOnReadonly:
         statement = parse_statement("y = x.items.append(3)")
 
         issues = validate_references(
-            [statement], frozenset(), frozenset({"x"}), frozenset({"x"}),
+            [statement], frozenset(), frozenset({"x"}), frozenset({"x"}), _MUTATORS,
         )
 
         assert issues and all("_SUB_" not in i for i in issues)
@@ -814,14 +830,14 @@ class TestValidateReferencesMutatorsOnReadonly:
     def test_hoisted_step_label_is_the_source(self) -> None:
         statement = parse_statement("y = unknown(1) + 2")
 
-        issues = validate_references([statement], frozenset(), frozenset(), frozenset())
+        issues = validate_references([statement], frozenset(), frozenset(), frozenset(), _MUTATORS)
 
         assert any("sub-step `unknown(1)` calls unregistered tool" in i for i in issues)
         assert all("_SUB_" not in i for i in issues)
 
     def test_own_step_label_stays_the_target(self) -> None:
         issues = validate_references(
-            [parse_statement("y = unknown(1)")], frozenset(), frozenset(), frozenset(),
+            [parse_statement("y = unknown(1)")], frozenset(), frozenset(), frozenset(), _MUTATORS,
         )
 
         assert any(i.startswith("statement producing y calls") for i in issues)

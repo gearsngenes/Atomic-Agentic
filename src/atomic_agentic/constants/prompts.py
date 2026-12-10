@@ -36,16 +36,23 @@ INSTRUCTIONS_PRECEDENCE = (
 frame."""
 
 SANDBOX_PREAMBLE = (
-    "Your script runs in a restricted Python sandbox. Only the tools, builtins "
-    "and methods listed below can be called; anything else does not exist."
+    "Your script runs in a restricted Python sandbox. Only what the sections "
+    "below list exists: no other builtin, tool, method or attribute can be used."
 )
 """Opening text of the ``PYTHON SANDBOX`` frame."""
 
 SANDBOX_BUILTINS = (
     "# BUILTINS\n"
-    "Call these like tools (`len(x)`, `str(5)`, `sorted(items)`): {names}."
+    "Python's own functions and types, called like tools "
+    "(`len(x)`, `str(5)`, `sorted(items)`):\n{names}"
 )
-"""BUILTINS section of the sandbox frame; ``{names}`` is the sorted, comma-joined builtin set."""
+"""BUILTINS section; ``{names}`` is the sorted, comma-joined functions and types."""
+
+SANDBOX_EXCEPTIONS = "Exception classes, for `raise` and `except`{note}:\n{names}"
+"""Second part of BUILTINS (CodeAct): the exception classes; ``{note}`` is empty or ``SANDBOX_EXCEPTION_ARGS``."""
+
+SANDBOX_EXCEPTION_ARGS = " (a caught `e` has `e.args`)"
+"""Added to the exceptions line when ``e.args`` is available."""
 
 SANDBOX_NO_BUILTINS = "# BUILTINS\nNo builtins are available."
 """BUILTINS section when the sandbox allows no builtin."""
@@ -56,18 +63,46 @@ SANDBOX_TOOLS = "# TOOLS\n{preamble}\n\n{tools}"
 SANDBOX_NO_TOOLS = "# TOOLS\nNo registered tools are available."
 """TOOLS section when the sandbox has no tool."""
 
-SANDBOX_ATTRS = (
-    "# ATTRIBUTES BY TYPE\n"
-    "Available on a value of the matching type (`s.strip()`, `d.get(k)`):\n"
-    "{lines}"
+SANDBOX_TYPES = (
+    "# BUILTIN-TYPE METHODS\n"
+    "Methods you can call on a value of a Python builtin type. An accessor "
+    "returns a value and leaves the object as it is (`s.strip()`); a mutator "
+    "changes the object in place (`items.append(x)`).\n{blocks}"
 )
-"""ATTRIBUTES BY TYPE section; ``{lines}`` is one ``Type: a, b`` line per table entry."""
+"""BUILTIN-TYPE METHODS section; ``{blocks}`` is one block per type (or group of types)."""
 
-SANDBOX_NO_ATTRS = "# ATTRIBUTES BY TYPE\nNo attributes are available."
-"""ATTRIBUTES BY TYPE section when the sandbox allows no attribute."""
+SANDBOX_TYPES_READ_ONLY = (
+    "# BUILTIN-TYPE METHODS\n"
+    "Methods you can call on a value of a Python builtin type. Each returns a "
+    "value and leaves the object as it is (`s.strip()`); methods that change "
+    "an object in place are not available.\n{blocks}"
+)
+"""BUILTIN-TYPE METHODS section at attribute level ``read_only``."""
 
-SANDBOX_UNKNOWN_ATTRS = "Other values: {names}"
-"""Last attribute line: names allowed on a value whose type has no entry."""
+SANDBOX_NO_TYPES = (
+    "# BUILTIN-TYPE METHODS\n"
+    "Python's builtin values have no methods or attributes here; use builtins "
+    "and operators."
+)
+"""BUILTIN-TYPE METHODS section when the attribute level is ``none``."""
+
+SANDBOX_USER_TYPES = (
+    "# USER-DEFINED TYPES\n"
+    "Types specific to this task, such as what a tool returns, and what you can "
+    "use on a value of each. Attributes are read without calling "
+    "(`loan.due_day`); accessors and mutators are called like the builtin-type "
+    "methods.\n{blocks}"
+)
+"""USER-DEFINED TYPES section (only when the sandbox has any)."""
+
+SANDBOX_OTHER_VALUES = "Other values (any type not listed)"
+"""Label of the unknown-type box in USER-DEFINED TYPES."""
+
+SANDBOX_FILE_OBJECTS = "file objects (from open)"
+"""Label of the file-object block in BUILTIN-TYPE METHODS."""
+
+SANDBOX_KIND_LINE = "  {kind}: {names}"
+"""One kind line of a type block."""
 
 SANDBOX_REFUSAL = "not in the currently available sandbox, try a different strategy"
 """Shared tail of every sandbox refusal message (gates and script preflight), read by the model in failure notes."""
@@ -171,10 +206,9 @@ values may be shortened or hidden; the name holds the full one.
 """
 
 CODEACT_SANDBOX_PREAMBLE = (
-    "Your script runs in a restricted Python sandbox. The builtins, tools and "
-    "attributes listed below are its core building blocks: define your own "
-    "functions and classes on top of them, but no other builtin, tool or module "
-    "can be reached."
+    "Your script runs in a restricted Python sandbox. The sections below are "
+    "its core building blocks: define your own functions and classes on top of "
+    "them, but no other builtin, tool, method or attribute can be reached."
 )
 """Opening text of CodeAct's ``PYTHON SANDBOX`` frame."""
 
@@ -660,9 +694,15 @@ __all__ = [
     "SANDBOX_NO_BUILTINS",
     "SANDBOX_TOOLS",
     "SANDBOX_NO_TOOLS",
-    "SANDBOX_ATTRS",
-    "SANDBOX_NO_ATTRS",
-    "SANDBOX_UNKNOWN_ATTRS",
+    "SANDBOX_EXCEPTIONS",
+    "SANDBOX_EXCEPTION_ARGS",
+    "SANDBOX_TYPES",
+    "SANDBOX_TYPES_READ_ONLY",
+    "SANDBOX_NO_TYPES",
+    "SANDBOX_USER_TYPES",
+    "SANDBOX_OTHER_VALUES",
+    "SANDBOX_FILE_OBJECTS",
+    "SANDBOX_KIND_LINE",
     "SANDBOX_REFUSAL",
     # Round messages
     "PLAN_REJECTION_NOTICE",

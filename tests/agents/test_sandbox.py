@@ -15,7 +15,6 @@ from atomic_agentic.constants.sandbox import (
     CODE_ATTRS,
     CODE_BUILTINS,
     FILE_TYPES,
-    MUTATING_ATTR_METHODS,
     NEVER_ALLOWED_BUILTINS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
@@ -278,17 +277,18 @@ class TestAttrLevels:
         tables = CODE_ATTRS if is_codeact else STATEMENT_ATTRS
 
         assert dict(Sandbox(is_codeact=is_codeact, attr_level="none").attr_table) == {}
-        assert dict(Sandbox(is_codeact=is_codeact).attr_table) == tables["read_mutate"]
+        assert dict(Sandbox(is_codeact=is_codeact).attr_table) == {t: m.names for t, m in tables["read_mutate"].items()}
 
     @pytest.mark.parametrize("is_codeact", [False, True])
     def test_read_only_drops_exactly_the_mutating_names(self, is_codeact: bool) -> None:
         table = Sandbox(is_codeact=is_codeact, attr_level="read_only").attr_table
         full = Sandbox(is_codeact=is_codeact).attr_table
 
-        assert not any(names & MUTATING_ATTR_METHODS for owner, names in table.items() if owner is not property)
+        mutators = Sandbox(is_codeact=is_codeact).mutators
+        assert not any(names & mutators for names in table.values())
         assert table[list] == {"copy", "count", "index"}
         assert table[dict] == {"copy", "get", "items", "keys", "values"}
-        assert table[list] == full[list] - MUTATING_ATTR_METHODS
+        assert table[list] == full[list] - {"append", "extend", "insert", "pop", "remove", "reverse", "sort"}
 
     def test_property_extras_are_codeact_only_and_absent_at_none(self) -> None:
         assert Sandbox(is_codeact=True).attr_table[property] == {"setter", "deleter"}
@@ -367,9 +367,9 @@ class TestSettersTakeEffect:
 class TestAllowAndRevoke:
     def test_allow_adds_a_method_a_data_attribute_and_the_unknown_box(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, ["grow", "size"])
-        box.allow(_Box, ["label"])
-        box.allow(None, ["name"])
+        box.allow(_Widget, accessors=["grow"], attributes=["size"])
+        box.allow(_Box, attributes=["label"])
+        box.allow(None, attributes=["name"])
 
         assert box.attr_table[_Widget] == {"grow", "size"}
         assert box.attr_table[_Box] == {"label"}
@@ -378,22 +378,22 @@ class TestAllowAndRevoke:
 
     def test_user_types_apply_at_every_level(self) -> None:
         box = Sandbox(builtin_level="none", attr_level="none")
-        box.allow(_Widget, ["grow"])
-        box.allow(None, ["name"])
+        box.allow(_Widget, accessors=["grow"])
+        box.allow(None, attributes=["name"])
 
         assert dict(box.attr_table) == {_Widget: frozenset({"grow"})}
         assert box.unknown_attrs == {"name"}
 
     def test_allow_survives_a_level_change(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, ["grow"])
+        box.allow(_Widget, accessors=["grow"])
         box.attr_level = "read_only"
 
         assert box.attr_table[_Widget] == {"grow"}
 
     def test_a_built_in_type_is_refused(self) -> None:
         with pytest.raises(ValueError, match="built-in type"):
-            Sandbox().allow(str, ["format"])
+            Sandbox().allow(str, accessors=["format"])
 
     @pytest.mark.parametrize(
         "owner, names, error",
@@ -405,27 +405,28 @@ class TestAllowAndRevoke:
             (_Widget, [1], TypeError),
             ("widget", ["grow"], TypeError),
             (None, ["_x"], ValueError),
+            (_Widget, ["size"], ValueError),  # a field is not a method
         ],
     )
     def test_allow_rejects_bad_input_and_changes_nothing(self, owner: object, names: object, error: type) -> None:
         box = Sandbox()
         before = dict(box.attr_table), box.unknown_attrs
         with pytest.raises(error):
-            box.allow(owner, names)  # type: ignore[arg-type]
+            box.allow(owner, accessors=names)  # type: ignore[arg-type]
 
         assert (dict(box.attr_table), box.unknown_attrs) == before
 
     def test_a_repeated_name_is_a_no_op(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, ["grow"])
+        box.allow(_Widget, accessors=["grow"])
         table = box.attr_table
-        box.allow(_Widget, ["grow"])
+        box.allow(_Widget, accessors=["grow"])
 
         assert box.attr_table is table
 
     def test_revoke_removes_added_names_and_drops_an_empty_key(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, ["grow", "size"])
+        box.allow(_Widget, accessors=["grow"], attributes=["size"])
         box.revoke(_Widget, ["size"])
         assert box.attr_table[_Widget] == {"grow"}
         box.revoke(_Widget, ["grow"])
@@ -434,8 +435,8 @@ class TestAllowAndRevoke:
 
     def test_revoke_without_names_clears_one_type_and_the_box(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, ["grow"])
-        box.allow(None, ["name"])
+        box.allow(_Widget, accessors=["grow"])
+        box.allow(None, attributes=["name"])
         box.revoke(_Widget)
         box.revoke(None)
 
@@ -464,8 +465,8 @@ class TestAllowAndRevoke:
 
         box = Sandbox()
         with pytest.raises(ValueError, match="keyword"):
-            box.allow(None, ["class"])
-        box.allow(_Ligature, ["\ufb01le"])  # the "fi" ligature normalizes to "file"
+            box.allow(None, accessors=["class"])
+        box.allow(_Ligature, attributes=["\ufb01le"])  # the "fi" ligature normalizes to "file"
 
         assert box.attr_table[_Ligature] == {"file"}
         box.revoke(_Ligature, ["\ufb01le"])
@@ -476,21 +477,75 @@ class TestAllowAndRevoke:
         gate = box.dispatch_tools[ATTR_ALIAS]
         with pytest.raises(Exception, match="on ._Widget. values"):
             gate.invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}})
-        box.allow(_Widget, ["grow"])
+        box.allow(_Widget, accessors=["grow"])
 
         assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}}).result == 1
+
+
+class TestMemberKinds:
+    def test_allow_needs_at_least_one_kind(self) -> None:
+        with pytest.raises(ValueError, match="at least one"):
+            Sandbox().allow(_Widget)
+
+    def test_a_method_under_attributes_and_a_field_under_a_method_kind_are_refused(self) -> None:
+        box = Sandbox()
+        with pytest.raises(ValueError, match="is a method"):
+            box.allow(_Widget, attributes=["grow"])
+        with pytest.raises(ValueError, match="not a method"):
+            box.allow(_Widget, mutators=["size"])
+
+    def test_a_name_under_two_kinds_is_refused_and_changes_nothing(self) -> None:
+        box = Sandbox()
+        box.allow(_Widget, accessors=["grow"])
+        with pytest.raises(ValueError, match="another kind"):
+            box.allow(_Widget, mutators=["grow"])
+        with pytest.raises(ValueError):
+            box.allow(_Widget, accessors=["grow"], mutators=["grow"])
+
+        assert box.members[_Widget].accessors == {"grow"} and not box.members[_Widget].mutators
+
+    def test_members_unknown_members_and_user_members_split_by_kind(self) -> None:
+        box = Sandbox()
+        box.allow(_Widget, mutators=["grow"], attributes=["size"])
+        box.allow(None, accessors=["name"])
+
+        assert box.members[_Widget].mutators == {"grow"} and box.members[_Widget].attributes == {"size"}
+        assert box.unknown_members.accessors == {"name"}
+        assert set(box.user_members) == {_Widget, None}
+        assert box.members[list].mutators >= {"append"}
+
+    def test_mutators_is_the_union_across_types_and_follows_levels(self) -> None:
+        box = Sandbox()
+        box.allow(_Widget, mutators=["grow"])
+
+        assert {"append", "update", "grow"} <= box.mutators
+        box.attr_level = "read_only"
+        assert box.mutators == {"grow"}
+        box.attr_level = "none"
+        box.revoke(_Widget)
+        assert box.mutators == frozenset()
+
+    def test_revoke_removes_a_name_from_whichever_kind_holds_it(self) -> None:
+        box = Sandbox()
+        box.allow(_Widget, mutators=["grow"], attributes=["size"])
+        box.revoke(_Widget, ["grow"])
+
+        assert box.members[_Widget].names == {"size"}
 
 
 class TestToDictAndSharing:
     def test_shape_and_follows_changes(self) -> None:
         box = Sandbox([add], is_codeact=True, builtin_level="file")
-        box.allow(_Widget, ["size", "grow"])
-        box.allow(None, ["name"])
+        box.allow(_Widget, attributes=["size"], mutators=["grow"])
+        box.allow(None, attributes=["name"])
         d = box.to_dict()
 
         assert list(d["tools"]) == ["add"]
         assert (d["is_codeact"], d["builtin_level"], d["attr_level"]) == (True, "file", "read_mutate")
-        assert d["user_types"] == {"None": ["name"], f"{_Widget.__module__}.{_Widget.__qualname__}": ["grow", "size"]}
+        assert d["user_types"] == {
+            "None": {"accessors": [], "mutators": [], "attributes": ["name"]},
+            f"{_Widget.__module__}.{_Widget.__qualname__}": {"accessors": [], "mutators": ["grow"], "attributes": ["size"]},
+        }
 
     def test_one_object_shared_by_two_holders_is_one_registry(self) -> None:
         box = Sandbox()
@@ -502,7 +557,7 @@ class TestToDictAndSharing:
     def test_two_sandboxes_do_not_share_settings(self) -> None:
         first, second = Sandbox(), Sandbox()
         first.attr_level = "none"
-        first.allow(_Widget, ["grow"])
+        first.allow(_Widget, accessors=["grow"])
 
         assert second.attr_level == "read_mutate" and _Widget not in second.attr_table
         assert second.dispatch_tools[ATTR_ALIAS] is not first.dispatch_tools[ATTR_ALIAS]
@@ -526,7 +581,7 @@ class TestGatesFollowTheSettings:
         with pytest.raises(Exception, match="not in the currently available sandbox"):
             box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
 
-        box.allow(_Cfg, ["level"])
+        box.allow(_Cfg, attributes=["level"])
         assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"}).result == 2
 
         box.revoke(_Cfg)
@@ -548,7 +603,7 @@ class TestGatesFollowTheSettings:
         [
             lambda b: setattr(b, "builtin_level", "file"),
             lambda b: setattr(b, "attr_level", "read_only"),
-            lambda b: b.allow(_Widget, ["grow"]),
+            lambda b: b.allow(_Widget, accessors=["grow"]),
         ],
     )
     def test_every_change_rebuilds_both_gates(self, change) -> None:
@@ -564,7 +619,7 @@ class TestGatesFollowTheSettings:
         box = Sandbox()
         before = box.dispatch_tools
         with pytest.raises(ValueError):
-            box.allow(_Widget, ["nope"])
+            box.allow(_Widget, accessors=["nope"])
         with pytest.raises(ValueError):
             box.builtin_level = "bogus"
 
