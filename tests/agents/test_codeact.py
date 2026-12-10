@@ -124,7 +124,7 @@ class TestThink:
         agent.invoke({"prompt": "go"})
 
         system = agent.llm_engine.sent[0][0]["content"]
-        assert "core building blocks" in system and "price_of" in system
+        assert "functions and classes you define" in system and "price_of" in system
         assert "Exception classes" in system and "Be brief." in system
 
     @pytest.mark.parametrize("mode", MODES)

@@ -51,6 +51,7 @@ from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     INSTRUCTIONS_PRECEDENCE,
+    TOOL_CONTEXT_PREAMBLE,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
@@ -129,6 +130,7 @@ class ToolAgent(Agent, ABC):
     #: A concrete family must set it; there is no default, so an omission
     #: surfaces as an ``AttributeError`` when the system message is rendered.
     TOOL_INSTRUCTIONS: ClassVar[str]
+    _CONTEXT_PREAMBLE: ClassVar[str] = TOOL_CONTEXT_PREAMBLE
     #: What the model is told when a draft is rejected; each family sets it
     #: from ``constants/prompts.py``. ``{issues}`` is filled by ``_reject_draft``.
     _REJECTION_NOTICE: ClassVar[str]

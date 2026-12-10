@@ -186,18 +186,19 @@ def render_context_entries(
     return "---\n" + "\n---\n".join(entries) + "\n---"
 
 
-def render_task_block(prompt: str, entries_text: str) -> str:
+def render_task_block(prompt: str, entries_text: str, preamble: str = CONTEXT_PREAMBLE) -> str:
     """Wrap ``prompt`` in the task frame and put the context frame before it.
 
     The task frame is always present. The context frame (preamble and entries)
-    is present only when ``entries_text`` is non-empty. ``frame_content`` elides
+    is present only when ``entries_text`` is non-empty (``preamble`` opens it; a
+    tool agent passes its own). ``frame_content`` elides
     forged markers in both bodies; the entries were already elided field by
     field in ``render_context_entries``, and elision is idempotent.
     """
     task = frame_content(prompt, "USER TASK PROMPT")
     if not entries_text:
         return task
-    context = frame_content(f"{CONTEXT_PREAMBLE}\n\n{entries_text}", "RUNTIME CONTEXT")
+    context = frame_content(f"{preamble}\n\n{entries_text}", "RUNTIME CONTEXT")
     return f"{context}\n\n{task}"
 
 

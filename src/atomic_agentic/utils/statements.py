@@ -88,7 +88,7 @@ def check_statements(
 ) -> list[str]:
     """
     Validate names, tools and argument bindings across ``statements`` against
-    ``sandbox`` (its tools and mutator names; the
+    ``sandbox`` (its tools; the
     existing ``validate_references`` and ``check_call_bindings`` over the
     steps, in order), then, when ``remaining_budget`` is not ``None``, that
     the plan's total ``planned_calls`` fits it. Only ``PlanActAgent`` passes a
@@ -97,7 +97,7 @@ def check_statements(
     """
     issues = (
         validate_references(
-            statements, frozenset(sandbox), context_names, readonly_names, sandbox.mutators,
+            statements, frozenset(sandbox), context_names, readonly_names,
         )
         + check_call_bindings(statements, sandbox)
     )

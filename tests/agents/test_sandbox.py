@@ -284,8 +284,8 @@ class TestAttrLevels:
         table = Sandbox(is_codeact=is_codeact, attr_level="read_only").attr_table
         full = Sandbox(is_codeact=is_codeact).attr_table
 
-        mutators = Sandbox(is_codeact=is_codeact).mutators
-        assert not any(names & mutators for names in table.values())
+        members = Sandbox(is_codeact=is_codeact).members
+        assert not any(names & members[owner].mutators for owner, names in table.items())
         assert table[list] == {"copy", "count", "index"}
         assert table[dict] == {"copy", "get", "items", "keys", "values"}
         assert table[list] == full[list] - {"append", "extend", "insert", "pop", "remove", "reverse", "sort"}
@@ -513,17 +513,6 @@ class TestMemberKinds:
         assert box.unknown_members.accessors == {"name"}
         assert set(box.user_members) == {_Widget, None}
         assert box.members[list].mutators >= {"append"}
-
-    def test_mutators_is_the_union_across_types_and_follows_levels(self) -> None:
-        box = Sandbox()
-        box.allow(_Widget, mutators=["grow"])
-
-        assert {"append", "update", "grow"} <= box.mutators
-        box.attr_level = "read_only"
-        assert box.mutators == {"grow"}
-        box.attr_level = "none"
-        box.revoke(_Widget)
-        assert box.mutators == frozenset()
 
     def test_revoke_removes_a_name_from_whichever_kind_holds_it(self) -> None:
         box = Sandbox()

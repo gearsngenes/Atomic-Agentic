@@ -769,7 +769,6 @@ def validate_references(
     known_tools: frozenset[str],
     context_names: frozenset[str],
     readonly_names: frozenset[str],
-    mutators: frozenset[str],
 ) -> list[str]:
     """
     Walk ``statements`` step by step, tracking every previously-bound name
@@ -785,13 +784,12 @@ def validate_references(
     earlier-round bindings, ``task_result_N``), and must not be a registered
     tool id. An assignment target that names a read-only context variable
     (``readonly_names``) or a registered tool id is rejected; a writable
-    context name is allowed (it updates the variable). A mutating method call
-    (a name in ``mutators``, the sandbox's mutator names) called or read on a
-    read-only variable is also rejected: a task works on copies, so the change
-    would be lost. Aliases of a read-only variable are not tracked.
+    context name is allowed (it updates the variable). A task works on copies of
+    its context, so only an assignment to a read-only name is refused (the write
+    would be skipped); calling a mutating method on one is allowed.
     Comprehensive, not fail-fast: every unresolvable reference across the
-    whole sequence is collected and returned, never just the first. The plan's tool-call budget is checked separately, by
-    ``utils.statements.check_statements``.
+    whole sequence is collected and returned, never just the first. The plan's
+    tool-call budget is checked separately, by ``utils.statements.check_statements``.
 
     Returns ``[]`` if every reference resolves.
     """
@@ -835,15 +833,6 @@ def validate_references(
                     issues.append(
                         f"statement producing {label} references undefined name {ref!r}; "
                         "only names assigned earlier or listed in RUNTIME CONTEXT exist."
-                    )
-
-            if step.tool == ATTR_ALIAS and step.args[1] in mutators:
-                verb = "calls" if step.kwargs is not None else "reads"
-                for ref in sorted(readonly_names & set(extract_identifiers(step.args[0]))):
-                    issues.append(
-                        f"statement producing {label} {verb} mutating method "
-                        f"{step.args[1]!r} on {ref!r}, a readonly variable; "
-                        "copy it first, e.g. list(x)."
                     )
 
             if bound_name is not None:

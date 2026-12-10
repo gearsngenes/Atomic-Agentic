@@ -69,6 +69,7 @@ ROUND_MESSAGE_NAMES = (
 
 EXPECTED_NAMES = {
     "CONTEXT_PREAMBLE",
+    "TOOL_CONTEXT_PREAMBLE",
     "TOOLS_PREAMBLE",
     "INSTRUCTIONS_PRECEDENCE",
     "SANDBOX_PREAMBLE",
@@ -142,7 +143,7 @@ class TestRoundMessages:
             assert isinstance(getattr(prompt_constants, name), str), name
 
     def test_tools_preamble_says_tools_not_actions(self) -> None:
-        assert "tools you can call" in prompt_constants.TOOLS_PREAMBLE
+        assert "registered tool by its exact name" in prompt_constants.TOOLS_PREAMBLE
         assert "action" not in prompt_constants.TOOLS_PREAMBLE
 
     def test_limit_lines_say_tool_calls(self) -> None:
@@ -168,6 +169,13 @@ class TestSandboxFrameProse:
         for text in (SANDBOX_TYPES, SANDBOX_TYPES_READ_ONLY, SANDBOX_NO_TYPES):
             assert text.startswith("# BUILTIN-TYPE METHODS")
         assert SANDBOX_USER_TYPES.startswith("# USER-DEFINED TYPES")
+
+    def test_tool_context_preamble_carries_the_shared_context_facts(self) -> None:
+        text = prompt_constants.TOOL_CONTEXT_PREAMBLE
+
+        assert "readonly" in text and "task_result_i" in text and "not saved" in text
+        assert "framing" not in text and "====" not in text
+        assert "{" not in text.replace("<type>", "").replace("<value>", "")
 
     def test_refusal_text(self) -> None:
         assert SANDBOX_REFUSAL == "not in the currently available sandbox, try a different strategy"
@@ -204,7 +212,7 @@ class TestFamilyPromptContent:
 
     @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
     def test_teaches_value_and_bare_call_rules(self, prompt: str) -> None:
-        assert "never a wrapper" in prompt
+        assert "never a wrapper" not in prompt
         assert ".result" not in prompt and "`.value" not in prompt
         assert "discarded" in prompt
 
@@ -212,7 +220,7 @@ class TestFamilyPromptContent:
         ("prompt", "rule"),
         [
             (ONESHOT_PLANNER_PROMPT, "a tool name or any Python builtin name"),
-            (REACTOR_PROMPT, "assigning to a tool or any Python builtin name"),
+            (REACTOR_PROMPT, "a tool name or a Python builtin name"),
         ],
         ids=["planner", "reactor"],
     )

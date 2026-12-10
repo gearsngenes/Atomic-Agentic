@@ -1253,13 +1253,11 @@ class TestMutationAndSafety:
 
         assert agent.invoke({"prompt": "get a"}).result == 1
 
-    def test_mutator_on_a_readonly_variable_is_rejected_with_feedback(self) -> None:
-        script = fenced("items.append(99)\nreturn items")
-        agent = make_planact_agent([script, script], regeneration_limit=1)
+    def test_mutator_on_a_readonly_variable_runs_on_the_copy(self) -> None:
+        agent = make_planact_agent([fenced("items.append(99)\nreturn items")])
         agent.get_conversation().remember("items", [1], readonly=True)
 
-        with pytest.raises(ToolAgentError, match="mutating method 'append'"):
-            agent.invoke({"prompt": "go"})
+        assert agent.invoke({"prompt": "go"}).result == [1, 99]
         assert agent.get_conversation().context["items"].value == [1]
 
     def test_copying_a_readonly_variable_then_mutating_the_copy_works(self) -> None:

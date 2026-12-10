@@ -28,7 +28,7 @@ from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
-from atomic_agentic.constants.prompts import INSTRUCTIONS_PRECEDENCE
+from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
 from atomic_agentic.utils.statements import check_statements, compile_statements, run_statement
 
@@ -1041,6 +1041,22 @@ class TestTaskResultEntries:
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
         with pytest.raises(AgentError, match="Python keyword"):
             make_stub_tool_agent(inputs_to_context={"prompt": "class"})
+
+    def test_the_context_frame_opens_with_the_tool_agent_preamble(self) -> None:
+        agent = make_stub_tool_agent()
+        agent.get_conversation().remember("policy", ["be nice"])
+        block = agent._render_task_block(_new_task(agent))
+
+        assert TOOL_CONTEXT_PREAMBLE in block
+        assert CONTEXT_PREAMBLE not in block
+
+    def test_a_basic_agents_context_frame_keeps_the_general_preamble(self) -> None:
+        agent = BasicAgent(name="b", description="d", llm_engine=FakeLLMEngine(response_fn=lambda *_: "x"), record_enabled=False)
+        agent.get_conversation().remember("policy", ["be nice"])
+        block = agent._render_task_block(agent.create_task({"prompt": "go"}))
+
+        assert CONTEXT_PREAMBLE in block
+        assert TOOL_CONTEXT_PREAMBLE not in block
 
     def test_user_stored_readonly_variable_renders_with_value_and_is_passed_as_a_copy(self) -> None:
         agent = make_stub_tool_agent()

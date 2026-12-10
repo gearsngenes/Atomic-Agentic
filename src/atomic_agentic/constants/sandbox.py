@@ -46,8 +46,7 @@ _INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
 # deliberately absent from ``str`` (format-field syntax can traverse
 # attributes inside the template string); padding methods
 # (``center``/``ljust``/``rjust``/``zfill``) are absent until unbounded-size
-# evaluation is capped. The mutators of every type in a sandbox feed the
-# readonly check of utils/script.py's validate_references.
+# evaluation is capped.
 _INT_MEMBERS = TypeMembers(accessors=frozenset({"bit_length", "to_bytes"}))
 _SET_ACCESSORS: frozenset[str] = frozenset({
     "copy", "difference", "intersection", "issubset", "issuperset",
@@ -95,8 +94,7 @@ def _levels(table: dict[type, TypeMembers]) -> dict[str, dict[type, TypeMembers]
 
 # Method names whose result may be the very object they were read from, or a
 # part of it (so a mutation of the result mutates the receiver). Both
-# validate_references (readonly protection) and _reads_writes (concurrency
-# batches) follow an alias through these.
+# _reads_writes (concurrency batches) follows an alias through these.
 ALIAS_RETURNING_ATTR_METHODS: frozenset[str] = frozenset({"get", "pop", "setdefault"})
 
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")

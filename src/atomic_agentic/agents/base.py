@@ -35,7 +35,7 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
     RUNTIME_PARAM,
 )
-from ..constants.prompts import DEFAULT_PRE_INVOKE
+from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE
 from ..utils.binding import Binding, normalize_binding, slice_response
 from ..utils.core import is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
@@ -223,6 +223,7 @@ class Agent(AtomicInvokable, ABC):
     # Class-level configuration
     # ------------------------------------------------------------------ #
     result_cls: ClassVar[type[AgentResult]] = AgentResult
+    _CONTEXT_PREAMBLE: ClassVar[str] = CONTEXT_PREAMBLE
 
     # The only per-family variation ``create_task`` consults: which task
     # class to build. Further per-family seeding goes through ``_seed_task``.
@@ -938,7 +939,7 @@ class Agent(AtomicInvokable, ABC):
         2. ``render_context_entries`` over ``task.context`` (the call's working
            copy, never a first-round snapshot) with this family's name prefix.
         3. ``render_task_block`` wraps ``task.user_prompt`` and puts the
-           context block before it.
+           context block (opened by ``_CONTEXT_PREAMBLE``) before it.
 
         Never modifies ``task.user_prompt`` or ``task.context``. The prompt is
         always wrapped; the context block appears only when ``task.context`` is
@@ -948,7 +949,7 @@ class Agent(AtomicInvokable, ABC):
         """
         limit = self._conversations[task.conversation].context_preview_limit
         entries = render_context_entries(task.context, limit=limit)
-        return render_task_block(task.user_prompt, entries)
+        return render_task_block(task.user_prompt, entries, self._CONTEXT_PREAMBLE)
 
     def _bind_response(self, task: AgentTask) -> dict[str, Any]:
         """Slice the generated response per the two response routes.

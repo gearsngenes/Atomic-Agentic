@@ -21,8 +21,7 @@ and the settings are then shared). It holds:
 
 The derived read surfaces are what the gates and the parsers read: ``builtins``,
 the flat ``attr_table`` / ``unknown_attrs``, and the by-kind ``members`` /
-``unknown_members`` / ``user_members`` plus ``mutators`` (every mutator name,
-which the readonly check uses). Every change (a level or ``allow`` /
+``unknown_members`` / ``user_members``. Every change (a level or ``allow`` /
 ``revoke``) replaces the underlying sets, never edits them, then rebuilds the
 two gates, so ``dispatch_tools`` always reflects the settings in force (a gate
 fetched earlier keeps its old tables). No name starting with ``_`` can ever be
@@ -252,11 +251,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         return self._user_attrs
 
     @property
-    def mutators(self) -> frozenset[str]:
-        """Every mutator name of every type: the methods that change a value in place."""
-        return self._mutators
-
-    @property
     def attr_table(self) -> Mapping[type, frozenset[str]]:
         """Type to allowed attribute names: the level's table plus your own types. No ``None`` key."""
         return self._attr_table
@@ -408,7 +402,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._unknown_members = unknown
         self._attr_table = MappingProxyType({owner: members.names for owner, members in table.items()})
         self._unknown_attrs = unknown.names
-        self._mutators = frozenset().union(unknown.mutators, *(m.mutators for m in table.values()))
         self._builtin_gate = make_builtin_gate(self)
         self._attr_gate = make_attr_gate(self)
 

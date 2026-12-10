@@ -643,16 +643,13 @@ def _stmt(kind: str, target, *steps: Step) -> Statement:
     return Statement(ordinal=0, source="", kind=kind, target=target, steps=steps)
 
 
-_MUTATORS = Sandbox().mutators
-
-
 def _eval(expr: ast.expr) -> Step:
     return Step(kind="eval", args=(expr,))
 
 
 def _issues(statements, tools=(), context=(), readonly=()) -> list[str]:
     return validate_references(
-        statements, frozenset(tools), frozenset(context), frozenset(readonly), _MUTATORS,
+        statements, frozenset(tools), frozenset(context), frozenset(readonly),
     )
 
 
@@ -739,60 +736,34 @@ class TestValidateReferences:
         assert "(unassigned)" in issues[0]
 
 
-class TestValidateReferencesMutatorsOnReadonly:
-    def test_a_declared_mutator_on_a_readonly_name_is_flagged_and_an_accessor_is_not(self) -> None:
-        box = Sandbox()
-        box.allow(None, mutators=["renew"], accessors=["peek"])
-        readonly = frozenset({"ro"})
-
-        def check(script: str) -> list[str]:
-            return validate_references(
-                parse_generation(script, box), frozenset(), frozenset({"ro"}), readonly, box.mutators,
-            )
-
-        assert any("mutating method 'renew'" in i for i in check("ro.renew()"))
-        assert check("ro.peek()") == []
-
+class TestValidateReferencesOnReadonlyNames:
     @staticmethod
     def _check(script: str, readonly: frozenset[str] = frozenset({"ro"})) -> list[str]:
         return validate_references(
-            parse_generation(script), frozenset(), frozenset({"ro", "rw"}) | readonly, readonly, _MUTATORS,
+            parse_generation(script), frozenset(), frozenset({"ro", "rw"}) | readonly, readonly,
         )
 
-    def test_direct_mutator_on_a_readonly_name_is_flagged(self) -> None:
-        issues = self._check("ro.append(1)")
+    def test_a_mutator_call_or_read_on_a_readonly_name_is_accepted(self) -> None:
+        # a task works on copies, so only an assignment to a readonly name is refused
+        for script in ("ro.append(1)", "f = ro.append", "a = ro\na.append(1)", "ro.items.append(1)"):
+            assert self._check(script) == [], script
 
-        assert any("mutating method 'append'" in i and "'ro'" in i for i in issues)
+    def test_assigning_to_a_readonly_name_is_still_flagged(self) -> None:
+        issues = self._check("ro = 1")
 
-    def test_non_mutating_methods_and_writable_names_pass(self) -> None:
-        issues = self._check("a = ro.get(1)\nb = ro.copy()\nrw.append(1)")
-
-        assert all("mutating" not in i for i in issues)
-
-    def test_aliases_of_a_readonly_name_are_not_tracked(self) -> None:
-        # a task works on copies, so an in-place change through an alias is harmless
-        for setup in ("a = ro\na.append(1)", "v = ro.get(0)\nv.append(1)", "ro.items.append(1)"):
-            assert all("mutating" not in i for i in self._check(setup)), setup
-
-    def test_a_writable_name_may_be_read_for_its_mutator(self) -> None:
-        assert all("mutating" not in i for i in self._check("t(cb=rw.append)"))
-
-    def test_reading_a_mutator_off_a_readonly_name_is_flagged(self) -> None:
-        issues = self._check("t(cb=ro.append)")
-
-        assert any("reads mutating method 'append'" in i and "'ro'" in i for i in issues)
+        assert any("assigns to 'ro', a readonly variable" in i for i in issues)
 
     def test_hoisted_step_label_is_the_source(self) -> None:
         statement = parse_statement("y = unknown(1) + 2")
 
-        issues = validate_references([statement], frozenset(), frozenset(), frozenset(), _MUTATORS)
+        issues = validate_references([statement], frozenset(), frozenset(), frozenset())
 
         assert any("sub-step `unknown(1)` calls unregistered tool" in i for i in issues)
         assert all("_SUB_" not in i for i in issues)
 
     def test_own_step_label_stays_the_target(self) -> None:
         issues = validate_references(
-            [parse_statement("y = unknown(1)")], frozenset(), frozenset(), frozenset(), _MUTATORS,
+            [parse_statement("y = unknown(1)")], frozenset(), frozenset(), frozenset(),
         )
 
         assert any(i.startswith("statement producing y calls") for i in issues)
