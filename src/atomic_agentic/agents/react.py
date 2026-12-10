@@ -75,7 +75,6 @@ from ..models.agents.records import LLMRecord, ToolStatementAgentRecord
 from ..models.agents.tasks import ReActTask
 from ..utils.statements import (
     async_run_statement,
-    check_statements,
     compile_statements,
     render_statement_failure,
     render_statements,
@@ -287,23 +286,8 @@ class ReActAgent(ToolStatementAgent):
         if self._statements_remaining(task) == 1 and statement.kind != "return":
             return LAST_STATEMENT_ISSUE
 
-        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings and readonly writes reject the draft
-        issues = check_statements(
-            [statement], self._sandbox, frozenset(task.context), readonly,
-            self._sandbox.mutators, None,
-        )
-        if issues:
-            return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-        return statement
-
-    def prepare(self, task: ReActTask) -> ReActTask:
-        """No-op: arguments are resolved inside ``run_statement``."""
-        return task
-
-    async def async_prepare(self, task: ReActTask) -> ReActTask:
-        """Direct passthrough to ``prepare``."""
-        return self.prepare(task)
+        return self._issues([statement], task) or statement
 
     # ------------------------------------------------------------------ #
     # Act: run the statement

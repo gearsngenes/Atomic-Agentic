@@ -381,6 +381,17 @@ class TestPlanActContext:
         task = agent.act(task)
         assert task.context["b"].value == 3
 
+    def test_an_alias_mutated_in_a_later_round_leaves_the_readonly_original_alone(self) -> None:
+        agent = make_planact_agent(
+            ["y = b[0]\nz = fail_tool()", "y.append(5)\nreturn y"], replanning_limit=1,
+        )
+        original = [[1]]
+        agent.get_conversation().remember("b", original, "kept", readonly=True)
+
+        assert agent.invoke({"prompt": "run"}).result == [1, 5]
+        assert agent.get_conversation().context["b"].value is original
+        assert original == [[1]]
+
     def test_hoisted_values_never_reach_the_context(self) -> None:
         agent = make_planact_agent(["x = add(multiply(2, 3), 4)"])
         task = agent.act(agent.think(new_task(agent)))
@@ -1201,14 +1212,15 @@ class TestPlanActConclude:
 # Mutation by reference and the restricted-grammar safety corpus
 # --------------------------------------------------------------------------- #
 class TestMutationAndSafety:
-    def test_method_call_mutates_the_context_variable_in_place(self) -> None:
+    def test_method_call_mutates_the_tasks_copy_not_the_conversations_value(self) -> None:
         agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
         agent.get_conversation().remember("items", [1, 2, 3])
 
         result = agent.invoke({"prompt": "mutate"})
 
         assert result.result == [1, 2, 3, 99]
-        assert agent.get_conversation().context["items"].value == [1, 2, 3, 99]
+        # only an assigned name is written back; an in-place change stays in the task
+        assert agent.get_conversation().context["items"].value == [1, 2, 3]
 
     def test_mutation_persists_across_a_repair_round(self) -> None:
         agent = make_planact_agent(

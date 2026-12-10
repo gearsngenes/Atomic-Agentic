@@ -382,7 +382,7 @@ print(result.result)
 | `stdout_hint_limit` | 2000 | Characters of `print` output kept; `None` for all |
 | `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
 
-Conversation variables are available to the script by name, as copies. After a
+Conversation variables are available to the script by name, as copies (every tool agent works on copies of its context values, so only an assigned name is ever written back). A subclass of a type you `allow` also gets that type's names. After a
 successful run, the script's data variables are written back to the names the
 conversation already holds (read-only ones excepted). To reuse a class the model
 wrote, hold its name in context and register its attributes with

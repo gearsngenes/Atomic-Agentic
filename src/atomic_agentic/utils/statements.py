@@ -81,14 +81,14 @@ def compile_statements(
 
 def check_statements(
     statements: Sequence[Statement],
-    tools: Mapping[str, AtomicInvokable],
+    sandbox: Sandbox,
     context_names: frozenset[str],
     readonly_names: frozenset[str],
-    mutators: frozenset[str],
     remaining_budget: Optional[int] = None,
 ) -> list[str]:
     """
-    Validate names, tools and argument bindings across ``statements`` (the
+    Validate names, tools and argument bindings across ``statements`` against
+    ``sandbox`` (its tools and mutator names; the
     existing ``validate_references`` and ``check_call_bindings`` over the
     steps, in order), then, when ``remaining_budget`` is not ``None``, that
     the plan's total ``planned_calls`` fits it. Only ``PlanActAgent`` passes a
@@ -96,8 +96,10 @@ def check_statements(
     its own ``_vet``). Returns the issue list, ``[]`` when clean.
     """
     issues = (
-        validate_references(statements, frozenset(tools), context_names, readonly_names, mutators)
-        + check_call_bindings(statements, tools)
+        validate_references(
+            statements, frozenset(sandbox), context_names, readonly_names, sandbox.mutators,
+        )
+        + check_call_bindings(statements, sandbox)
     )
     if remaining_budget is not None:
         total = sum(planned_calls(statement) for statement in statements)

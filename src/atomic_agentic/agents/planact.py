@@ -78,7 +78,6 @@ from ..models.results.agents import PlanActAgentResult
 from ..exceptions import BlackboardParseError, ToolAgentError
 from ..utils.statements import (
     async_run_statement,
-    check_statements,
     compile_statements,
     plan_batches,
     render_statements,
@@ -364,23 +363,8 @@ class PlanActAgent(ToolStatementAgent):
 
         limit = self._tool_calls_limit
         remaining = None if limit is None else max(limit - task.tool_calls_used, 0)
-        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings, readonly writes and an over-budget plan reject the draft
-        issues = check_statements(
-            statements, self._sandbox, frozenset(task.context), readonly,
-            self._sandbox.mutators, remaining,
-        )
-        if issues:
-            return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-        return statements
-
-    def prepare(self, task: PlanActTask) -> PlanActTask:
-        """No-op: arguments are resolved inside ``run_statement``."""
-        return task
-
-    async def async_prepare(self, task: PlanActTask) -> PlanActTask:
-        """Direct passthrough to ``prepare``."""
-        return self.prepare(task)
+        return self._issues(statements, task, remaining) or statements
 
     # ------------------------------------------------------------------ #
     # Act: run one batch

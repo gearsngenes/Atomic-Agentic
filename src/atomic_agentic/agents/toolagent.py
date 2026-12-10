@@ -31,8 +31,8 @@ budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
 
 from __future__ import annotations
 
-import copy
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from typing import (
     Any,
     Callable,
@@ -57,6 +57,7 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
+from ..utils.agents import best_effort_copy
 from ..utils.core import find_non_data
 from ..utils.rendering import frame_content
 from ..utils.script import script_context_clashes, script_reserved_context_names
@@ -473,38 +474,42 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     def _seed_task(self, task: ToolAgentTask) -> None:
         """
-        Add one read-only ``task_result_i`` entry per visible prior turn, then
-        check that every context name is usable in a script.
+        Copy the context values, add one read-only ``task_result_i`` entry per
+        visible prior turn, then check that every context name is usable in a
+        script.
 
         Runs after ``_seed_context``; ``task.context`` already holds the
         conversation's variables, runtime and input-bound values.
 
-        1. For ``i, turn in enumerate(task.turns)`` (the enumeration
+        1. Every value in ``task.context`` is replaced by ``best_effort_copy``
+           (one memo for the whole task), so the task never works on the
+           caller's or the conversation's objects: they change only through
+           ``_write_context`` after the task.
+        2. For ``i, turn in enumerate(task.turns)`` (the enumeration
            ``summarize`` uses, so ``i`` matches the history labels): the
-           turn's ``generated_response``, deep-copied (an uncopyable result is
-           used as-is, never an error), becomes a ``readonly`` variable named
-           ``task_result_{i}`` with ``preview_limit=0`` and no description.
-           A result that is not data is skipped (its index stays unused).
-        2. Written straight into ``task.context``, not through
-           ``_write_context``: the entries stay out of ``task.changed_context``
-           and are never persisted.
-        3. RULE: no context name is also a registered tool id, and none is a
+           turn's ``generated_response``, copied the same way, becomes a
+           ``readonly`` variable named ``task_result_{i}`` with
+           ``preview_limit=0`` and no description. A result that is not data is
+           skipped (its index stays unused).
+        3. Written straight into ``task.context``, not through
+           ``_write_context``: the copies and entries stay out of
+           ``task.changed_context`` and are never persisted.
+        4. RULE: no context name is also a registered tool id, and none is a
            framework name, a Python builtin or a ``_SUB_`` name. Either raises
            ``AgentInvocationError`` before any model call.
         """
+        memo: dict[int, Any] = {}
+        for name, variable in list(task.context.items()):
+            task.context[name] = replace(variable, value=best_effort_copy(name, variable.value, memo))
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
             # RULE: context is data only, so no later turn or agent receives a
             # function or other capability this way; that turn gets no entry
             if find_non_data(value) is not None:
                 continue
-            try:
-                value = copy.deepcopy(value)
-            except Exception:
-                pass
             name = f"{TASK_RESULT_PREFIX}{i}"
             task.context[name] = ContextVariable(
-                name=name, value=value, readonly=True, preview_limit=0
+                name=name, value=best_effort_copy(name, value, memo), readonly=True, preview_limit=0
             )
         clashes = script_context_clashes(task.context, self._sandbox)
         if clashes:

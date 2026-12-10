@@ -91,7 +91,7 @@ SANDBOX_USER_TYPES = (
     "Types specific to this task, such as what a tool returns, and what you can "
     "use on a value of each. Attributes are read without calling "
     "(`loan.due_day`); accessors and mutators are called like the builtin-type "
-    "methods.\n{blocks}"
+    "methods. A subclass of a listed type also gets that type's names.\n{blocks}"
 )
 """USER-DEFINED TYPES section (only when the sandbox has any)."""
 

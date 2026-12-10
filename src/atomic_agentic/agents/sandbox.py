@@ -279,7 +279,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         ``accessors`` (methods that return a value and leave the object
         unchanged), ``mutators`` (methods that change it in place) and
         ``attributes`` (read without calling). ``None`` addresses the
-        unknown-type box. Applies at every level.
+        unknown-type box. Applies at every level. A subclass of a listed type
+        also gets that type's names, so it cannot be narrower than its parent.
 
         1. ``type_`` is ``None`` or a type that is not a built-in type (the
            attribute level owns those); at least one name overall.

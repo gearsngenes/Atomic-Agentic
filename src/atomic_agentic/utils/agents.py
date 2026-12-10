@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -24,6 +25,8 @@ from ..models.results.agents import ToolUsageRecord, ToolUsageReport
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "evaluate_expr",
     "extract_identifiers",
@@ -38,6 +41,7 @@ __all__ = [
     "check_call_bindings",
     "check_text",
     "check_text_list",
+    "best_effort_copy",
 ]
 
 
@@ -234,6 +238,35 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
         total_dispatched=sum(counts.values()),
         total_failed=total_failed,
     )
+
+
+def best_effort_copy(name: str, value: Any, memo: dict[int, Any]) -> Any:
+    """
+    A copy of a context value for a task to work on, so the original is never
+    changed in place.
+
+    1. ``copy.deepcopy(value, memo)``; the ``memo`` is shared across a task's
+       variables, so two names holding one object still share it in the task.
+    2. On any ``Exception``: ``copy.copy(value)`` (the top level is protected,
+       nested objects are shared); logged at debug.
+    3. On any ``Exception``: the original, logged as a warning naming ``name``
+       (a mutation reaches the original). Never raises.
+    """
+    try:
+        return copy.deepcopy(value, memo)
+    except Exception as error:
+        logger.debug(
+            f"context variable {name!r} could not be deep-copied "
+            f"({type(error).__name__}); using a shallow copy"
+        )
+    try:
+        return copy.copy(value)
+    except Exception as error:
+        logger.warning(
+            f"context variable {name!r} could not be copied "
+            f"({type(error).__name__}); the task works on the original"
+        )
+    return value
 
 
 def check_text(value: Any, label: str) -> str:

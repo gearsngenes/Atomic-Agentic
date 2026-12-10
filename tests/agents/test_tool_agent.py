@@ -899,6 +899,37 @@ class _Uncopyable:
         raise RuntimeError("cannot copy")
 
 
+class TestContextCopies:
+    def test_task_values_are_copies_and_the_originals_survive_in_place_mutation(self) -> None:
+        agent = make_stub_tool_agent(use_runtime_context=True)
+        original = {"items": [1, 2]}
+        agent.get_conversation().remember("box", original, "kept", readonly=True)
+
+        task = _new_task(agent)
+        value = task.context["box"].value
+
+        assert value == original and value is not original
+        assert task.context["box"].readonly is True
+        value["items"].append(3)
+        assert original == {"items": [1, 2]}
+        assert agent.get_conversation().context["box"].value is original
+
+    def test_runtime_values_are_copied_and_two_names_for_one_object_stay_one_object(self) -> None:
+        agent = make_stub_tool_agent(use_runtime_context=True)
+        shared = [1]
+
+        task = agent.create_task(agent.filter_inputs({"prompt": "p", "runtime_context": {"a": shared, "b": shared}}))
+
+        assert task.context["a"].value is task.context["b"].value
+        assert task.context["a"].value is not shared
+
+    def test_the_copy_step_marks_nothing_changed(self) -> None:
+        agent = make_stub_tool_agent(use_runtime_context=True)
+        task = agent.create_task(agent.filter_inputs({"prompt": "p", "runtime_context": {"a": [1]}}))
+
+        assert task.changed_context == {"a"}  # the seeding write only; copying adds nothing
+
+
 class TestTaskResultEntries:
     def test_one_readonly_hidden_entry_per_turn(self) -> None:
         agent = make_stub_tool_agent()
@@ -936,23 +967,28 @@ class TestTaskResultEntries:
 
         assert task.context["task_result_0"].value is agent.get_conversation().records[0].generated_response
 
-    def test_result_whose_deepcopy_raises_is_used_as_is(self) -> None:
+    def test_result_whose_deepcopy_raises_gets_a_shallow_copy(self, caplog: pytest.LogCaptureFixture) -> None:
         result = _Uncopyable()
         agent = make_stub_tool_agent()
         _commit(agent, result)
 
-        task = _new_task(agent)
+        with caplog.at_level("DEBUG", logger="atomic_agentic.utils.agents"):
+            task = _new_task(agent)
 
-        assert task.context["task_result_0"].value is result
+        value = task.context["task_result_0"].value
+        assert isinstance(value, _Uncopyable) and value is not result
+        assert any("shallow copy" in r.message and "task_result_0" in r.message for r in caplog.records)
 
-    def test_lock_result_is_used_as_is(self) -> None:
+    def test_lock_result_is_used_as_is_with_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         lock = threading.Lock()
         agent = make_stub_tool_agent()
         _commit(agent, lock)
 
-        task = _new_task(agent)
+        with caplog.at_level("WARNING", logger="atomic_agentic.utils.agents"):
+            task = _new_task(agent)
 
         assert task.context["task_result_0"].value is lock
+        assert any("task_result_0" in r.message and "original" in r.message for r in caplog.records)
 
     def test_entries_are_not_in_changed_context(self) -> None:
         agent = make_stub_tool_agent()
@@ -1006,7 +1042,7 @@ class TestTaskResultEntries:
         with pytest.raises(AgentError, match="Python keyword"):
             make_stub_tool_agent(inputs_to_context={"prompt": "class"})
 
-    def test_user_stored_readonly_variable_renders_with_value_and_is_passed_by_reference(self) -> None:
+    def test_user_stored_readonly_variable_renders_with_value_and_is_passed_as_a_copy(self) -> None:
         agent = make_stub_tool_agent()
         conv = agent.get_conversation()
         conv.remember("policy", ["be nice"], "House rules", readonly=True)
@@ -1019,7 +1055,8 @@ class TestTaskResultEntries:
         assert "description: House rules" in block
         assert "be nice" in block
         assert "value hidden" not in block
-        assert task.context["policy"].value is conv.context["policy"].value
+        assert task.context["policy"].value == conv.context["policy"].value
+        assert task.context["policy"].value is not conv.context["policy"].value
 
     def test_inputs_to_context_values_appear_in_the_block(self) -> None:
         agent = make_stub_tool_agent(inputs_to_context={"prompt": "ask"})
@@ -1057,9 +1094,7 @@ class TestContextNamesAcrossDoors:
         assert task.context[COMP].value == "from-input"
 
         statements, _ = compile_statements(f"answer = {DEC}", Sandbox(), limit=1)
-        issues = check_statements(
-            statements, agent.sandbox, frozenset(task.context), frozenset(), agent.sandbox.mutators
-        )
+        issues = check_statements(statements, agent.sandbox, frozenset(task.context), frozenset())
         assert issues == []
 
     def test_runtime_key_alone_lands_on_the_stored_variable(self) -> None:

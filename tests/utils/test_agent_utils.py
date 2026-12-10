@@ -9,6 +9,7 @@ from atomic_agentic.constants.agents import ATTR_ALIAS, KWARGS_UNPACK_KEY, PY_BU
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import (
+    best_effort_copy,
     build_usage_report,
     counts_as_call,
     check_call_bindings,
@@ -308,3 +309,47 @@ class TestCheckTextList:
     def test_a_blank_item_raises_value_error_with_its_position(self) -> None:
         with pytest.raises(ValueError, match=r"my label\[1\]"):
             check_text_list(["ok", " "], "my label")
+
+
+class _NoDeepCopy:
+    def __deepcopy__(self, memo):
+        raise RuntimeError("no deep copy")
+
+
+class _NoCopy(_NoDeepCopy):
+    def __copy__(self):
+        raise RuntimeError("no copy")
+
+
+class TestBestEffortCopy:
+    def test_deep_copy_is_equal_and_independent(self) -> None:
+        original = {"a": [1, [2]]}
+
+        copied = best_effort_copy("v", original, {})
+
+        assert copied == original and copied is not original
+        assert copied["a"][1] is not original["a"][1]
+
+    def test_a_shared_memo_keeps_two_names_on_one_object(self) -> None:
+        shared, memo = [1], {}
+
+        assert best_effort_copy("a", shared, memo) is best_effort_copy("b", shared, memo)
+
+    def test_shallow_copy_when_deep_copy_fails(self, caplog: pytest.LogCaptureFixture) -> None:
+        original = _NoDeepCopy()
+
+        with caplog.at_level("DEBUG", logger="atomic_agentic.utils.agents"):
+            copied = best_effort_copy("v", original, {})
+
+        assert isinstance(copied, _NoDeepCopy) and copied is not original
+        assert [r.levelname for r in caplog.records] == ["DEBUG"]
+
+    def test_the_original_with_a_warning_when_both_fail(self, caplog: pytest.LogCaptureFixture) -> None:
+        original = _NoCopy()
+
+        with caplog.at_level("DEBUG", logger="atomic_agentic.utils.agents"):
+            copied = best_effort_copy("v", original, {})
+
+        assert copied is original
+        assert [r.levelname for r in caplog.records] == ["DEBUG", "WARNING"]
+        assert "'v'" in caplog.records[-1].message

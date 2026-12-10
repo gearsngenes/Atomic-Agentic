@@ -93,38 +93,44 @@ def make_attr_gate(sandbox: Sandbox) -> Tool:
         with this dispatcher's own same-named parameters during ``Tool``-level
         binding. Both ``None`` marks a read (no call), both set marks a call.
 
-        1. Walk ``type(obj).__mro__`` over the sandbox's attribute table and
-           take the first class with an entry. A class with its own entry does
-           not inherit its parent's (explicit per type). Entry found:
-           ``attr_name`` must be in it, else ``ValueError``. No entry:
-           ``attr_name`` must be in the sandbox's unknown-type names, else
-           ``ValueError``.
+        1. Walk ``type(obj).__mro__`` over the sandbox's attribute table. The
+           names of every class along it count (a subclass also gets its
+           parent's names): the owner is the first class whose entry lists
+           ``attr_name``. Some class has an entry but none lists it: a
+           ``ValueError``. No class has an entry: ``attr_name`` must be in the
+           sandbox's unknown-type names, else ``ValueError``.
         2. A read (``args`` and ``kwargs`` both ``None``) returns
            ``getattr(obj, attr_name)`` (a data attribute lives on the
            instance); a callable value is allowed.
            Otherwise it is a call, and a ``None`` side is simply not passed.
-        3. A call calls the method off the table class (off ``type(obj)`` in the unknown-type case), never the
+        3. A call calls the method off the owner class (off ``type(obj)`` in the unknown-type case), never the
            instance, so a subclass override or instance attribute can't change
            what runs.
 
         It doesn't trust that parse time (``utils/script.py``) already
         rejected unknown or dunder names.
         """
+        owner = None
+        listed = False
         for cls in type(obj).__mro__:
             allowed = table.get(cls)
-            if allowed is not None:
-                if attr_name not in allowed:
-                    raise ValueError(f"attribute {cls.__name__}.{attr_name} is {SANDBOX_REFUSAL}")
+            if allowed is None:
+                continue
+            listed = True
+            if attr_name in allowed:
+                owner = cls
                 break
-        else:
+        if owner is None:
+            if listed:
+                raise ValueError(f"attribute {type(obj).__name__}.{attr_name} is {SANDBOX_REFUSAL}")
             if attr_name not in unknown_names:
                 raise ValueError(
                     f"attribute access on {type(obj).__name__!r} values is {SANDBOX_REFUSAL}"
                 )
-            cls = type(obj)
+            owner = type(obj)
         if args is None and kwargs is None:
             return getattr(obj, attr_name)
-        return getattr(cls, attr_name)(obj, *(args or ()), **(kwargs or {}))
+        return getattr(owner, attr_name)(obj, *(args or ()), **(kwargs or {}))
 
     return Tool(
         function=attr,

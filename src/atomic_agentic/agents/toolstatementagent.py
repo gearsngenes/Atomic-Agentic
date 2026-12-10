@@ -22,7 +22,7 @@ from __future__ import annotations
 from abc import ABC
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, Optional
 
 from .toolagent import ToolAgent
 from ..constants.core import NO_VAL
@@ -30,7 +30,7 @@ from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
 from ..utils.agents import build_usage_report
 from ..utils.core import find_non_data
-from ..utils.statements import render_statements
+from ..utils.statements import check_statements, render_statements
 
 
 class ToolStatementAgent(ToolAgent, ABC):
@@ -42,6 +42,8 @@ class ToolStatementAgent(ToolAgent, ABC):
     - ``_namespace`` and ``_commit``: what a statement runs against, and how
       its outcome is filed (``task.completed``/``failed_statements``) and bound
       into ``task.context``.
+    - ``_issues``: the shared vet check (names, bindings, readonly, budget).
+    - ``prepare`` / ``async_prepare``: no-ops (arguments resolve in ``run_statement``).
     - ``_exhaustion_detail``: the round's failed statements for the
       budget-exhausted error.
     - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
@@ -92,6 +94,29 @@ class ToolStatementAgent(ToolAgent, ABC):
         # STATE: one write binds every success, even when others failed
         self._write_context(task, bound, create=True)
         return failed
+
+    def _issues(
+        self,
+        statements: Sequence[Statement],
+        task: ToolStatementTask,
+        remaining_budget: Optional[int] = None,
+    ) -> str | None:
+        """The numbered issues that reject ``statements`` (unknown names, bad
+        bindings, readonly writes, and an over-budget plan when
+        ``remaining_budget`` is given), or ``None`` when they are clean."""
+        readonly = frozenset(name for name, variable in task.context.items() if variable.readonly)
+        issues = check_statements(
+            statements, self._sandbox, frozenset(task.context), readonly, remaining_budget,
+        )
+        return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues)) if issues else None
+
+    def prepare(self, task: ToolStatementTask) -> ToolStatementTask:
+        """No-op: arguments are resolved inside ``run_statement``."""
+        return task
+
+    async def async_prepare(self, task: ToolStatementTask) -> ToolStatementTask:
+        """Direct passthrough to ``prepare``."""
+        return self.prepare(task)
 
     def _exhaustion_detail(self, task: ToolStatementTask) -> str:
         """The failed round's statements for the budget-exhausted error."""

@@ -101,9 +101,11 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
     def is_script(cls: type) -> bool:
         return script.get(id(cls)) is cls
 
-    def entry(cls: type) -> tuple[type, frozenset[str]] | None:
-        """The first class along ``cls``'s MRO with a table entry, and its names."""
-        return next(((c, table[id(c)]) for c in _mro(cls) if id(c) in table), None)
+    def listing(cls: type, name: str) -> tuple[type | None, bool]:
+        """The first class along ``cls``'s MRO whose entry lists ``name`` (else ``None``), and
+        whether any class along it has an entry. The entries of every class along the MRO count."""
+        chain = [c for c in _mro(cls) if id(c) in table]
+        return next((c for c in chain if name in table[id(c)]), None), bool(chain)
 
     def definer(chain: tuple[type, ...], name: str) -> type | None:
         """The first class along ``chain`` with ``name``: the one Python takes it from."""
@@ -114,8 +116,7 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
         cls = definer(chain, name)
         if cls is None or is_script(cls):  # on no class: an instance attribute, or AttributeError
             return False
-        found = entry(cls)
-        return found is None or name not in found[1]
+        return listing(cls, name)[0] is None
 
     def attr(obj: Any, name: str, write: bool = False) -> Any:
         """
@@ -154,15 +155,16 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
 
         # 3. A class itself (str.upper, Cart.from_list), taken from the listed class
         if is_class:
-            found = entry(obj)
-            if found is not None and name in found[1]:
-                return getattr(found[0], name)
+            listed_by = listing(obj, name)[0]
+            if listed_by is not None:
+                return getattr(listed_by, name)
 
-        # 4. Any other object: its type's entry, else the unknown-type names
-        found = entry(type(obj))
-        base, names = found if found is not None else (type(obj), unknown)
-        if name not in names:
-            _refuse(what)
+        # 4. Any other object: its type's entries along the MRO, else the unknown-type names
+        base, has_entry = listing(type(obj), name)
+        if base is None:
+            if has_entry or name not in unknown:
+                _refuse(what)
+            base = type(obj)
         for cls in _mro(base):  # bind from the listed class, never an instance override
             if name in vars(cls):
                 raw = vars(cls)[name]

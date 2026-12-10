@@ -35,19 +35,32 @@ def add(x: int, y: int) -> int:
     return x + y
 
 
+class Loan:
+    balance = 5
+
+    def total(self) -> int:
+        return 7
+
+
+class SecuredLoan(Loan):
+    collateral = "house"
+
+
 class Run:
     """One script through vet, rewrite, namespace and executor."""
 
     def __init__(
         self, source: str, *, context: dict | None = None, tools: dict | None = None,
         timeout: float | None = 2, limit: int | None = 2000, traced: bool = False,
+        sandbox: Sandbox | None = None,
     ) -> None:
         context, tools = context or {}, tools or {}
-        tree = vet_script(source, Sandbox(is_codeact=True), tool_names=tools, context_names=context)
+        sandbox = Sandbox(is_codeact=True) if sandbox is None else sandbox
+        tree = vet_script(source, sandbox, tool_names=tools, context_names=context)
         self.stdout = io.StringIO()
         self.calls: list | None = [] if traced else None
         self.namespace = build_namespace(
-            Sandbox(is_codeact=True), tools=tools, context=context, stdout=self.stdout,
+            sandbox, tools=tools, context=context, stdout=self.stdout,
             stdout_limit=limit, calls=self.calls,
         )
         self.error, self.line = execute_script(rewrite_script(tree), self.namespace, timeout)
@@ -134,6 +147,22 @@ class TestGates:
         )
 
         assert Run(source).result == (5, 0, "A")
+
+    def test_a_subclass_with_its_own_entry_also_gets_its_parents_names(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan, accessors=["total"], attributes=["balance"])
+        box.allow(SecuredLoan, attributes=["collateral"])
+        source = "__result__ = (s.collateral, s.balance, s.total())"
+
+        assert Run(source, context={"s": SecuredLoan()}, sandbox=box).result == ("house", 5, 7)
+
+    def test_a_name_no_class_along_the_chain_lists_is_refused(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan, accessors=["total"])
+        box.allow(SecuredLoan, attributes=["collateral"])
+        box.allow(None, attributes=["balance"])  # the unknown box does not apply: the chain has entries
+
+        assert Run("__result__ = s.balance", context={"s": SecuredLoan()}, sandbox=box).error is not None
 
     def test_subclassing_a_listed_builtin_keeps_its_listed_methods(self) -> None:
         source = "class D(dict):\n    def first(self):\n        return self.get('a')\n__result__ = D(a=1).first()"

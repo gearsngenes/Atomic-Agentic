@@ -247,7 +247,7 @@ class TestGatesFollowTheSandboxSettings:
         with pytest.raises(ToolInvocationError):
             _attr_on(_attr_gate(box), _Proxy(), "run")
 
-    def test_a_subclass_entry_replaces_its_parents(self) -> None:
+    def test_a_subclass_entry_adds_to_its_parents(self) -> None:
         box = Sandbox()
         assert _attr_on(_attr_gate(box), _MyDict(a=1), "get", "a") == 1
 
@@ -255,8 +255,7 @@ class TestGatesFollowTheSandboxSettings:
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
-            _attr_on(gate, _MyDict(a=1), "get", "a")
+        assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
 
     def test_a_subclass_entry_composed_from_the_parents_keeps_both(self) -> None:
         box = Sandbox()
@@ -295,6 +294,13 @@ class _SubPoint(_Point):
     pass
 
 
+class _Other:
+    shout = None
+
+    def __init__(self) -> None:
+        self.shout = lambda: "hi"
+
+
 def _read_gate(extra: dict | None = None) -> Any:
     box = Sandbox()
     for owner, names in (extra or {}).items():
@@ -322,13 +328,36 @@ class TestAttrGateRead:
         with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
             _read(gate, _Point(), "move")
 
-    def test_a_subclass_does_not_inherit_its_parents_entry_but_walks_the_mro(self) -> None:
+    def test_a_subclass_with_its_own_entry_also_gets_its_parents_names(self) -> None:
         gate = _read_gate({_Point: frozenset({"x"}), _SubPoint: frozenset({"move"})})
 
-        with pytest.raises(ToolInvocationError, match="_SubPoint.x"):
-            _read(gate, _SubPoint(), "x")
+        assert _read(gate, _SubPoint(), "x") == 3
+        assert _attr_on(gate, _SubPoint(), "move") == "moved"
         # without its own entry a subclass falls to the parent's entry
         assert _read(_read_gate({_Point: frozenset({"x"})}), _SubPoint(), "x") == 3
+
+    def test_a_name_no_class_along_the_chain_lists_is_refused(self) -> None:
+        gate = _read_gate({_Point: frozenset({"x"}), _SubPoint: frozenset({"move"})})
+
+        with pytest.raises(ToolInvocationError, match="_SubPoint.shout"):
+            _read(gate, _SubPoint(), "shout")
+
+    def test_the_unknown_box_applies_only_when_no_class_along_the_chain_has_an_entry(self) -> None:
+        gate = _read_gate({_Point: frozenset({"x"}), None: frozenset({"shout"})})
+
+        with pytest.raises(ToolInvocationError, match="_Point.shout"):
+            _read(gate, _Point(), "shout")
+        assert callable(_read(gate, _Other(), "shout"))
+
+    def test_callable_arguments_pass_the_builtin_and_attr_gates(self) -> None:
+        assert _builtin("max", [1, 3, 2], key=str) == 3
+        assert _builtin("sorted", ["bb", "a"], key=len) == ["a", "bb"]
+        assert _attr(["b", "a"], "index", "a") == 1
+
+    def test_a_callable_argument_cannot_reach_a_name_the_tables_refuse(self) -> None:
+        # a bound method can only be read through the gate, which refuses an unlisted name
+        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+            _attr_on(_DEFAULT_ATTR_GATE, _Point(), "move")
 
     def test_an_unknown_type_reads_only_a_box_name(self) -> None:
         gate = _read_gate({None: frozenset({"x"})})

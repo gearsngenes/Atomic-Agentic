@@ -16,7 +16,6 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
 )
 from ..constants.prompts import SANDBOX_REFUSAL
-from ..constants.sandbox import ALIAS_RETURNING_ATTR_METHODS
 from ..exceptions import BlackboardParseError, ToolRegistrationError
 from ..models.agents.statement_models import Statement, Step
 from .agents import (
@@ -787,23 +786,17 @@ def validate_references(
     tool id. An assignment target that names a read-only context variable
     (``readonly_names``) or a registered tool id is rejected; a writable
     context name is allowed (it updates the variable). A mutating method call
-    (a name in ``mutators``, the sandbox's mutator names) called or read on a read-only variable, or on
-    a name assigned from one (directly, through an attribute read, or via
-    ``get``/``pop``/``setdefault``), is also rejected. Comprehensive, not fail-fast: every unresolvable reference
-    across the whole sequence is collected and returned, never just the
-    first. The plan's tool-call budget is checked separately, by
+    (a name in ``mutators``, the sandbox's mutator names) called or read on a
+    read-only variable is also rejected: a task works on copies, so the change
+    would be lost. Aliases of a read-only variable are not tracked.
+    Comprehensive, not fail-fast: every unresolvable reference across the
+    whole sequence is collected and returned, never just the first. The plan's tool-call budget is checked separately, by
     ``utils.statements.check_statements``.
 
     Returns ``[]`` if every reference resolves.
     """
     bound: set[str] = set()
     issues: list[str] = []
-    # Names a mutating method call must not touch: the read-only context
-    # variables plus any name that aliases one (see the end of the loop).
-    protected: set[str] = set(readonly_names)
-    # Each protected name's root: the readonly variable(s) the model wrote that
-    # it traces back to, so a message never shows a scratch name.
-    roots: dict[str, set[str]] = {name: {name} for name in readonly_names}
 
     for statement in statements:
         for step in statement.steps:
@@ -846,12 +839,11 @@ def validate_references(
 
             if step.tool == ATTR_ALIAS and step.args[1] in mutators:
                 verb = "calls" if step.kwargs is not None else "reads"
-                hit = protected & set(extract_identifiers(step.args[0]))
-                for ref in sorted({root for name in hit for root in roots[name]}):
+                for ref in sorted(readonly_names & set(extract_identifiers(step.args[0]))):
                     issues.append(
                         f"statement producing {label} {verb} mutating method "
-                        f"{step.args[1]!r} on {ref!r}, a readonly variable "
-                        "(or a name bound to one); copy it first, e.g. list(x)."
+                        f"{step.args[1]!r} on {ref!r}, a readonly variable; "
+                        "copy it first, e.g. list(x)."
                     )
 
             if bound_name is not None:
@@ -864,27 +856,6 @@ def validate_references(
                         f"statement assigns to {bound_name!r}, a registered tool; "
                         "choose another name."
                     )
-                # An assignment, an attribute read, or a get/pop/setdefault, from
-                # a protected name may hand back the very same object (or a part
-                # of it), so the new name is protected too. Methods that return
-                # a new object (copy, split, keys, ...) and builtin calls are
-                # not propagated.
-                if step.kind == "eval":
-                    source = step.args[0]
-                elif step.tool == ATTR_ALIAS and (
-                    step.kwargs is None or step.args[1] in ALIAS_RETURNING_ATTR_METHODS
-                ):
-                    source = step.args[0]
-                else:
-                    source = None
-                hit = protected & set(extract_identifiers(source)) if source is not None else set()
-                if hit:
-                    protected.add(bound_name)
-                    if bound_name not in readonly_names:
-                        roots[bound_name] = {root for name in hit for root in roots[name]}
-                elif bound_name not in readonly_names:
-                    protected.discard(bound_name)
-                    roots.pop(bound_name, None)
                 bound.add(bound_name)
 
     return issues

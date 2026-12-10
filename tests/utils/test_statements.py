@@ -58,6 +58,8 @@ TOOLBOX = {
 }
 
 
+BOX = Sandbox(list(TOOLBOX.values()))
+
 TOOLS = {**TOOLBOX, **{k: v for k, v in Sandbox().dispatch_tools.items() if k in (PY_BUILTIN_ALIAS, ATTR_ALIAS)}}
 
 
@@ -142,7 +144,7 @@ def test_bad_limit_raises():
 # ----------------------------------------------------------------------- #
 def check(text: str, context=(), readonly=(), budget=None):
     return check_statements(
-        plan(text), TOOLBOX, frozenset(context), frozenset(readonly), Sandbox().mutators, budget,
+        plan(text), BOX, frozenset(context), frozenset(readonly), budget,
     )
 
 
@@ -277,11 +279,11 @@ def test_check_statements_budget_counts_planned_calls():
     sts = plan("a = x + 1\nb = y + 1")
     names = frozenset({"x", "y"})
     # Plain assignments spend nothing.
-    assert check_statements(sts, {}, names, frozenset(), frozenset(), 0) == []
+    assert check_statements(sts, Sandbox(), names, frozenset(), 0) == []
     calls = plan("a = add(1, 2)\nb = add(a, 3)")
-    over = check_statements(calls, TOOLBOX, frozenset(), frozenset(), frozenset(), 1)
+    over = check_statements(calls, BOX, frozenset(), frozenset(), 1)
     assert len(over) == 1 and "makes 2 tool call(s)" in over[0]
-    assert check_statements(calls, TOOLBOX, frozenset(), frozenset(), frozenset(), None) == []
+    assert check_statements(calls, BOX, frozenset(), frozenset(), None) == []
 
 
 # ----------------------------------------------------------------------- #
