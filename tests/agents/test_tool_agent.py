@@ -28,7 +28,7 @@ from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
-from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
+from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
 from atomic_agentic.utils.statements import check_statements, compile_statements, run_statement
 
@@ -1291,6 +1291,14 @@ class TestSandboxArgument:
 
 
 class TestRejectDraft:
+    def test_a_blank_draft_is_queued_as_the_placeholder(self) -> None:
+        agent = make_stub_tool_agent()
+        task = _new_task(agent)
+
+        agent._reject_draft(task, "  ", "1. no code", 0)
+
+        assert task.task_messages[-2] == {"role": "assistant", "content": EMPTY_MESSAGE}
+
     def test_queues_the_draft_and_the_family_notice(self) -> None:
         agent = make_stub_tool_agent()
         task = _new_task(agent)

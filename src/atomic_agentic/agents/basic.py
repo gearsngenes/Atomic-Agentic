@@ -174,8 +174,11 @@ class BasicAgent(Agent):
         task.instructions = text
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
-        """The rendered instructions as the single, unframed system message.
+        """The rendered instructions as the single, unframed system message;
+        ``[]`` when they render blank (engines reject a blank message).
         A synchronous read of ``task.instructions``; valid after ``pre_process``."""
+        if not task.instructions.strip():
+            return []
         return [{"role": "system", "content": task.instructions}]
 
     def _render_task_messages(self, task: AgentTask) -> list[dict[str, str]]:

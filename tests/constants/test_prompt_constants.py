@@ -96,6 +96,7 @@ EXPECTED_NAMES = {
     "SANDBOX_FILE_OBJECTS",
     "SANDBOX_KIND_LINE",
     "SANDBOX_REFUSAL",
+    "EMPTY_MESSAGE",
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
     "QUESTION_LABEL",
@@ -174,6 +175,7 @@ class TestSandboxFrameProse:
         text = prompt_constants.TOOL_CONTEXT_PREAMBLE
 
         assert "readonly" in text and "task_result_i" in text and "not saved" in text
+        assert "in place" in text and "not data" in text
         assert "framing" not in text and "====" not in text
         assert "{" not in text.replace("<type>", "").replace("<value>", "")
 

@@ -21,6 +21,7 @@ from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.models.agents.tasks import AgentTask
 from atomic_agentic.constants.agents import RUNTIME_PARAM
+from atomic_agentic.constants.prompts import EMPTY_MESSAGE
 from atomic_agentic.models.parameters import ParamSpec
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 from .conftest import param_source
@@ -587,6 +588,19 @@ class TestAgentContext:
         assert [m["role"] for m in rendered] == ["user", "assistant"]
         assert rendered[0]["content"] == "Write about pytest in a strict tone."
         assert rendered[1]["content"] == "ECHO: Write about pytest in a strict tone."
+
+    @pytest.mark.parametrize("blank", ["", "   \t "])
+    def test_render_turn_never_returns_a_blank_message(self, blank: str) -> None:
+        engine = FakeLLMEngine(response_fn=lambda messages: blank or " ")
+        agent = make_agent(engine=engine, record_enabled=True)
+        agent.invoke({"topic": "pytest", "tone": "strict"})
+        record = dataclasses.replace(
+            agent.get_conversation().records[0], user_prompt=blank, generated_response=blank
+        )
+
+        rendered = agent.render_turn(record)
+
+        assert [m["content"] for m in rendered] == [EMPTY_MESSAGE, EMPTY_MESSAGE]
 
     def test_render_turn_stringifies_non_str_generated_response_as_json(self) -> None:
         # Regression guard: a structured (response_schema-produced)

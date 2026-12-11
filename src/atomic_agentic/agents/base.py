@@ -35,7 +35,7 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
     RUNTIME_PARAM,
 )
-from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE
+from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE, EMPTY_MESSAGE
 from ..utils.binding import Binding, normalize_binding, slice_response
 from ..utils.agents import best_effort_copy
 from ..utils.core import find_non_data, is_reserved_name, normalize_name_key, validate_name
@@ -613,27 +613,23 @@ class Agent(AtomicInvokable, ABC):
         whatever keys it needs (e.g. ``ToolAgent``'s required ``index``)
         and forwards ``**kwargs`` (limits included) through its own
         ``super().render_turn`` call if it still wants this base behavior too.
+
+        A message whose text is blank (an empty prompt, an empty reply) is
+        rendered as ``EMPTY_MESSAGE``: engines reject blank content, and the
+        history must still alternate user and assistant.
         """
         if not isinstance(turn, AgentRecord):
             raise AgentInvocationError(
                 f"render_turn expected AgentRecord, got {type(turn)!r}"
             )
 
+        prompt = stringify_value(turn.user_prompt, mode="s", limit=prompt_preview_limit)
+        reply = stringify_value(
+            turn.generated_response, mode=render_mode, limit=response_preview_limit
+        )
         return [
-            {
-                "role": "user",
-                "content": stringify_value(
-                    turn.user_prompt, mode="s", limit=prompt_preview_limit
-                ),
-            },
-            {
-                "role": "assistant",
-                "content": stringify_value(
-                    turn.generated_response,
-                    mode=render_mode,
-                    limit=response_preview_limit,
-                ),
-            },
+            {"role": "user", "content": prompt if prompt.strip() else EMPTY_MESSAGE},
+            {"role": "assistant", "content": reply if reply.strip() else EMPTY_MESSAGE},
         ]
 
     # ------------------------------------------------------------------ #

@@ -382,9 +382,9 @@ print(result.result)
 | `stdout_hint_limit` | 2000 | Characters of `print` output kept; `None` for all |
 | `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
 
-Conversation variables are available to the script by name, as copies (every tool agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct and ReAct save only an assigned name, CodeAct the final values of its data variables, in-place changes included). A subclass of a type you `allow` also gets that type's names. After a
+Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
 successful run, the script's data variables are written back to the names the
-conversation already holds (read-only ones excepted). To reuse a class the model
+conversation already holds or the agent declares (read-only ones excepted). To reuse a class the model
 wrote, hold its name in context and register its attributes with
 `agent.sandbox.allow`. See `examples/CodeAct_Examples/`.
 

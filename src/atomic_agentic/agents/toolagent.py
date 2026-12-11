@@ -49,6 +49,7 @@ from ..exceptions import AgentInvocationError, ToolAgentError
 from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
+    EMPTY_MESSAGE,
     INSTRUCTIONS_PRECEDENCE,
     TOOL_CONTEXT_PREAMBLE,
 )
@@ -337,9 +338,10 @@ class ToolAgent(Agent, ABC):
 
         1. RULE: ``rejections`` has reached ``regeneration_limit`` -> raise.
         2. STATE: ``task.regenerations_used`` += 1.
-        3. STATE: the assistant draft and the family's ``_REJECTION_NOTICE``
-           (with ``issues`` filled in) join ``task.task_messages``; the next
-           render sends them.
+        3. STATE: the assistant draft (``EMPTY_MESSAGE`` when the model sent
+           nothing: engines reject a blank message) and the family's
+           ``_REJECTION_NOTICE`` (with ``issues`` filled in) join
+           ``task.task_messages``; the next render sends them.
         """
         # RULE: the regeneration budget is spent -> raise
         if rejections >= self._regeneration_limit:
@@ -353,7 +355,7 @@ class ToolAgent(Agent, ABC):
         task.regenerations_used += 1  # STATE
         # STATE: the pair joins the frame; the next render sends it
         task.task_messages.extend([
-            {"role": "assistant", "content": raw_output},
+            {"role": "assistant", "content": raw_output if raw_output.strip() else EMPTY_MESSAGE},
             {"role": "user", "content": self._REJECTION_NOTICE.format(issues=issues)},
         ])
 
