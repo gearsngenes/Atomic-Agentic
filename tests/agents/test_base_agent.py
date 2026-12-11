@@ -2460,6 +2460,61 @@ class TestContextLifecycle:
         task.context["x"] = ContextVariable(name="x", value=1)
         assert "x" not in agent.get_conversation().context
 
+    def test_a_callable_input_bound_to_context_works_and_is_not_saved(self) -> None:
+        agent = make_agent(record_enabled=True, inputs_to_context={"topic": "ask"})
+        task = agent.create_task(agent.filter_inputs({**_INPUTS, "topic": len}))
+
+        assert task.context["ask"].value is len
+        agent.record(task)
+        assert "ask" not in agent.get_conversation().context
+
+    def test_a_caller_value_bound_to_context_is_a_copy(self) -> None:
+        agent = make_agent(inputs_to_context={"topic": "ask"})
+        original = [1, [2]]
+
+        task = agent.create_task(agent.filter_inputs({**_INPUTS, "topic": original}))
+
+        assert task.context["ask"].value == original
+        assert task.context["ask"].value is not original
+        assert task.context["ask"].value[1] is not original[1]
+
+    def test_aliased_conversation_names_stay_aliased_in_the_task(self) -> None:
+        agent = make_agent()
+        shared = [1]
+        agent.get_conversation().remember("a", shared)
+        agent.get_conversation().remember("b", shared)
+
+        task = agent.create_task(agent.filter_inputs(_INPUTS))
+
+        assert task.context["a"].value is task.context["b"].value
+        assert task.context["a"].value is not shared
+
+    def test_a_declared_destination_is_created_by_the_sweep(self) -> None:
+        agent = make_agent(record_enabled=True, inputs_to_context={"topic": "ask"})
+        task, _ = _run_until_post(agent, _INPUTS)
+
+        agent.record(task)
+
+        assert agent.get_conversation().context["ask"].value == "pytest"
+
+    def test_record_disabled_writes_nothing(self) -> None:
+        agent = make_agent(record_enabled=False, inputs_to_context={"topic": "ask"})
+        task, _ = _run_until_post(agent, _INPUTS)
+
+        agent.record(task)
+
+        assert "ask" not in agent.get_conversation().context
+
+    def test_a_name_forgotten_mid_call_is_not_resurrected(self) -> None:
+        agent = make_agent(record_enabled=True)
+        agent.get_conversation().remember("k", 1)
+        task, _ = _run_until_post(agent, _INPUTS)
+        agent.get_conversation().forget("k")
+
+        agent.record(task)
+
+        assert "k" not in agent.get_conversation().context
+
     def test_seed_values_are_copies_of_the_conversations(self) -> None:
         agent = make_agent()
         agent.get_conversation().remember("items", [1, [2]])

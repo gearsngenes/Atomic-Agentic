@@ -270,6 +270,27 @@ class TestCommitBindsNonData:
         assert result.failed_call_count == 0
 
 
+class TestInPlaceChangesPersist:
+    @pytest.mark.parametrize("agent_cls", [PlanActAgent, ReActAgent])
+    def test_an_in_place_change_to_a_held_variable_is_saved(self, agent_cls: Any) -> None:
+        replies = ["items.append(4)\nreturn len(items)"] if agent_cls is PlanActAgent else [
+            "items.append(4)", "return len(items)"
+        ]
+        engine = FakeLLMEngine(replies)
+        agent = agent_cls(name="a", description="d", llm_engine=engine)
+        agent.get_conversation().remember("items", [1, 2])
+
+        assert agent.invoke({"prompt": "go"}).result == 3
+        assert agent.get_conversation().context["items"].value == [1, 2, 4]
+
+    def test_a_scratch_name_is_not_saved(self) -> None:
+        engine = FakeLLMEngine(["tmp = [1]", "return len(tmp)"])
+        agent = ReActAgent(name="r", description="d", llm_engine=engine)
+
+        assert agent.invoke({"prompt": "go"}).result == 1
+        assert "tmp" not in agent.get_conversation().context
+
+
 class TestResultPayload:
     def test_a_completed_and_a_failed_statement_fill_the_statement_fields(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add])

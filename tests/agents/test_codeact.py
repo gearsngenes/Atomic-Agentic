@@ -257,11 +257,7 @@ class TestContext:
         assert held(agent) == {"basket": ["coffee", "tea"], "frozen": []}
 
     def test_a_saved_class_instance_is_a_copy_of_the_namespaces(self) -> None:
-        script = "class Box:
-    pass
-box = Box()
-box.items = [1]
-__result__ = box"
+        script = "class Box:\n    pass\nbox = Box()\nbox.items = [1]\n__result__ = box"
         agent = make(script)
         remember(agent, ContextVariable(name="box", value=0))
 
@@ -272,9 +268,7 @@ __result__ = box"
         assert saved.items == [1] and saved.items is not result.items
 
     def test_two_saved_names_on_one_object_stay_one_object(self) -> None:
-        agent = make("a = [1]
-b = a
-__result__ = None")
+        agent = make("a = [1]\nb = a\n__result__ = None")
         remember(agent, ContextVariable(name="a", value=0), ContextVariable(name="b", value=0))
 
         agent.invoke({"prompt": "go"})
