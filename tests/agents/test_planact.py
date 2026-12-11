@@ -1212,14 +1212,21 @@ class TestPlanActConclude:
 # Mutation by reference and the restricted-grammar safety corpus
 # --------------------------------------------------------------------------- #
 class TestMutationAndSafety:
-    def test_method_call_mutates_the_tasks_copy_not_the_conversations_value(self) -> None:
-        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
+    def test_method_call_mutates_the_tasks_copy_and_record_saves_it(self) -> None:
+        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")], record_enabled=True)
         agent.get_conversation().remember("items", [1, 2, 3])
 
         result = agent.invoke({"prompt": "mutate"})
 
         assert result.result == [1, 2, 3, 99]
-        # only an assigned name is written back; an in-place change stays in the task
+        # record's sweep writes the whole writable context back: an in-place change persists
+        assert agent.get_conversation().context["items"].value == [1, 2, 3, 99]
+
+    def test_without_recording_the_conversations_value_is_untouched(self) -> None:
+        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
+        agent.get_conversation().remember("items", [1, 2, 3])
+
+        assert agent.invoke({"prompt": "mutate"}).result == [1, 2, 3, 99]
         assert agent.get_conversation().context["items"].value == [1, 2, 3]
 
     def test_mutation_persists_across_a_repair_round(self) -> None:

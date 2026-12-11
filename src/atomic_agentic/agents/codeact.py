@@ -46,10 +46,9 @@ from ..models.agents.statement_models import Step
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import build_usage_report, strip_code_fence
-from ..utils.core import best_effort_copy
+from ..utils.core import best_effort_copy, find_non_data
 from ..utils.codeact import render_script_failure, rewrite_script, vet_script
 from ..utils.codeact_runtime import build_namespace, execute_script
-from ..utils.core import find_non_data
 from ..utils.script import script_reserved_context_names
 
 
