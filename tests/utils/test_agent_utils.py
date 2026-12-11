@@ -335,7 +335,9 @@ class TestBestEffortCopy:
 
         assert best_effort_copy("a", shared, memo) is best_effort_copy("b", shared, memo)
 
-    def test_shallow_copy_when_deep_copy_fails(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_an_uncopyable_object_is_shared_without_a_warning_when_it_copies_shallow(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         original = _NoDeepCopy()
 
         with caplog.at_level("DEBUG", logger="atomic_agentic.utils.agents"):
@@ -343,6 +345,50 @@ class TestBestEffortCopy:
 
         assert isinstance(copied, _NoDeepCopy) and copied is not original
         assert [r.levelname for r in caplog.records] == ["DEBUG"]
+
+    def test_containers_are_rebuilt_around_an_uncopyable_leaf(self) -> None:
+        leaf = _NoCopy()
+        original = {"items": [1, [2], leaf], "pair": (leaf, [3])}
+
+        copied = best_effort_copy("v", original, {})
+
+        assert copied is not original and copied["items"] is not original["items"]
+        assert copied["items"][1] is not original["items"][1]
+        assert copied["items"][2] is leaf and copied["pair"][0] is leaf
+        assert copied["pair"][1] is not original["pair"][1]
+
+    def test_a_named_tuple_stays_one(self) -> None:
+        from collections import namedtuple
+
+        point = namedtuple("point", "x y")
+        original = point(_NoCopy(), [1])
+
+        copied = best_effort_copy("v", original, {})
+
+        assert type(copied) is point and copied.y is not original.y
+
+    def test_a_self_containing_list_ends(self) -> None:
+        original: list = [_NoCopy()]
+        original.append(original)
+
+        copied = best_effort_copy("v", original, {})
+
+        assert copied is not original and copied[1] is copied
+
+    def test_a_failed_copy_leaves_nothing_half_built_in_the_memo(self) -> None:
+        memo: dict = {}
+        leaf = _NoCopy()
+        holder = [[1], leaf]
+
+        best_effort_copy("a", holder, memo)
+
+        assert id(holder) in memo and memo[id(holder)] is not holder
+        assert all(value is not leaf or key == id(leaf) for key, value in memo.items())
+
+    def test_two_names_on_one_object_share_the_copy_after_a_fallback(self) -> None:
+        holder, memo = [_NoCopy()], {}
+
+        assert best_effort_copy("a", holder, memo) is best_effort_copy("b", holder, memo)
 
     def test_the_original_with_a_warning_when_both_fail(self, caplog: pytest.LogCaptureFixture) -> None:
         original = _NoCopy()

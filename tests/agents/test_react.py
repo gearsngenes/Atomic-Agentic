@@ -267,7 +267,6 @@ class TestReActBareCall:
 
         assert task.completed[0].value == 5
         assert not any(name.startswith("__r") for name in task.context)
-        assert task.changed_context == set()
 
     def test_a_later_statement_cannot_read_the_old_auto_name(self) -> None:
         agent = make_react_agent(["add(1, 2)", "return __r0__", "return 0"], regeneration_limit=1)
@@ -279,7 +278,6 @@ class TestReActBareCall:
         agent = make_react_agent(["a = add(1, 2)", "return a"])
         task = run_round(agent, new_task(agent))
         assert task.context["a"].value == 3
-        assert "a" in task.changed_context
 
 
 # --------------------------------------------------------------------------- #
@@ -563,7 +561,7 @@ class TestReActExecutionFailure:
     def test_a_failed_statement_does_not_bind_its_target(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "return 1"])
         task = run_round(agent, new_task(agent))
-        assert "x" not in task.context and task.changed_context == set()
+        assert "x" not in task.context
 
     def test_a_failed_return_with_rounds_left_redirects(self) -> None:
         agent = make_react_agent(["return fail_tool()", "return 1"], statements_limit=None)

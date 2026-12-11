@@ -99,22 +99,20 @@ class AgentTask:
         until ``create_task`` populates it.
 
     context : dict[str, ContextVariable]
-        Per-call working copy of the bound conversation's context, seeded by
-        ``create_task`` (a shallow copy; the variables are shared frozen
-        objects). ``Agent._write_context`` is its only writer: ``create_task``
+        Per-call working context, built by ``create_task`` (``_seed_context``):
+        the bound conversation's variables as ``WorkingVariable``s (any value
+        is allowed), each value a ``best_effort_copy`` so the task never works
+        on an object a caller or a conversation holds. ``Agent._write_context``
+        writes into it: ``create_task``
         replaces or creates variables from the call's ``runtime_context`` dict
         (when the agent's ``use_runtime_context`` is on) and then from
         ``inputs_to_context``, and ``post_process`` replaces or creates
         variables from ``response_to_context``. Any other writer (subclass loop
         steps) must call ``_write_context``, or skip or raise on a ``readonly``
         variable itself. This dict is not guarded. Persistence beyond the call
-        is ``record``'s: see ``changed_context``.
-
-    changed_context : set[str]
-        Names ``_write_context`` wrote during this call (created or replaced).
-        ``record`` offers only these to the conversation, so a name the call
-        never wrote is never persisted and never overwrites a newer value.
-        Empty until a write happens.
+        is ``record``'s sweep (``_context_to_commit``): every writable variable
+        that is data and a declared destination or still held by the
+        conversation is offered, changed in place or not.
 
     pre_inputs, post_inputs, agentic_inputs : dict[str, Any]
         Views of ``inputs`` sliced by consumer (pre-invoke, post-invoke,
@@ -144,7 +142,6 @@ class AgentTask:
 
     conversation: str | None = None
     context: dict[str, ContextVariable] = field(default_factory=dict)
-    changed_context: set[str] = field(default_factory=set)
     pre_inputs: dict[str, Any] = field(default_factory=dict)
     post_inputs: dict[str, Any] = field(default_factory=dict)
     agentic_inputs: dict[str, Any] = field(default_factory=dict)

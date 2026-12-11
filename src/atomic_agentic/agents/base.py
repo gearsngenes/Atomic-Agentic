@@ -26,7 +26,7 @@ from ..models.results import AgentResult
 from ..adapters import to_tool
 from ..invokables.prompt_template import PromptTemplate
 from ..models.agents.records import AgentRecord
-from ..models.agents.context import ContextVariable
+from ..models.agents.context import ContextVariable, WorkingVariable
 from ..models.agents.tasks import AgentTask
 from ..models.agents.conversations import Conversation
 
@@ -37,7 +37,8 @@ from ..constants.agents import (
 )
 from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE
 from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.core import is_reserved_name, normalize_name_key, validate_name
+from ..utils.agents import best_effort_copy
+from ..utils.core import find_non_data, is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
     semantically_identical,
     insert_by_category,
@@ -695,19 +696,24 @@ class Agent(AtomicInvokable, ABC):
             turns=turns,
             inputs=inputs,
             conversation=active_key,
-            context=dict(conversation.context),
+            context={},
             pre_inputs={k: v for k, v in inputs.items() if k in self._pre_names},
             post_inputs={k: v for k, v in inputs.items() if k in self._post_names},
             agentic_inputs={k: v for k, v in inputs.items() if k in self._agentic_names},
             run_id=uuid4().hex if self._record_enabled else None,
         )
-        self._seed_context(task)
-        self._seed_task(task)
+        memo = self._seed_context(task, conversation.context)
+        self._seed_task(task, memo)
         return task
 
-    def _seed_context(self, task: AgentTask) -> None:
-        """Seed ``task.context`` from the caller's values, once per call.
+    def _seed_context(
+        self, task: AgentTask, context: Mapping[str, ContextVariable]
+    ) -> dict[int, Any]:
+        """Build ``task.context``, once per call, and return the copy memo.
 
+        0. Every variable of the conversation's ``context`` becomes a
+           ``WorkingVariable`` in ``task.context`` (the task's working context
+           holds any value; ``record`` saves only data back).
         1. With ``use_runtime_context``, the call's ``runtime_context`` dict
            contributes its entries by their own keys; every key must be a valid
            Python identifier (not a keyword) not starting with
@@ -720,7 +726,15 @@ class Agent(AtomicInvokable, ABC):
            wins a name clash.
         3. One ``_write_context`` with ``create=True``: a writable variable is
            replaced, a readonly one skipped, an absent one created.
+        4. Every value is replaced by ``best_effort_copy`` with one memo for the
+           whole task (two names holding one object keep sharing it), so the
+           task never works on an object the caller or a conversation holds;
+           they change only through ``record`` after the task. The memo is
+           returned for ``_seed_task``.
         """
+        task.context.update(
+            {name: WorkingVariable.from_variable(variable) for name, variable in context.items()}
+        )
         bound: dict[str, Any] = {}
         if self._use_runtime_context:
             runtime = task.inputs[RUNTIME_PARAM.name]
@@ -740,12 +754,17 @@ class Agent(AtomicInvokable, ABC):
              if src in task.inputs}
         )
         self._write_context(task, bound, create=True)
+        memo: dict[int, Any] = {}
+        for name, variable in list(task.context.items()):
+            task.context[name] = replace(variable, value=best_effort_copy(name, variable.value, memo))
+        return memo
 
-    def _seed_task(self, task: AgentTask) -> None:
+    def _seed_task(self, task: AgentTask, memo: dict[int, Any]) -> None:
         """Family-specific seeding of a freshly built task, in place.
 
-        Called once by ``create_task`` after construction. Default: nothing
-        to seed. ``ToolAgent`` seeds its cache and constants.
+        Called once by ``create_task`` after the context is copied; ``memo`` is
+        that copy's memo (a family that copies more values uses it). Default:
+        nothing to seed. ``ToolAgent`` seeds its ``task_result_i`` entries.
         """
 
     def summarize(self, task: AgentTask) -> AgentTask:
@@ -988,21 +1007,17 @@ class Agent(AtomicInvokable, ABC):
 
         An existing writable variable has its value replaced (description and
         flags kept); a readonly one is skipped. An absent name is created as a
-        plain ``ContextVariable`` (no description, render mode ``"s"``) when
-        ``create`` is set, else ignored. Every name written is added to
-        ``task.changed_context``, which is what ``record`` offers the
-        conversation: every writer into ``task.context`` must come through
-        here, or its write is not persisted. Per-call state, so no lock.
+        ``WorkingVariable`` (no description, render mode ``"s"``) when
+        ``create`` is set, else ignored. Nothing marks a write: ``record``
+        sweeps the whole context. Per-call state, so no lock.
         """
         for name, value in bound.items():
             variable = task.context.get(name)
             if variable is None:
                 if create:
-                    task.context[name] = ContextVariable(name=name, value=value)
-                    task.changed_context.add(name)
+                    task.context[name] = WorkingVariable(name=name, value=value)
             elif not variable.readonly:
                 task.context[name] = replace(variable, value=value)
-                task.changed_context.add(name)
 
     def post_process(self, task: AgentTask) -> dict[str, Any]:
         """Resolve response bindings, run ``post_invoke``, write the context
@@ -1100,10 +1115,12 @@ class Agent(AtomicInvokable, ABC):
         link and context write-back rules. There is no implicit forking: branching happens only
         through explicit ``import_conversation``.
 
-        Context write-back offers ``commit`` only the variables this call
-        changed (``task.changed_context``), and only those that are a declared
-        destination (``inputs_to_context`` / ``response_to_context``) or that
-        the conversation still holds. So a declared name is created (or
+        Context write-back offers ``commit`` the task's context, swept at this
+        point (``_context_to_commit``): readonly and ``task_result_i`` entries
+        are never offered, nor a value that is not data, and only a declared
+        destination (``inputs_to_context`` / ``response_to_context``) or a name
+        the conversation still holds is. A variable the call left untouched is
+        written back with its (equal) value; an in-place change persists. So a declared name is created (or
         re-created if forgotten mid-call: the call's output wins), while a
         runtime-only key, a scratch name or a non-declared name forgotten
         mid-call is dropped. The held-name check reads ``conv.context``
@@ -1122,12 +1139,27 @@ class Agent(AtomicInvokable, ABC):
         record = self._build_record_from_task(task)
 
         conv = self._conversations[task.conversation]
-        changed = {
-            name: task.context[name]
-            for name in task.changed_context
-            if name in self._context_destinations or name in conv.context
-        }
-        conv.commit(record, changed)
+        conv.commit(record, self._context_to_commit(task, conv))
+
+    def _context_to_commit(self, task: AgentTask, conv: Conversation) -> dict[str, ContextVariable]:
+        """The variables ``record`` offers the conversation.
+
+        Skipped: a readonly variable and a reserved name (``task_result_i``,
+        never written back); a name that is neither a declared destination
+        nor still held by ``conv`` (an invented name is scratch); a value that
+        is not data (it stays in the task). The rest become plain
+        ``ContextVariable``s.
+        """
+        offered: dict[str, ContextVariable] = {}
+        for name, variable in task.context.items():
+            if variable.readonly or is_reserved_name(name):
+                continue
+            if name not in self._context_destinations and name not in conv.context:
+                continue
+            if find_non_data(variable.value) is not None:
+                continue
+            offered[name] = variable.to_context_variable()
+        return offered
 
     # ------------------------------------------------------------------ #
     # Public API

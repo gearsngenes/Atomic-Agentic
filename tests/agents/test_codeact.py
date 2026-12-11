@@ -256,6 +256,31 @@ class TestContext:
 
         assert held(agent) == {"basket": ["coffee", "tea"], "frozen": []}
 
+    def test_a_saved_class_instance_is_a_copy_of_the_namespaces(self) -> None:
+        script = "class Box:
+    pass
+box = Box()
+box.items = [1]
+__result__ = box"
+        agent = make(script)
+        remember(agent, ContextVariable(name="box", value=0))
+
+        result = agent.invoke({"prompt": "go"}).result
+
+        saved = held(agent)["box"]
+        assert type(saved).__name__ == "Box" and saved is not result
+        assert saved.items == [1] and saved.items is not result.items
+
+    def test_two_saved_names_on_one_object_stay_one_object(self) -> None:
+        agent = make("a = [1]
+b = a
+__result__ = None")
+        remember(agent, ContextVariable(name="a", value=0), ContextVariable(name="b", value=0))
+
+        agent.invoke({"prompt": "go"})
+
+        assert held(agent)["a"] is held(agent)["b"]
+
     def test_a_failed_run_changes_nothing(self) -> None:
         agent = make("basket.append('tea')\nraise Exception()", "__result__ = basket", rewrite_limit=1)
         remember(agent, ContextVariable(name="basket", value=["coffee"]))
@@ -272,7 +297,7 @@ class TestContext:
         agent.act(agent.think(task))
 
         assert [n for n in names if n in task.context] == ["kept"]
-        assert task.changed_context == {"x", "kept"}
+        assert "x" in task.context
 
     def test_instances_of_script_classes_are_written(self) -> None:
         agent = make("class A:\n    pass\nitem = A()")
@@ -314,11 +339,12 @@ class TestContext:
 
         assert planner.invoke({"prompt": "go"}).result == 1
 
-    def test_a_declared_response_variable_refuses_a_function(self) -> None:
+    def test_a_declared_response_variable_that_is_a_function_is_not_saved(self) -> None:
         agent = make("__result__ = len", response_to_context="kept")
 
-        with pytest.raises(TypeError, match="not data"):
-            agent.invoke({"prompt": "go"})
+        agent.invoke({"prompt": "go"})
+
+        assert "kept" not in agent.get_conversation().context
 
 
 class TestExceptionsAndClassDunders:

@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from atomic_agentic.models.agents.context import WorkingVariable
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.toolagent import ToolAgent
@@ -157,7 +158,6 @@ class TestCommit:
         assert failed == []
         assert [s.source for s in task.completed] == ["x = add(1, 2)"]
         assert task.context["x"].value == 3
-        assert task.changed_context == {"x"}
 
     def test_failure_is_filed_and_returned_without_binding(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add])
@@ -177,7 +177,6 @@ class TestCommit:
         agent._commit(task, [_statement("add(1, 2)", agent)])
 
         assert len(task.completed) == 1
-        assert task.changed_context == set()
         assert not any(name.startswith("__r") for name in task.context)
 
     def test_a_batch_binds_every_success_even_when_another_failed(self) -> None:
@@ -194,7 +193,7 @@ class TestCommit:
         assert [s.target for s in failed] == ["b"]
         assert [s.target for s in task.completed] == ["a", "c"]
         assert (task.context["a"].value, task.context["c"].value) == (3, 9)
-        assert task.changed_context == {"a", "c"}
+        assert "b" not in task.context
 
     def test_writes_the_context_once_per_commit(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add])
@@ -208,22 +207,27 @@ class TestCommit:
         assert calls == [{"a": 3, "b": 7}]
 
 
-class TestCommitRefusesNonData:
+class TestCommitBindsNonData:
     @pytest.mark.parametrize("source", ["m = iter([1, 2])", "m = zip([1], [2])"])
-    def test_a_non_data_bind_is_a_failed_statement(self, source: str) -> None:
+    def test_a_non_data_bind_completes_and_is_held_for_the_run(self, source: str) -> None:
         agent = make_stub_tool_statement_agent()
         task = _new_task(agent)
 
         failed = agent._commit(task, [_statement(source, agent)])
 
-        assert [s.source for s in failed] == [source]
-        assert failed[0].status == "failed"
-        assert isinstance(failed[0].steps[-1].error, TypeError)
-        assert "one-shot iterator" in str(failed[0].steps[-1].error)
-        assert task.failed_statements == failed
-        assert task.completed == [] and task.changed_context == set()
+        assert failed == [] and task.failed_statements == []
+        assert [s.source for s in task.completed] == [source]
+        assert type(task.context["m"]) is WorkingVariable
 
-    def test_the_other_successes_of_the_batch_still_bind(self) -> None:
+    def test_a_non_data_bind_is_not_offered_to_the_conversation(self) -> None:
+        agent = make_stub_tool_statement_agent()
+        agent.get_conversation().remember("m", 1)
+        task = _new_task(agent)
+        agent._commit(task, [_statement("m = iter([1])", agent)])
+
+        assert agent._context_to_commit(task, agent.get_conversation()) == {}
+
+    def test_every_success_of_the_batch_binds(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add])
         task = _new_task(agent)
 
@@ -231,8 +235,8 @@ class TestCommitRefusesNonData:
             task, [_statement("a = add(1, 2)", agent), _statement("m = iter([1])", agent)]
         )
 
-        assert [s.target for s in failed] == ["m"]
-        assert task.changed_context == {"a"}
+        assert failed == []
+        assert {"a", "m"} <= set(task.context)
 
     @pytest.mark.parametrize(
         "source", ["iter([1])", "t = type(1)", "d = dict(zip([1], [2]))", "r = range(3)"]
@@ -256,24 +260,14 @@ class TestCommitRefusesNonData:
         assert list(agent.invoke({"prompt": "go"}).result) == [1]
         assert agent.invoke({"prompt": "again"}).result == 2
 
-    def test_react_sees_the_note_and_recovers(self) -> None:
-        engine = FakeLLMEngine(["m = iter([1, 2])", "return list(iter([1, 2]))"])
+    def test_react_binds_a_non_data_value_and_uses_it_next_round(self) -> None:
+        engine = FakeLLMEngine(["m = iter([1, 2])", "return list(m)"])
         agent = ReActAgent(name="r", description="d", llm_engine=engine)
 
         result = agent.invoke({"prompt": "go"})
 
         assert result.result == [1, 2]
-        assert result.failed_call_count == 1
-
-    def test_planact_without_repairs_raises_chained_from_the_type_error(self) -> None:
-        agent = PlanActAgent(
-            name="p", description="d", llm_engine=FakeLLMEngine(["x = iter([1])"])
-        )
-
-        with pytest.raises(ToolAgentError) as caught:
-            agent.invoke({"prompt": "go"})
-
-        assert isinstance(caught.value.__cause__, TypeError)
+        assert result.failed_call_count == 0
 
 
 class TestResultPayload:

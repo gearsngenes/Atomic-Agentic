@@ -20,7 +20,7 @@ from atomic_agentic.models.agents.records import (
     ToolStatementAgentRecord,
 )
 from atomic_agentic.models.agents.statement_models import Statement, Step
-from atomic_agentic.models.agents.context import ContextVariable
+from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.models.results.agents import ToolUsageRecord
@@ -266,6 +266,46 @@ class TestContextVariableDataOnly:
 
         with pytest.raises(TypeError, match="not data"):
             replace(variable, value=_function)
+
+
+class TestWorkingVariable:
+    def test_accepts_a_value_that_is_not_data(self) -> None:
+        handle = io.StringIO("x")
+
+        assert WorkingVariable("f", handle).value is handle
+        with pytest.raises(TypeError):
+            ContextVariable("f", handle)
+
+    def test_other_checks_still_apply(self) -> None:
+        with pytest.raises(ValueError):
+            WorkingVariable("f", 1, render_mode="zz")
+        with pytest.raises(TypeError):
+            WorkingVariable("f", 1, readonly="yes")  # type: ignore[arg-type]
+
+    def test_from_variable_round_trips_every_field(self) -> None:
+        plain = ContextVariable(
+            "v", [1], description="d", readonly=True, render_mode="r", preview_limit=5
+        )
+
+        working = WorkingVariable.from_variable(plain)
+
+        assert type(working) is WorkingVariable
+        assert working.to_context_variable() == plain
+        assert type(working.to_context_variable()) is ContextVariable
+
+    def test_from_variable_applies_changes(self) -> None:
+        working = WorkingVariable.from_variable(ContextVariable("v", 1), value=io.StringIO())
+
+        assert isinstance(working.value, io.StringIO)
+
+    def test_to_context_variable_raises_on_non_data(self) -> None:
+        with pytest.raises(TypeError):
+            WorkingVariable("f", io.StringIO()).to_context_variable()
+
+    def test_replace_keeps_the_class(self) -> None:
+        working = WorkingVariable("f", 1)
+
+        assert type(replace(working, value=io.StringIO())) is WorkingVariable
 
 
 class TestContextVariableUnicodeName:

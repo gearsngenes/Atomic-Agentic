@@ -243,22 +243,68 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
 def best_effort_copy(name: str, value: Any, memo: dict[int, Any]) -> Any:
     """
     A copy of a context value for a task to work on, so the original is never
-    changed in place.
+    changed in place. Never raises.
 
     1. ``copy.deepcopy(value, memo)``; the ``memo`` is shared across a task's
        variables, so two names holding one object still share it in the task.
-    2. On any ``Exception``: ``copy.copy(value)`` (the top level is protected,
-       nested objects are shared); logged at debug.
-    3. On any ``Exception``: the original, logged as a warning naming ``name``
-       (a mutation reaches the original). Never raises.
+    2. On any ``Exception``: the entries the failed attempt added to ``memo``
+       are removed (a half-built object is never reused by a later variable)
+       and the containers are rebuilt around the uncopyable object
+       (``_rebuild``); only that object is shared, with a warning naming
+       ``name``. The rebuilt copy is entered in ``memo``.
     """
+    before = len(memo)
     try:
         return copy.deepcopy(value, memo)
     except Exception as error:
+        for key in list(memo)[before:]:
+            del memo[key]
         logger.debug(
             f"context variable {name!r} could not be deep-copied "
-            f"({type(error).__name__}); using a shallow copy"
+            f"({type(error).__name__}); rebuilding its containers"
         )
+    rebuilt = _rebuild(name, value, {}, {})
+    memo[id(value)] = rebuilt
+    return rebuilt
+
+
+def _rebuild(name: str, value: Any, local: dict[int, Any], cycles: dict[int, Any]) -> Any:
+    """
+    The fallback copy of ``best_effort_copy``, applied recursively. ``local`` is
+    the deep-copy memo of this rebuild; ``cycles`` maps ``id(container)`` to its
+    new shell so a container that holds itself ends.
+
+    1. ``copy.deepcopy(value, local)``; returned when it works (a copyable
+       sibling of an uncopyable object is still deep-copied).
+    2. A tuple is rebuilt from its rebuilt items (a named tuple stays one); a
+       dict, list or set is shallow-copied and refilled with rebuilt items.
+    3. Anything else is ``copy.copy``-ed; if that fails too it is shared, with
+       a warning.
+    """
+    before = len(local)
+    try:
+        return copy.deepcopy(value, local)
+    except Exception:
+        for key in list(local)[before:]:
+            del local[key]
+    if id(value) in cycles:
+        return cycles[id(value)]
+    if isinstance(value, tuple):
+        make = getattr(type(value), "_make", tuple)
+        return make([_rebuild(name, item, local, cycles) for item in value])
+    if isinstance(value, (dict, list, set)):
+        try:
+            shell = copy.copy(value)
+        except Exception:
+            shell = None
+        if shell is not None:
+            cycles[id(value)] = shell
+            if isinstance(value, dict):
+                for key, item in list(dict.items(shell)):
+                    shell[key] = _rebuild(name, item, local, cycles)
+            elif isinstance(value, list):
+                shell[:] = [_rebuild(name, item, local, cycles) for item in shell]
+            return shell
     try:
         return copy.copy(value)
     except Exception as error:

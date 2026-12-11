@@ -923,11 +923,12 @@ class TestContextCopies:
         assert task.context["a"].value is task.context["b"].value
         assert task.context["a"].value is not shared
 
-    def test_the_copy_step_marks_nothing_changed(self) -> None:
+    def test_a_runtime_value_is_copied_into_the_task(self) -> None:
         agent = make_stub_tool_agent(use_runtime_context=True)
-        task = agent.create_task(agent.filter_inputs({"prompt": "p", "runtime_context": {"a": [1]}}))
+        original = [1]
+        task = agent.create_task(agent.filter_inputs({"prompt": "p", "runtime_context": {"a": original}}))
 
-        assert task.changed_context == {"a"}  # the seeding write only; copying adds nothing
+        assert task.context["a"].value == [1] and task.context["a"].value is not original
 
 
 class TestTaskResultEntries:
@@ -977,7 +978,7 @@ class TestTaskResultEntries:
 
         value = task.context["task_result_0"].value
         assert isinstance(value, _Uncopyable) and value is not result
-        assert any("shallow copy" in r.message and "task_result_0" in r.message for r in caplog.records)
+        assert any("rebuilding" in r.message and "task_result_0" in r.message for r in caplog.records)
 
     def test_lock_result_is_used_as_is_with_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         lock = threading.Lock()
@@ -990,13 +991,14 @@ class TestTaskResultEntries:
         assert task.context["task_result_0"].value is lock
         assert any("task_result_0" in r.message and "original" in r.message for r in caplog.records)
 
-    def test_entries_are_not_in_changed_context(self) -> None:
+    def test_entries_are_never_offered_to_the_conversation(self) -> None:
         agent = make_stub_tool_agent()
         _commit(agent, "a", "b")
 
         task = _new_task(agent)
 
-        assert not any(name.startswith("task_result") for name in task.changed_context)
+        offered = agent._context_to_commit(task, agent.get_conversation())
+        assert not any(name.startswith("task_result") for name in offered)
 
     def test_entries_are_not_persisted_to_the_conversation_by_invoke(self) -> None:
         agent = make_stub_tool_agent(record_enabled=True)

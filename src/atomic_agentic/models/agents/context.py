@@ -6,7 +6,7 @@ from typing import Any
 from ...constants.agents import RENDER_MODES
 from ...utils.core import find_non_data, validate_name
 
-__all__ = ["ContextVariable"]
+__all__ = ["ContextVariable", "WorkingVariable"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,15 +98,19 @@ class ContextVariable:
                 f"got {self.preview_limit!r}."
             )
 
-        problem = find_non_data(self.value)
-        if problem is not None:
-            raise TypeError(
-                f"ContextVariable {normalized_name!r}: the value is not data; it is or "
-                f"holds {problem}."
-            )
+        self._check_value(normalized_name)
 
         object.__setattr__(self, "name", normalized_name)
         object.__setattr__(self, "description", normalized_description)
+
+    def _check_value(self, name: str) -> None:
+        """Raise ``TypeError`` when ``value`` is or holds something that is not data."""
+        problem = find_non_data(self.value)
+        if problem is not None:
+            raise TypeError(
+                f"ContextVariable {name!r}: the value is not data; it is or "
+                f"holds {problem}."
+            )
 
     @property
     def type(self) -> str:
@@ -138,3 +142,33 @@ class ContextVariable:
             "preview_limit": self.preview_limit,
             "type": self.type,
         }
+
+
+_FIELDS = ("name", "value", "description", "readonly", "render_mode", "preview_limit")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkingVariable(ContextVariable):
+    """
+    A ``ContextVariable`` for a task's working context: every check except the
+    data check. Every agent holds one per name in ``task.context``, so a caller
+    may pass a callable input and a statement may bind a value that is not data
+    (an open file, an iterator) and use it later in the same run. It never
+    reaches a ``Conversation``: ``to_context_variable`` is the only way out, and
+    it re-runs the data check (callers skip non-data first).
+    ``dataclasses.replace`` keeps the class.
+    """
+
+    def _check_value(self, name: str) -> None:
+        """Nothing: a working value may be anything."""
+
+    @classmethod
+    def from_variable(cls, variable: ContextVariable, **changes: Any) -> WorkingVariable:
+        """A working variable with ``variable``'s fields, ``changes`` applied."""
+        fields = {field: getattr(variable, field) for field in _FIELDS}
+        fields.update(changes)
+        return cls(**fields)
+
+    def to_context_variable(self) -> ContextVariable:
+        """The plain ``ContextVariable``; ``TypeError`` when the value is not data."""
+        return ContextVariable(**{field: getattr(self, field) for field in _FIELDS})

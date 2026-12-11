@@ -14,7 +14,6 @@ filled only by a ``class`` statement (vetted statically for its dunders) or by t
 from __future__ import annotations
 
 import builtins
-import copy
 import inspect
 import io
 import sys
@@ -29,6 +28,7 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.statement_models import Step
+from .agents import best_effort_copy
 from .codeact import _FILENAME
 from .core import run_coro_sync
 
@@ -225,30 +225,6 @@ def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
-def _isolated(value: Any, rebuilt: dict[int, Any]) -> Any:
-    """A deep copy of ``value``. Where something in it cannot be copied, the
-    containers around it are still new, so a script never mutates the caller's
-    lists, dicts or sets; only the uncopyable object itself is shared."""
-    try:
-        return copy.deepcopy(value)
-    except Exception:
-        pass
-    if id(value) in rebuilt:  # a container that holds itself
-        return rebuilt[id(value)]
-    if isinstance(value, tuple):
-        make = getattr(type(value), "_make", tuple)  # keep a named tuple one
-        return make([_isolated(item, rebuilt) for item in value])
-    if not isinstance(value, (dict, list, set)):
-        return value
-    fresh = rebuilt[id(value)] = copy.copy(value)
-    if isinstance(value, dict):
-        for key, item in list(dict.items(fresh)):
-            fresh[key] = _isolated(item, rebuilt)
-    elif isinstance(value, list):
-        fresh[:] = [_isolated(item, rebuilt) for item in fresh]
-    return fresh
-
-
 def build_namespace(
     sandbox: Sandbox,
     *,
@@ -260,9 +236,9 @@ def build_namespace(
 ) -> dict[str, Any]:
     """
     The globals one script runs in: approved builtins and the gates under
-    ``__builtins__``, a deep copy of each context value (``_isolated``: an object
-    that cannot be copied is shared, never the containers around it) and each
-    tool, callable as it is. ``print`` writes to
+    ``__builtins__``, a copy of each context value (``best_effort_copy``, one memo per
+    script: an object that cannot be copied is shared, never the containers
+    around it) and each tool, callable as it is. ``print`` writes to
     ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
     ``calls`` collects tool calls, ``None`` for no tracing.
     """
@@ -285,8 +261,9 @@ def build_namespace(
     namespace: dict[str, Any] = {"__builtins__": allowed, "__name__": "__main__"}
 
     # 2. Context values, then tools
+    memo: dict[int, Any] = {}
     for name, value in context.items():
-        namespace[name] = _isolated(value, {})
+        namespace[name] = best_effort_copy(name, value, memo)
     for name, tool in tools.items():
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)

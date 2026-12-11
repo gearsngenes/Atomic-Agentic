@@ -45,7 +45,7 @@ from ..models.agents.script_models import ScriptAttempt
 from ..models.agents.statement_models import Step
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
-from ..utils.agents import build_usage_report, strip_code_fence
+from ..utils.agents import best_effort_copy, build_usage_report, strip_code_fence
 from ..utils.codeact import render_script_failure, rewrite_script, vet_script
 from ..utils.codeact_runtime import build_namespace, execute_script
 from ..utils.core import find_non_data
@@ -333,7 +333,14 @@ class CodeActAgent(ToolAgent):
     def _commit(self, task: CodeActTask, namespace: dict[str, Any]) -> None:
         """Write the script's data variables, leaving out the sandbox's own
         names (dunders, tools, reserved names); readonly ones are skipped by
-        the write."""
+        the write.
+
+        Each value is copied (``best_effort_copy``, one memo) before it is
+        written, so the context never holds an object the namespace can still
+        reach (a saved class instance, a returned function's closure). The
+        ``timeout`` covers running the script only: this copy has no deadline,
+        so a script class's own ``__getattr__``, ``__new__`` or ``__hash__``
+        can run during it (a documented limit)."""
         reserved = set(script_reserved_context_names(namespace))
         bound = {
             name: value
@@ -343,7 +350,9 @@ class CodeActAgent(ToolAgent):
             and name not in self._sandbox
             and find_non_data(value) is None
         }
-        self._write_context(task, bound, create=True)
+        memo: dict[int, Any] = {}
+        copies = {name: best_effort_copy(name, value, memo) for name, value in bound.items()}
+        self._write_context(task, copies, create=True)
 
     def _recover(self, task: CodeActTask) -> None:
         """Raise once the rewrites are spent; otherwise the next ``think``

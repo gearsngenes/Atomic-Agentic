@@ -1131,15 +1131,15 @@ class TestPlanActCommit:
         agent._commit(task, run(agent, "a = add(1, 2)\nb = fail_tool()"))
         assert task.context["a"].value == 3
         assert "b" not in task.context
-        assert task.changed_context == {"a"}
 
     def test_a_statement_without_a_target_binds_nothing(self) -> None:
         agent = make_planact_agent([])
         task = new_task(agent)
+        before = set(task.context)
         failed = agent._commit(task, run(agent, "add(1, 2)"))
         assert failed == []
         assert len(task.completed) == 1
-        assert task.changed_context == set()
+        assert set(task.context) == before
 
 
 class TestPlanActRecover:
