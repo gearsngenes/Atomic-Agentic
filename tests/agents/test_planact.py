@@ -17,8 +17,9 @@ from typing import Any
 import pytest
 
 from atomic_agentic.agents.planact import PlanActAgent
-from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT
+from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
@@ -50,8 +51,8 @@ def sources(batches: list[list[Statement]]) -> list[list[str]]:
 
 
 def run(agent: PlanActAgent, source: str) -> list[Statement]:
-    statements, _ = compile_statements(source, limit=None)
-    return [run_statement(s, {}, agent._dispatch_tools) for s in statements]
+    statements, _ = compile_statements(source, Sandbox(), limit=None)
+    return [run_statement(s, {}, agent.sandbox.dispatch_tools) for s in statements]
 
 
 # --------------------------------------------------------------------------- #
@@ -139,9 +140,9 @@ class TestPlanActConstruction:
 
     def test_python_grammar_hooks(self) -> None:
         agent = make_planact_agent([])
-        assert "add" in agent.toolbox and not ("return" in agent.toolbox)
+        assert "add" in agent.sandbox and not ("return" in agent.sandbox)
         with pytest.raises(Exception):
-            agent.toolbox.register_tool(lambda: None, name="len")
+            agent.sandbox.register_tool(lambda: None, name="len")
 
 
 # --------------------------------------------------------------------------- #
@@ -294,7 +295,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = add(1, 1)\nnote('mid')\nb = add(2, 2)"], statement_concurrency_limit=None,
         )
-        agent.toolbox.register_tool(note)
+        agent.sandbox.register_tool(note)
         task = agent.think(new_task(agent))
         assert len(task.pending) == 1 and len(task.pending[0]) == 3
         task = agent.act(task)
@@ -322,7 +323,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
         )
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == ["x", "y"]
 
     def test_limit_one_never_overlaps(self) -> None:
@@ -333,7 +334,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         with pytest.raises(Exception):
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
@@ -347,7 +348,7 @@ class TestPlanActBatching:
         agent = make_planact_agent(
             ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
         )
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         assert agent.invoke({"prompt": "run"}).result == ["x", "y"]
 
     def test_sync_limit_one_never_overlaps(self) -> None:
@@ -358,7 +359,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(["a = meet('x')\nb = meet('y')"], statement_concurrency_limit=1)
-        agent.toolbox.register_tool(meet)
+        agent.sandbox.register_tool(meet)
         with pytest.raises(Exception):
             agent.invoke({"prompt": "run"})
 
@@ -379,6 +380,17 @@ class TestPlanActContext:
         assert task.context["a"].value == 2 and "b" not in task.context
         task = agent.act(task)
         assert task.context["b"].value == 3
+
+    def test_an_alias_mutated_in_a_later_round_leaves_the_readonly_original_alone(self) -> None:
+        agent = make_planact_agent(
+            ["y = b[0]\nz = fail_tool()", "y.append(5)\nreturn y"], replanning_limit=1,
+        )
+        original = [[1]]
+        agent.get_conversation().remember("b", original, "kept", readonly=True)
+
+        assert agent.invoke({"prompt": "run"}).result == [1, 5]
+        assert agent.get_conversation().context["b"].value is original
+        assert original == [[1]]
 
     def test_hoisted_values_never_reach_the_context(self) -> None:
         agent = make_planact_agent(["x = add(multiply(2, 3), 4)"])
@@ -590,6 +602,13 @@ class TestPlanActFailureAndRepair:
         assert "NOT RUN" not in block
         assert "c = add(a, 1)" not in block and "return c" not in block
 
+    def test_a_sandbox_refusal_failure_note_carries_the_refusal_suffix(self) -> None:
+        agent = make_planact_agent(["r = n.strip()", "return 1"], replanning_limit=1)
+        agent.get_conversation().remember("n", 1)
+        agent.invoke({"prompt": "run"})
+
+        assert SANDBOX_REFUSAL in steps_block(agent, 1)
+
     def test_repair_block_with_nothing_completed(self) -> None:
         agent = make_planact_agent(["b = fail_tool()", "return 1"], replanning_limit=1)
         agent.invoke({"prompt": "run"})
@@ -623,13 +642,13 @@ class TestPlanActFailureAndRepair:
 
     def test_resolution_failure_behaves_like_a_tool_failure_and_counts_a_call(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = add(a.nope, 1)\nreturn b", "return 1"],
+            ["a = add(1, 1)\nb = add(a['k'], 1)\nreturn b", "return 1"],
             replanning_limit=1, tool_calls_limit=5,
         )
         task = agent.act(agent.think(new_task(agent)))
         task = agent.act(task)
         assert task.round_failures
-        assert [s.source for s in task.failed_statements] == ["b = add(a.nope, 1)"]
+        assert [s.source for s in task.failed_statements] == ["b = add(a['k'], 1)"]
         assert task.failed_statements[0].steps[0].status == "failed"
         assert task.tool_calls_used == 2
 
@@ -643,14 +662,14 @@ class TestPlanActFailureAndRepair:
         assert len(task.failed_statements) == 1
 
     def test_a_non_tool_error_is_wrapped_with_the_replanning_limit_in_the_note(self) -> None:
-        agent = make_planact_agent(["x = add(a.nope, 1)", "return 1"])
+        agent = make_planact_agent(["x = add(a['k'], 1)", "return 1"])
         agent.get_conversation().remember("a", 1)
         task = agent.think(new_task(agent))
         with pytest.raises(ToolAgentError, match=r"replanning_limit=0") as info:
             agent.act(task)
         assert not isinstance(info.value, ToolInvocationError)
         assert info.value.__cause__ is not None
-        assert "x = add(a.nope, 1)" in str(info.value)
+        assert "x = add(a['k'], 1)" in str(info.value)
 
     def test_two_failures_in_one_batch_raise_one_tool_agent_error(self) -> None:
         agent = make_planact_agent(
@@ -728,7 +747,7 @@ class TestPlanActFailureAndRepair:
             return 1
 
         agent = make_planact_agent(["w = where()\nreturn w"])
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
         assert agent.invoke({"prompt": "run"}).result == 1
         assert seen == [threading.get_ident()]
 
@@ -744,7 +763,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(
             ["a = where('x')\nb = where('y')\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
         task = agent.think(new_task(agent))
         assert [len(b) for b in task.pending] == [2, 1]
         task = agent.act(task)
@@ -766,7 +785,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(
             ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        agent.toolbox.register_tool(slow_add)
+        agent.sandbox.register_tool(slow_add)
         task = agent.think(new_task(agent))
         assert [len(b) for b in task.pending] == [2, 1]
         task = agent.act(task)
@@ -775,7 +794,7 @@ class TestPlanActFailureAndRepair:
         again = make_planact_agent(
             ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
         )
-        again.toolbox.register_tool(slow_add)
+        again.sandbox.register_tool(slow_add)
         assert again.invoke({"prompt": "run"}).result == [3, 7]
 
     def test_a_batch_of_one_runs_inline_even_with_a_high_limit(self) -> None:
@@ -786,7 +805,7 @@ class TestPlanActFailureAndRepair:
             return 1
 
         agent = make_planact_agent(["w = where()\nreturn w"], statement_concurrency_limit=4)
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
         agent.invoke({"prompt": "run"})
         assert seen == [threading.get_ident()]
 
@@ -860,7 +879,7 @@ class TestPlanActFailureAndRepair:
             raise KeyboardInterrupt
 
         agent = make_planact_agent(["interrupt()"], replanning_limit=1)
-        agent.toolbox.register_tool(interrupt)
+        agent.sandbox.register_tool(interrupt)
         with pytest.raises(KeyboardInterrupt):
             agent.invoke({"prompt": "run"})
 
@@ -917,6 +936,29 @@ class TestPlanActBudget:
         agent = make_planact_agent(["y = 1 + 1\nreturn y"], tool_calls_limit=0)
         assert agent.invoke({"prompt": "run"}).result == 2
         assert agent._llm_engine.call_count == 1
+
+    def test_builtin_and_method_calls_are_free(self) -> None:
+        agent = make_planact_agent(
+            ["n = len('abc')\nu = 'ab'.upper()\nreturn f'{n}{u}'"], tool_calls_limit=0,
+        )
+        result = agent.invoke({"prompt": "run"})
+        assert result.result == "3AB"
+        assert result.usage_report.total_dispatched == 0
+
+    def test_a_mixed_plan_counts_registered_tools_only(self) -> None:
+        agent = make_planact_agent(
+            ["a = add(1, 2)\nn = len('abc')\nu = 'ab'.upper()\nreturn a"], tool_calls_limit=1,
+        )
+        result = agent.invoke({"prompt": "run"})
+        assert result.result == 3
+        assert [(r.tool_name, r.call_count) for r in result.usage_report.by_tool] == [("add", 1)]
+
+    def test_trace_tool_calls_off_drops_the_report_but_not_the_budget(self) -> None:
+        agent = make_planact_agent(["a = add(1, 2)\nreturn a"], tool_calls_limit=1, trace_tool_calls=False)
+        assert agent.invoke({"prompt": "run"}).usage_report is None
+        agent = make_planact_agent(["x = add(multiply(2, 3), 4)", "return 1"], tool_calls_limit=1, trace_tool_calls=False)
+        agent.invoke({"prompt": "run"})
+        assert "makes 2 tool call(s)" in last_user(agent, 1)
 
     def test_nested_calls_each_count(self) -> None:
         agent = make_planact_agent(
@@ -1061,6 +1103,18 @@ class TestPlanActVet:
         assert isinstance(agent._vet("a = add(1, 2)\nb = add(a, 1)", new_task(agent)), list)
 
 
+class TestPlanActVetProfile:
+    def test_a_method_allowed_on_onesandbox_does_not_reach_another_agent(self) -> None:
+        agent, other = make_planact_agent([]), make_planact_agent([])
+        source = "z = 'ab'.zfill(5)"
+
+        assert isinstance(agent._vet(source, new_task(agent)), str)
+        agent.sandbox.allow(None, accessors=["zfill"])
+
+        assert isinstance(agent._vet(source, new_task(agent)), list)
+        assert isinstance(other._vet(source, new_task(other)), str)
+
+
 class TestPlanActCommit:
     def test_splits_done_from_failed_and_writes_once(self) -> None:
         agent = make_planact_agent([])
@@ -1077,15 +1131,15 @@ class TestPlanActCommit:
         agent._commit(task, run(agent, "a = add(1, 2)\nb = fail_tool()"))
         assert task.context["a"].value == 3
         assert "b" not in task.context
-        assert task.changed_context == {"a"}
 
     def test_a_statement_without_a_target_binds_nothing(self) -> None:
         agent = make_planact_agent([])
         task = new_task(agent)
+        before = set(task.context)
         failed = agent._commit(task, run(agent, "add(1, 2)"))
         assert failed == []
         assert len(task.completed) == 1
-        assert task.changed_context == set()
+        assert set(task.context) == before
 
 
 class TestPlanActRecover:
@@ -1158,14 +1212,22 @@ class TestPlanActConclude:
 # Mutation by reference and the restricted-grammar safety corpus
 # --------------------------------------------------------------------------- #
 class TestMutationAndSafety:
-    def test_method_call_mutates_the_context_variable_in_place(self) -> None:
-        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
+    def test_method_call_mutates_the_tasks_copy_and_record_saves_it(self) -> None:
+        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")], record_enabled=True)
         agent.get_conversation().remember("items", [1, 2, 3])
 
         result = agent.invoke({"prompt": "mutate"})
 
         assert result.result == [1, 2, 3, 99]
+        # record's sweep writes the whole writable context back: an in-place change persists
         assert agent.get_conversation().context["items"].value == [1, 2, 3, 99]
+
+    def test_without_recording_the_conversations_value_is_untouched(self) -> None:
+        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
+        agent.get_conversation().remember("items", [1, 2, 3])
+
+        assert agent.invoke({"prompt": "mutate"}).result == [1, 2, 3, 99]
+        assert agent.get_conversation().context["items"].value == [1, 2, 3]
 
     def test_mutation_persists_across_a_repair_round(self) -> None:
         agent = make_planact_agent(
@@ -1198,13 +1260,11 @@ class TestMutationAndSafety:
 
         assert agent.invoke({"prompt": "get a"}).result == 1
 
-    def test_mutator_on_a_readonly_variable_is_rejected_with_feedback(self) -> None:
-        script = fenced("items.append(99)\nreturn items")
-        agent = make_planact_agent([script, script], regeneration_limit=1)
+    def test_mutator_on_a_readonly_variable_runs_on_the_copy(self) -> None:
+        agent = make_planact_agent([fenced("items.append(99)\nreturn items")])
         agent.get_conversation().remember("items", [1], readonly=True)
 
-        with pytest.raises(ToolAgentError, match="mutating method 'append'"):
-            agent.invoke({"prompt": "go"})
+        assert agent.invoke({"prompt": "go"}).result == [1, 99]
         assert agent.get_conversation().context["items"].value == [1]
 
     def test_copying_a_readonly_variable_then_mutating_the_copy_works(self) -> None:
@@ -1220,29 +1280,29 @@ class TestMutationAndSafety:
         )
         agent = make_planact_agent([script], regeneration_limit=0)
 
-        with pytest.raises(ToolAgentError, match="not an allowed"):
+        with pytest.raises(ToolAgentError, match="not in the currently available sandbox"):
             agent.invoke({"prompt": "go"})
 
     @pytest.mark.parametrize(
         "script, expected",
         [
-            ("m = map(s.format, items)\nreturn list(m)", "callable arguments"),
-            ("r = sorted(items, key=s.format)\nreturn r", "callable arguments"),
-            ("t = type(x)\nm = t.mro()\nreturn m", "not an allowed method call"),
-            ("r = s.format(x)\nreturn r", "not an allowed method call"),
+            ("m = map(s.format, items)\nreturn list(m)", "not in the currently available sandbox"),
+            ("r = sorted(items, key=s.format)\nreturn r", "not in the currently available sandbox"),
+            ("t = type(x)\nm = t.mro()\nreturn m", "not in the currently available sandbox"),
+            ("r = s.format(x)\nreturn r", "not in the currently available sandbox"),
             ('r = f"{x.__class__}"\nreturn r', "dunder"),
-            ("r = getattr(x, 'y')\nreturn r", "not an allowed builtin"),
-            ("r = vars(x)\nreturn r", "not an allowed builtin"),
-            ("r = globals()\nreturn r", "not an allowed builtin"),
+            ("r = getattr(x, 'y')\nreturn r", "not in the currently available sandbox"),
+            ("r = vars(x)\nreturn r", "not in the currently available sandbox"),
+            ("r = globals()\nreturn r", "not in the currently available sandbox"),
             ("r = x.__class__.__bases__\nreturn r", "dunder"),
-            ("r = open('f')\nreturn r", "not an allowed builtin"),
+            ("r = open('f')\nreturn r", "not in the currently available sandbox"),
         ],
     )
     def test_adversarial_corpus_is_rejected(self, script: str, expected: str) -> None:
         agent = make_planact_agent([fenced(script)], regeneration_limit=0)
         agent.get_conversation().remember("s", "{0.__globals__}")
         agent.get_conversation().remember("x", 1)
-        agent.get_conversation().remember("items", [len])
+        agent.get_conversation().remember("items", [1])
 
         with pytest.raises(ToolAgentError, match=expected):
             agent.invoke({"prompt": "go"})

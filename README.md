@@ -47,12 +47,26 @@ pip install "atomic-agentic[anthropic]"   # AnthropicEngine
 pip install "atomic-agentic[gemini]"      # GeminiEngine
 pip install "atomic-agentic[mistral]"     # MistralEngine
 pip install "atomic-agentic[litellm]"     # LiteLLMEngine
-pip install "atomic-agentic[llama]"       # LlamaCppEngine (builds llama-cpp-python from source)
-pip install "atomic-agentic[all_llm]"     # every provider above
+pip install "atomic-agentic[remote_llms]" # every provider above that is reached over an API
+pip install "atomic-agentic[llama]"       # LlamaCppEngine (local models; see below)
+pip install "atomic-agentic[all_llm]"     # remote_llms plus llama
 ```
 
-Constructing an engine whose SDK is missing raises an error that names the
-extra to install. The only other extra is `dev` (test tooling).
+For a first install, use a virtual environment and one provider (or
+`remote_llms`). `llama` is the one extra that can fail: PyPI has no
+`llama-cpp-python` wheel for Windows or macOS, so pip compiles it, which needs
+CMake and a C++ toolchain (and, on Windows, long-path support). Install the
+prebuilt CPU wheel instead, then the rest:
+
+``` bash
+pip install "llama-cpp-python>=0.3.16,<0.4" huggingface-hub \
+    --only-binary=llama-cpp-python \
+    --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+```
+
+`all_llm` includes `llama`, so on Windows or macOS prefer `remote_llms` plus
+that command. Constructing an engine whose SDK is missing raises an error that
+names the extra to install. The only other extra is `dev` (test tooling).
 
 `LiteLLMEngine` can also talk to a LiteLLM proxy over HTTP (`base_url`). The
 proxy server is a separate program: install it with `litellm[proxy]`, ideally
@@ -269,15 +283,26 @@ agent = PlanActAgent(
     name="planner",
     description="Plans and solves tasks using tools.",
     llm_engine=engine,
-    tools=[add, multiply],
+    sandbox=[add, multiply],
 )
 
 result = agent.invoke({"prompt": "Compute (6*7) + 5. Return only the number."})
 print(result.result)
 ```
 
-Its knobs: `tool_calls_limit` (the most tool calls a whole plan may make; `None`
-for no limit), `replanning_limit` (how many repair rounds follow a failed call;
+The `sandbox` argument takes a list of tools, as above, or a `Sandbox` you build
+yourself. A `Sandbox` holds the tools and the limits on what a script may do:
+`builtin_level` (`"none"` for tools only, `"standard"`, `"file"` which adds
+`open`) and `attr_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
+for the methods a script may call on built-in types, and
+`allow(type_, accessors=..., mutators=..., attributes=...)` / `revoke(type_, names)`
+for your own classes (accessors return a value, mutators change the object in
+place, attributes are read without calling). `agent.sandbox` is the agent's own;
+give one `Sandbox` to several agents and they share its tools and settings.
+`print(agent.sandbox.render())` shows exactly what the model is told about it.
+
+Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
+builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
 the default `0` raises instead -- a repair plan covers only what is left), and
 `statement_concurrency_limit` (how many independent statements may run at once
 on the async path; the default is `1`).
@@ -306,7 +331,7 @@ agent = ReActAgent(
     name="reactor",
     description="Solves tasks one statement at a time, using tools.",
     llm_engine=engine,
-    tools=[add],
+    sandbox=[add],
     statements_limit=10,
 )
 
@@ -317,9 +342,81 @@ print(result.result)
 Neither agent needs tools to be useful: allowed Python builtins such as
 `print`, `len` and `sorted` are available, and context variables set with
 `agent.get_conversation().remember(...)` can be referenced by name. See
-`examples/PlanAct_Examples/` (builtin-only planning, async dispatch, delegation
-between agents, MCP tools, repair rounds) and `examples/ReAct_Examples/` for
-worked examples.
+`examples/ToolAgent_Examples/`: `01_PlanActAgent.py` (delegation between
+planners, a story builder, builtin-only planning, concurrent statements,
+repair rounds), `02_ReActAgent.py` (a build and review loop, incident
+response, math), `03_CodeActAgent.py` (a story script, orchestration with a
+rewrite, a saved class) and `04_cross_turn_chat.py` (a chat with any of the
+three tool agents). Pick cases by name on the command line; shared pieces live
+in `examples/shared_helpers.py` and `examples/story_agents.py`. Plus
+`examples/MCP_Examples/` for MCP tools.
+
+------------------------------------------------------------------------
+
+## Quickstart F: CodeAct Agents
+
+`CodeActAgent` writes one Python script per task and runs it: loops,
+conditionals, its own functions and classes, and your tools called as plain
+functions. The answer is whatever the script assigns to `__result__`.
+
+```python
+from atomic_agentic.agents import CodeActAgent
+from atomic_agentic.llm import OpenAIEngine
+
+def price_of(item: str) -> float:
+    """Price in USD of one menu item: coffee or tea."""
+    return {"coffee": 4.0, "tea": 3.0}[item]
+
+agent = CodeActAgent(
+    name="coder",
+    description="Solves tasks by writing a script.",
+    llm_engine=OpenAIEngine(model="gpt-4.1-mini"),
+    sandbox=[price_of],
+    rewrite_limit=2,
+)
+
+result = agent.invoke({"prompt": "What do three coffees and two teas cost?"})
+print(result.result)
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `regeneration_limit` | 5 | Replies rejected before running (bad syntax, a name or attribute outside the sandbox) |
+| `rewrite_limit` | 0 | New scripts after a failed run, shown the script, its traceback and its output |
+| `timeout` | 30 | Seconds one script may run; `None` for no limit |
+| `stdout_hint_limit` | 2000 | Characters of `print` output kept; `None` for all |
+| `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
+
+Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
+successful run, the script's data variables are written back to the names the
+conversation already holds or the agent declares (read-only ones excepted). To reuse a class the model
+wrote, hold its name in context and register its attributes with
+`agent.sandbox.allow`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a saved class).
+
+### Limits
+
+The sandbox is an allowlist inside your process, **not** OS-level isolation. Do
+not treat it as a boundary against a hostile author.
+
+- Memory is not capped. The timeout is checked between a script's own lines only; it cannot
+  interrupt a line that is already running, so one long builtin or tool call (`sum(range(10**9))`, `10**10**7`, `list(iter(int, 1))`) runs to its end, or forever, and a
+  script can outlast the timeout (`finally: continue`).
+- `getattr`, `eval` and the other builtins that get around the gates are never allowed at any level.
+- Tool calls are not undone when a script fails, so a rewrite can repeat them.
+- A script calls tools synchronously, and `async_invoke` runs it in a worker
+  thread: a tool holding a client bound to your event loop can fail there.
+- A saved class or a returned function keeps access to the tools of its run, also in another agent that
+  receives it through context; those later calls are not counted in that agent's `usage_report`.
+- No family interrupts a tool call that is slow. `PlanActAgent` and `ReActAgent` run no loops of the
+  model's own, so only a tool, or a constant the parser folds (`10**10**7`), can make them wait.
+- A script class's `__new__`, `__hash__`, `__eq__`, `__repr__`, `__str__` and `__getitem__` can also run
+  when the framework copies, previews or indexes a saved value or the answer, outside the timeout.
+- A returned object, function or generator keeps running the model's code with no timeout, wherever it
+  is used: your own `str(result)` or `result.method()`, and the history render of the next turn (a
+  `__str__` that loops or raises there hangs or fails that turn).
+- A context object that cannot be deep-copied is shared with the script, not
+  copied (the lists, dicts and sets around it are still copies).
+- With tracing on, tool outputs stay in memory as long as the record does.
 
 ------------------------------------------------------------------------
 
@@ -465,14 +562,17 @@ names all follow Python's own rule, so one name works the same everywhere:
 - Not a Python keyword (`class`, `return`, ...) and not `__debug__`. Soft keywords such as `match` and `type` are fine.
 - NFKC-normalized: encodings of the same name are unified (a decomposed Telugu vowel sign, fullwidth letters). Names are never transliterated, and never stripped, so a padded name is rejected.
 - `_x`, `__x__` and `state` are legal.
-- Hub names and A2A remote names follow the same rule. Lookups by name (conversations, toolbox tools, A2A skills, input keys) match any NFKC-equivalent spelling.
+- Hub names and A2A remote names follow the same rule. Lookups by name (conversations, sandbox tools, A2A skills, input keys) match any NFKC-equivalent spelling.
 - An MCP tool's `remote_name` stays the server's raw spelling (not normalized); a padded one is rejected.
 - A remote tool whose name is not a valid identifier (`get-weather`) is rejected at registration with an error that names it; leave it out with the hub's `exclude_names`.
 
-A few kinds add their own limits: a toolbox tool name may not be one of the
-parser's sentinel names (`py_builtin`, `attr_call`) or an allowed Python
-builtin; a parameter may not be named `return_atomic_result_object`; a context
-variable may not start with `task_result_` when the caller writes it.
+A few kinds add their own limits: a sandbox tool name may not be one of the
+parser's sentinel names (`py_builtin`, `__attr__`), a `_SUB_`-prefixed name or
+any real Python builtin; a parameter may not be named
+`return_atomic_result_object`; a context variable may not start with
+`task_result_` when the caller writes it. PlanAct and ReAct also reject a
+context variable named like a builtin, a framework name or `_SUB_`, at the
+start of a run.
 
 ------------------------------------------------------------------------
 
@@ -513,8 +613,9 @@ Atomic-Agentic/
 |   |-- Agentic_Research/
 |   |-- Composite_Examples/
 |   |-- LLM_Examples/
-|   |-- PlanAct_Examples/
-|   |-- ReAct_Examples/
+|   |-- MCP_Examples/
+|   |-- Thinking_Examples/
+|   |-- ToolAgent_Examples/
 |   |-- Tool_Examples/
 |
 |-- docs/

@@ -6,6 +6,7 @@ from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.tasks import (
     AgentTask,
     ToolAgentTask,
+    ToolStatementTask,
     PlanActTask,
     ReActTask,
     ScratchpadTask,
@@ -93,12 +94,9 @@ class TestToolAgentTask:
     def test_added_field_defaults(self) -> None:
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert task.completed == []
-        assert task.failed_statements == []
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
         assert task.regenerations_used == 0
-        assert task.round_failures == []
 
     def test_family_counters_are_not_on_the_base(self) -> None:
         # repair_rounds_used lives on PlanActTask, tool_calls_used on PlanActTask,
@@ -134,26 +132,58 @@ class TestToolAgentTask:
         first = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
         second = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
+        first.task_messages.append({"role": "user", "content": "hi"})
+
+        assert second.task_messages == []
+
+
+class TestToolStatementTask:
+    def test_inherits_tool_agent_task(self) -> None:
+        task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+
+        assert isinstance(task, ToolAgentTask)
+        assert isinstance(task, AgentTask)
+
+    def test_statement_field_defaults(self) -> None:
+        task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+
+        assert task.completed == []
+        assert task.failed_statements == []
+        assert task.round_failures == []
+        assert task.regenerations_used == 0
+
+    def test_statement_fields_are_not_on_the_generic_task(self) -> None:
+        task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
+
+        assert not hasattr(task, "completed")
+        assert not hasattr(task, "failed_statements")
+        assert not hasattr(task, "round_failures")
+
+    def test_default_factories_are_independent_per_instance(self) -> None:
+        first = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+        second = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+
         first.completed.append(_statement())
         first.failed_statements.append(_statement())
-        first.task_messages.append({"role": "user", "content": "hi"})
+        first.round_failures.append(_statement())
 
         assert second.completed == []
         assert second.failed_statements == []
-        assert second.task_messages == []
+        assert second.round_failures == []
 
 
 class TestPlanActTask:
     def test_inherits_tool_agent_task_fields(self) -> None:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
+        assert isinstance(task, ToolStatementTask)
         assert isinstance(task, ToolAgentTask)
 
     def test_added_field_defaults(self) -> None:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
         assert task.pending == []
-        # Inherited from ToolAgentTask, not redeclared here.
+        # Inherited from ToolStatementTask, not redeclared here.
         assert task.completed == []
         assert task.failed_statements == []
         assert task.regenerations_used == 0
@@ -220,6 +250,7 @@ class TestReActTask:
     def test_inherits_tool_agent_task_fields(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
+        assert isinstance(task, ToolStatementTask)
         assert isinstance(task, ToolAgentTask)
 
     def test_added_field_defaults(self) -> None:
@@ -359,7 +390,7 @@ class TestAgentTaskContextFields:
         assert task.user_prompt == ""
         assert task.conversation is None
         assert task.context == {}
-        assert task.changed_context == set()
+        assert not hasattr(task, "changed_context")
         assert task.pre_inputs == {}
         assert task.post_inputs == {}
         assert task.agentic_inputs == {}
@@ -372,19 +403,17 @@ class TestAgentTaskContextFields:
         second = AgentTask(turns=[], inputs={})
 
         first.context["x"] = ContextVariable(name="x", value=1)
-        first.changed_context.add("x")
         first.pre_inputs["a"] = 1
         first.post_inputs["b"] = 2
         first.agentic_inputs["c"] = 3
 
         assert second.context == {}
-        assert second.changed_context == set()
         assert second.pre_inputs == {}
         assert second.post_inputs == {}
         assert second.agentic_inputs == {}
 
     @pytest.mark.parametrize(
-        "task_cls", [ToolAgentTask, PlanActTask, ReActTask, ThinkingTask]
+        "task_cls", [ToolAgentTask, ToolStatementTask, PlanActTask, ReActTask, ThinkingTask]
     )
     def test_subclass_tasks_inherit_new_fields(self, task_cls: type[AgentTask]) -> None:
         task = task_cls(turns=[], inputs={})

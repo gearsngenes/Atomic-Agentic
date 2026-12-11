@@ -1,8 +1,8 @@
 """
 ScratchpadAgent: user-authored, fixed-count thinking strategy.
 
-``ScratchpadAgent`` is the one concrete ``ThinkingAgent`` shipped in this
-release. Each thinking round is one LLM call producing one free-text thought;
+``ScratchpadAgent`` is the plain fixed-count ``ThinkingAgent`` (``PlanAskAgent``
+and ``SelfAskAgent`` are the question-driven ones). Each thinking round is one LLM call producing one free-text thought;
 after the rounds the agent replies as a ``BasicAgent`` would. With ``stop_early`` the model may end
 thinking before the cap by returning ``more_thinking_required: false``.
 """
@@ -163,19 +163,6 @@ class ScratchpadAgent(ThinkingAgent):
         """Whether the model may end thinking before ``thinking_rounds``."""
         return self._stop_early
 
-    @property
-    def thinking_instructions(self) -> AtomicInvokable:
-        """The thinking instructions invokable."""
-        return self._thinking_instructions
-
-    # ------------------------------------------------------------------ #
-    # Parameter sources
-    # ------------------------------------------------------------------ #
-    def _extra_parameter_sources(self) -> list[AtomicInvokable]:
-        """``[instructions, thinking_instructions]``: the instructions
-        win an overlap."""
-        return [*super()._extra_parameter_sources(), self._thinking_instructions]
-
     # ------------------------------------------------------------------ #
     # Strategy hooks
     # ------------------------------------------------------------------ #
@@ -251,48 +238,26 @@ class ScratchpadAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Rendering
     # ------------------------------------------------------------------ #
-    def _render_instructions(self, task: ScratchpadTask) -> None:
+    def _render_slots(self, task: ScratchpadTask) -> None:
         """Render both instructions into the task.
 
-        1. ``super()._render_instructions(task)`` (the main instructions).
+        1. ``super()._render_slots(task)`` (the main instructions).
         2. ``thinking_rounds == 0``: return (thinking never runs).
         3. Invoke the thinking instructions once with only its own parameter names;
            a non-``str`` result raises ``TypeError``; store the text in
            ``task.thinking_instructions``.
         """
-        super()._render_instructions(task)
+        super()._render_slots(task)
         if self._thinking_rounds == 0:
             return
-        thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = thinking_instructions.invoke(inputs).result
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
-                f"{type(text).__name__}; thinking instructions must render to a str."
-            )
-        task.thinking_instructions = text
+        self._render_thinking_instructions(task)
 
-    async def _async_render_instructions(self, task: ScratchpadTask) -> None:
-        """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
-        await super()._async_render_instructions(task)
+    async def _async_render_slots(self, task: ScratchpadTask) -> None:
+        """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
+        await super()._async_render_slots(task)
         if self._thinking_rounds == 0:
             return
-        thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await thinking_instructions.async_invoke(inputs)).result
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
-                f"{type(text).__name__}; thinking instructions must render to a str."
-            )
-        task.thinking_instructions = text
+        await self._async_render_thinking_instructions(task)
 
     def _render_system_message(self, task: ScratchpadTask) -> list[dict[str, str]]:
         """
@@ -321,7 +286,6 @@ class ScratchpadAgent(ThinkingAgent):
     def to_dict(self) -> dict:
         """Diagnostic snapshot including this agent's thinking knobs."""
         d = super().to_dict()
-        d["thinking_instructions"] = self._thinking_instructions.to_dict()
         d["thinking_rounds"] = self._thinking_rounds
         d["stop_early"] = self._stop_early
         return d

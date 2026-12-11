@@ -1,0 +1,301 @@
+"""
+Pure functions over one CodeAct script; nothing here executes it.
+
+``vet_script`` accepts a script or reports every problem; ``rewrite_script``
+routes its attribute access through the ``ATTR_ALIAS`` gate and compiles it.
+``render_script_failure`` writes a failed run out for the model.
+Four vet checks protect that gate: the node allowlist, framework names (a script
+rebinding the gate would bypass it), the dunders a class may define, and ``match``
+patterns that read attributes (they have nothing to rewrite). Every other check is
+early feedback, deliberately loose, and the run-time gates are the authority.
+"""
+
+from __future__ import annotations
+
+import ast
+import symtable
+import builtins
+import traceback
+from collections.abc import Iterable, Iterator
+from itertools import groupby
+from types import CodeType
+from typing import TYPE_CHECKING
+
+from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
+from ..constants.prompts import (
+    CODEACT_FAILED_SCRIPT,
+    CODEACT_OUTPUT,
+    CODEACT_OUTPUT_CUT,
+    CODEACT_TRACEBACK,
+    SANDBOX_REFUSAL,
+)
+from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
+from ..exceptions import BlackboardParseError
+from .script import attr_name_possible
+
+if TYPE_CHECKING:
+    from ..agents.sandbox import Sandbox
+    from ..models.agents.script_models import ScriptAttempt
+
+__all__ = ["vet_script", "rewrite_script", "render_script_failure"]
+
+_FILENAME = "<script>"
+_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+# `__import__` and `__build_class__` sit in the script's builtins for the compiled code's own use
+_FRAMEWORK_NAMES = (RESERVED_SCRIPT_NAMES - {SCRIPT_RESULT_NAME}) | {"__import__", "__build_class__"}
+
+
+def _identifier(node: ast.AST) -> str | None:
+    """The variable, definition, parameter or capture name ``node`` carries, if any."""
+    if isinstance(node, ast.keyword):  # `f(x=1)` defines no name
+        return None
+    for field in ("id", "name", "arg", "rest"):
+        value = getattr(node, field, None)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _is_read(node: ast.AST) -> bool:
+    """Whether ``node`` reads a variable."""
+    return isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+
+
+def _reads_in_pattern(node: ast.AST) -> bool:
+    """Whether ``node`` is a ``match`` pattern that reads an attribute (``MatchClass`` is not on the node list)."""
+    if isinstance(node, ast.MatchValue):
+        return isinstance(node.value, ast.Attribute)
+    if isinstance(node, ast.MatchMapping):
+        return any(isinstance(key, ast.Attribute) for key in node.keys)
+    return False
+
+
+_NEW_SCOPES = (
+    ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+    ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+)
+
+
+def _class_body_bindings(node: ast.AST, in_class: bool = False) -> Iterator[tuple[ast.AST, str]]:
+    """Each ``(node, name)`` a class body binds directly: not inside a function, lambda or comprehension within it."""
+    for child in ast.iter_child_nodes(node):
+        if in_class:
+            name = None
+            if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+                name = child.id
+            elif isinstance(child, ast.MatchMapping):
+                name = child.rest
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                                    ast.MatchAs, ast.MatchStar)):
+                name = child.name
+            if name is not None:
+                yield child, name
+        yield from _class_body_bindings(
+            child, isinstance(child, ast.ClassDef) or (in_class and not isinstance(child, _NEW_SCOPES)),
+        )
+
+
+def _is_comprehension(parent: symtable.SymbolTable, child: symtable.SymbolTable) -> bool:
+    """Whether ``child`` is a comprehension's own scope: it has a comprehension's reserved name
+    and the script defines no function or class of that name in ``parent``."""
+    name = child.get_name()
+    if name not in {"listcomp", "setcomp", "dictcomp", "genexpr"}:
+        return False
+    try:
+        return not parent.lookup(name).is_namespace()
+    except KeyError:
+        return True
+
+
+def _local_result_lines(source: str) -> list[int]:
+    """Line numbers of the functions, methods and class bodies that assign
+    ``__result__`` as a local (no ``global __result__`` there), when the module
+    itself never assigns it: only a module-level binding is the script's
+    result, so the answer would be lost. Comprehension scopes are skipped: they
+    bind the enclosing scope."""
+    top = symtable.symtable(source, _FILENAME, "exec")
+    try:
+        if top.lookup(SCRIPT_RESULT_NAME).is_assigned():
+            return []
+    except KeyError:
+        pass
+    found: list[int] = []
+
+    def walk(table: symtable.SymbolTable) -> None:
+        for child in table.get_children():
+            if not _is_comprehension(table, child):
+                try:
+                    symbol = child.lookup(SCRIPT_RESULT_NAME)
+                except KeyError:
+                    symbol = None
+                if symbol is not None and symbol.is_assigned() and not symbol.is_global():
+                    found.append(child.get_lineno())
+            walk(child)
+
+    walk(top)
+    return found
+
+
+def vet_script(
+    source: str,
+    sandbox: Sandbox,
+    *,
+    tool_names: Iterable[str],
+    context_names: Iterable[str],
+) -> ast.Module:
+    """
+    Return the parsed tree of ``source``, or raise ``BlackboardParseError``.
+
+    A syntax or compile error is reported alone; every other problem is
+    reported together, one ``line N: ...`` each. ``source`` has no code fence.
+    """
+    # 1. Parse and compile (compile rejects e.g. a top-level return)
+    try:
+        tree = ast.parse(source)
+        compile(source, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+    except SyntaxError as e:
+        raise BlackboardParseError(f"line {e.lineno or 1}: {e.msg}") from e
+    if not tree.body:
+        raise BlackboardParseError("no code found in the reply; reply with one ```python block.")
+
+    # 2. What the script defines, anywhere: a definition may sit below its use
+    nodes = list(ast.walk(tree))
+    defined = {name for node in nodes if not _is_read(node) and (name := _identifier(node))}
+    assigned_attrs = {
+        node.attr for node in nodes
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+    }
+    known_names = defined.union(sandbox.builtins, tool_names, context_names, {"__name__"})
+    known_attrs = defined | assigned_attrs | {"__name__"}  # a class's name is readable
+
+    # 3. Check each node
+    problems: set[tuple[int, str]] = set()
+    for node in nodes:
+        name = _identifier(node)
+        kind = type(node).__name__
+        if kind == "alias":
+            continue  # reported through its Import
+        if kind not in CODE_NODES:
+            text = f"{kind} syntax is not available."
+        elif _reads_in_pattern(node):
+            text = "dotted-name patterns are not available in match."
+        elif name in _FRAMEWORK_NAMES:
+            text = f"name {name!r} is reserved by the framework."
+        elif _is_read(node) and name not in known_names:
+            if hasattr(builtins, name):
+                text = f"{name!r} is {SANDBOX_REFUSAL}."
+            else:
+                text = f"name {name!r} is not defined."
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr not in known_attrs
+            and not attr_name_possible(node.attr, sandbox)
+        ):
+            text = f"attribute {node.attr!r} is {SANDBOX_REFUSAL}."
+        else:
+            continue
+        problems.add((node.lineno, text))
+    for lineno in _local_result_lines(source):
+        problems.add((lineno, (
+            f"you define {SCRIPT_RESULT_NAME} locally here but never assign it at top level, "
+            f"so it will be lost after execution; assign it at top level "
+            f"(for example `{SCRIPT_RESULT_NAME} = main()`) or declare `global {SCRIPT_RESULT_NAME}` first."
+        )))
+    for node, name in _class_body_bindings(tree):
+        if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
+            problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
+
+    if problems:
+        raise BlackboardParseError("\n".join(f"line {line}: {text}" for line, text in sorted(problems)))
+    return tree
+
+
+class _GateRewriter(ast.NodeTransformer):
+    """Routes attribute access through ``ATTR_ALIAS`` and narrows a bare ``except``."""
+
+    def __init__(self) -> None:
+        self._class_name: str | None = None  # innermost enclosing class
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
+        # Only the body is inside the class; the header (decorators, bases,
+        # keywords, type parameters) is visited generically so nothing is missed.
+        body, node.body = node.body, []
+        self.generic_visit(node)
+        outer, self._class_name = self._class_name, node.name
+        node.body = [self.visit(item) for item in body]
+        self._class_name = outer
+        return node
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
+        value = self.visit(node.value)
+        name = node.attr
+        # Python mangles a private name in code but not in a string
+        owner = (self._class_name or "").lstrip("_")
+        if owner and name.startswith("__") and not name.endswith("__"):
+            name = f"_{owner}{name}"
+        is_read = isinstance(node.ctx, ast.Load)
+        gated = ast.Call(
+            func=ast.Name(id=ATTR_ALIAS, ctx=ast.Load()),
+            args=[value, ast.Constant(value=name)],
+            keywords=[] if is_read else [ast.keyword(arg="write", value=ast.Constant(value=True))],
+        )
+        ast.copy_location(gated, node)
+        if is_read:
+            return gated
+        node.value = gated  # a store or delete keeps its statement
+        return node
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.AST:
+        if node.type is None:
+            node.type = ast.copy_location(ast.Name(id="Exception", ctx=ast.Load()), node)
+        return self.generic_visit(node)
+
+
+def rewrite_script(tree: ast.Module) -> CodeType:
+    """Gate and compile a tree ``vet_script`` returned; the tree is changed in place."""
+    _GateRewriter().visit(tree)
+    ast.fix_missing_locations(tree)
+    return compile(tree, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+
+
+def _script_traceback(attempt: ScriptAttempt) -> str:
+    """The script's own traceback lines, outermost first, then the error."""
+    lines = attempt.source.split("\n")
+    entries: list[str] = []
+    for frame, number in traceback.walk_tb(attempt.error.__traceback__):
+        if frame.f_code.co_filename != _FILENAME:  # tool and framework frames
+            continue
+        text = lines[number - 1].strip() if number <= len(lines) else ""
+        entries.append(f"line {number}, in {frame.f_code.co_name}: {text}")
+
+    # Recursion repeats one entry; show it once, and trim a long chain in the middle
+    collapsed: list[str] = []
+    for entry, run in groupby(entries):
+        count = len(list(run))
+        collapsed.append(entry if count == 1 else f"{entry} (repeated {count} times)")
+    if len(collapsed) > 10:
+        collapsed[1:-9] = [f"... {len(collapsed) - 10} more lines ..."]
+
+    try:
+        message = str(attempt.error)
+    except Exception:  # a script's own exception class can fail here
+        message = "<its message could not be read>"
+    name = type(attempt.error).__name__  # the bare name: the model never sees module paths
+    return "\n".join((*collapsed, f"{name}: {message}" if message else name))
+
+
+def render_script_failure(attempt: ScriptAttempt, stdout_limit: int | None) -> str:
+    """
+    A failed attempt as the model reads it: the script, its traceback and what
+    it printed (omitted when nothing was; marked when ``stdout_limit`` was reached).
+    """
+    parts = [
+        CODEACT_FAILED_SCRIPT.format(source=attempt.source.rstrip("\n")),
+        CODEACT_TRACEBACK.format(traceback=_script_traceback(attempt)),
+    ]
+    if attempt.stdout:
+        output = attempt.stdout.rstrip("\n")
+        if stdout_limit is not None and len(attempt.stdout) >= stdout_limit:
+            output += "\n" + CODEACT_OUTPUT_CUT.format(limit=stdout_limit)
+        parts.append(CODEACT_OUTPUT.format(output=output))
+    return "\n\n".join(parts)

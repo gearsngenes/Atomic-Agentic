@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import CodeType
 from typing import Any, Optional
 
 from ...constants.core import NO_VAL
+from .script_models import ScriptAttempt
 from .statement_models import Statement
 from .context import ContextVariable
 from .records import AgentRecord, LLMRecord
@@ -11,10 +13,14 @@ from .records import AgentRecord, LLMRecord
 __all__ = [
     "AgentTask",
     "ToolAgentTask",
+    "ToolStatementTask",
     "PlanActTask",
     "ReActTask",
+    "CodeActTask",
     "ThinkingTask",
     "ScratchpadTask",
+    "PlanAskTask",
+    "SelfAskTask",
 ]
 
 
@@ -53,7 +59,7 @@ class AgentTask:
 
     instructions : str
         The main instructions rendered once per invoke by the agent's
-        ``_render_instructions`` hook (the last step of ``pre_process``).
+        ``_render_slots`` hook (the last step of ``pre_process``).
         Empty until then, and empty for an agent with no instructions.
         The system message reads it; nothing else writes it.
 
@@ -93,22 +99,20 @@ class AgentTask:
         until ``create_task`` populates it.
 
     context : dict[str, ContextVariable]
-        Per-call working copy of the bound conversation's context, seeded by
-        ``create_task`` (a shallow copy; the variables are shared frozen
-        objects). ``Agent._write_context`` is its only writer: ``create_task``
+        Per-call working context, built by ``create_task`` (``_seed_context``):
+        the bound conversation's variables as ``WorkingVariable``s (any value
+        is allowed), each value a ``best_effort_copy`` so the task never works
+        on an object a caller or a conversation holds. ``Agent._write_context``
+        writes into it: ``create_task``
         replaces or creates variables from the call's ``runtime_context`` dict
         (when the agent's ``use_runtime_context`` is on) and then from
         ``inputs_to_context``, and ``post_process`` replaces or creates
         variables from ``response_to_context``. Any other writer (subclass loop
         steps) must call ``_write_context``, or skip or raise on a ``readonly``
         variable itself. This dict is not guarded. Persistence beyond the call
-        is ``record``'s: see ``changed_context``.
-
-    changed_context : set[str]
-        Names ``_write_context`` wrote during this call (created or replaced).
-        ``record`` offers only these to the conversation, so a name the call
-        never wrote is never persisted and never overwrites a newer value.
-        Empty until a write happens.
+        is ``record``'s sweep (``_context_to_commit``): every writable variable
+        that is data and a declared destination or still held by the
+        conversation is offered, changed in place or not.
 
     pre_inputs, post_inputs, agentic_inputs : dict[str, Any]
         Views of ``inputs`` sliced by consumer (pre-invoke, post-invoke,
@@ -138,7 +142,6 @@ class AgentTask:
 
     conversation: str | None = None
     context: dict[str, ContextVariable] = field(default_factory=dict)
-    changed_context: set[str] = field(default_factory=set)
     pre_inputs: dict[str, Any] = field(default_factory=dict)
     post_inputs: dict[str, Any] = field(default_factory=dict)
     agentic_inputs: dict[str, Any] = field(default_factory=dict)
@@ -150,9 +153,30 @@ class AgentTask:
 @dataclass(slots=True)
 class ToolAgentTask(AgentTask):
     """
-    Base task shape shared by every concrete ``ToolAgent`` family
-    (``PlanActAgent``/``ReActAgent``). Promotes every field genuinely
-    shared by both concrete agents.
+    Base task shape shared by every concrete ``ToolAgent`` family. Carries
+    only what is not tied to a grammar; the statement families add their
+    fields in ``ToolStatementTask``.
+
+    Fields
+    ------
+    regenerations_used : int
+        Cumulative regeneration attempts consumed across every generation
+        call this run -- irreducible; a rejected/regenerated draft leaves
+        no artifact anywhere else to derive this from (contrast
+        ``PlanActTask.tool_calls_used``, fully derivable from the statements).
+
+    Result bindings and referenceable prior results live in ``task.context``
+    (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
+    bindings written through ``Agent._write_context``), not on this task.
+    """
+    regenerations_used: int = 0
+
+
+@dataclass(slots=True)
+class ToolStatementTask(ToolAgentTask):
+    """
+    The statement family's task (``PlanActAgent``/``ReActAgent``): the
+    statements that ran or failed this run and the latest failed round.
 
     Fields
     ------
@@ -167,33 +191,22 @@ class ToolAgentTask(AgentTask):
         step's ``error``. A statement that never ran is held by the family
         (``PlanActTask.pending``) and is never recorded.
 
-    regenerations_used : int
-        Cumulative regeneration attempts consumed across every generation
-        call this run -- irreducible; a rejected/regenerated draft leaves
-        no artifact anywhere else to derive this from (contrast
-        ``PlanActTask.tool_calls_used``, fully derivable from the statements).
-
     round_failures : list[Statement]
-        The latest round's failed statements: set by ``ToolAgent._commit``/
-        ``_recover`` on a failure, cleared by the family after an accepted
+        The latest round's failed statements: set by the family's ``_commit``
+        and ``_recover`` on a failure, cleared by the family after an accepted
         draft and kept through an invalid-draft regeneration. Non-empty means
         "the last round failed" (a repair round for ``PlanActAgent``, a
         redirected round for ``ReActAgent``).
-
-    Result bindings and referenceable prior results live in ``task.context``
-    (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
-    bindings written through ``Agent._write_context``), not on this task.
     """
     completed: list[Statement] = field(default_factory=list)
     failed_statements: list[Statement] = field(default_factory=list)
-    regenerations_used: int = 0
     round_failures: list[Statement] = field(default_factory=list)
 
 
 @dataclass(slots=True)
-class PlanActTask(ToolAgentTask):
+class PlanActTask(ToolStatementTask):
     """
-    PlanActAgent-flavored task, a ``ToolAgentTask`` subclass. Adds the
+    PlanActAgent-flavored task, a ``ToolStatementTask`` subclass. Adds the
     scheduled ``pending`` batches, the repair counter and the calls-only
     ``tool_calls_used``.
 
@@ -228,12 +241,12 @@ class PlanActTask(ToolAgentTask):
 
 
 @dataclass(slots=True)
-class ReActTask(ToolAgentTask):
+class ReActTask(ToolStatementTask):
     """
     ReActAgent-flavored task: one Python statement generated, validated and
     run per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
     ``completed``/``failed_statements``/``round_failures`` are inherited from
-    ``ToolAgentTask``; only the field and property below are
+    ``ToolStatementTask``; only the field and property below are
     ``ReActAgent``-specific.
     Result bindings live in ``task.context`` (written through
     ``Agent._write_context``).
@@ -264,6 +277,33 @@ class ReActTask(ToolAgentTask):
 
 
 @dataclass(slots=True)
+class CodeActTask(ToolAgentTask):
+    """
+    CodeActAgent task: one whole script generated, vetted and run per attempt.
+
+    Fields
+    ------
+    script : str
+        The accepted draft staged for ``act``; ``""`` when none is staged.
+        ``think`` sets it, ``act`` clears it.
+
+    code : CodeType | None
+        That draft rewritten and compiled; set and cleared with ``script``.
+
+    attempts : list[ScriptAttempt]
+        Every script run this invoke, failed ones included; ``act`` appends.
+    """
+    script: str = ""
+    code: Optional[CodeType] = None
+    attempts: list[ScriptAttempt] = field(default_factory=list)
+
+    @property
+    def rewrites_used(self) -> int:
+        """Attempts after the first."""
+        return max(len(self.attempts) - 1, 0)
+
+
+@dataclass(slots=True)
 class ThinkingTask(AgentTask):
     """
     ThinkingAgent-family task.
@@ -283,9 +323,16 @@ class ThinkingTask(AgentTask):
         ``ThinkingAgentRecord.thoughts`` tuple verbatim by
         ``_build_record_from_task``. There is no round counter or budget here:
         those, if any, belong to the strategy.
+    thinking_instructions : str
+        This call's rendered thinking instructions, written by
+        ``ThinkingAgent._render_thinking_instructions`` once per invoke, after the
+        strategy's own slot. ``""`` until then, and ``""`` when the strategy skips
+        thinking (no rounds, or an empty plan). The thinking system message reads
+        it; nothing else writes it.
     """
     thinking_complete: bool = False
     thoughts: list[Any] = field(default_factory=list)
+    thinking_instructions: str = ""
 
 
 @dataclass(slots=True)
@@ -301,12 +348,41 @@ class ScratchpadTask(ThinkingTask):
         ``ScratchpadAgent._generate_thoughts`` overwrites it after every
         thinking call when ``stop_early`` is on and never touches it
         otherwise.
-
-    thinking_instructions : str
-        The thinking instructions rendered once per invoke by the agent's
-        ``_render_instructions`` hook (the last step of ``pre_process``).
-        Empty until then, and empty when ``thinking_rounds`` is 0 at
-        pre-process time. The system message reads it; nothing else writes it.
     """
     more_thinking_required: bool = True
-    thinking_instructions: str = ""
+
+
+@dataclass(slots=True)
+class PlanAskTask(ThinkingTask):
+    """
+    PlanAskAgent task.
+
+    Fields
+    ------
+    questions : tuple[str, ...]
+        The question plan: resolved once per invoke by the agent's plan step
+        (the instructions render hook, the last step of ``pre_process``) and
+        never changed afterwards. A tuple snapshot, so a later edit to the
+        agent's list or generator cannot change a run. Empty until the plan
+        step runs, and empty when the plan is empty. The thinking round index
+        is ``len(thoughts)``; nothing else writes this field.
+    """
+    questions: tuple[str, ...] = ()
+
+
+@dataclass(slots=True)
+class SelfAskTask(ThinkingTask):
+    """
+    SelfAskAgent task.
+
+    Fields
+    ------
+    next_question : str
+        The question the next thinking round answers; ``""`` means no question
+        is pending. ``pre_process`` seeds it from the agent's opening question
+        before the first ``think``; each round replaces it with the model's
+        followup, or ``""`` when thinking ends (a null or blank followup under
+        ``stop_early``, or the last round). Empty by default, and empty when
+        ``thinking_rounds`` is 0 at pre-process time.
+    """
+    next_question: str = ""

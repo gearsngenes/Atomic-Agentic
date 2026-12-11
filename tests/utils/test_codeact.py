@@ -1,0 +1,242 @@
+"""``utils/codeact.py``: the static vet, the AST rewrite and the failed-run view."""
+
+from __future__ import annotations
+
+import ast
+import io
+
+import pytest
+
+from atomic_agentic.exceptions import BlackboardParseError
+from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.constants.sandbox import CODE_NODES
+from atomic_agentic.models.agents.script_models import ScriptAttempt
+from atomic_agentic.utils.codeact import render_script_failure, rewrite_script, vet_script
+from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
+
+
+def vet(source: str, *, tools=(), context=()) -> ast.Module:
+    return vet_script(source, Sandbox(is_codeact=True), tool_names=tools, context_names=context)
+
+
+def failed_attempt(source: str, *, timeout: float | None = 2, limit: int | None = 2000) -> ScriptAttempt:
+    """Run ``source`` for real, so the attempt carries a genuine traceback."""
+    out = io.StringIO()
+    namespace = build_namespace(
+        Sandbox(is_codeact=True), tools={}, context={}, stdout=out, stdout_limit=limit, calls=None,
+    )
+    error, line = execute_script(rewrite_script(vet(source)), namespace, timeout)
+    assert error is not None
+    return ScriptAttempt(source, (), out.getvalue(), error, line)
+
+
+class TestVetRejects:
+    @pytest.mark.parametrize(
+        ("source", "message"),
+        [
+            ("", "no code found"),
+            ("x = (", "line 1"),
+            ("return 1", "'return' outside function"),
+            ("import os", "Import syntax is not available"),
+            ("from os import path", "ImportFrom syntax is not available"),
+            ("x = __builtins__", "reserved by the framework"),
+            ("__attr__ = 1", "reserved by the framework"),
+            ("x = __import__", "reserved by the framework"),
+            ("def __build_class__():\n    pass", "reserved by the framework"),
+            ("match 1:\n    case int(real=0):\n        pass", "line 2: MatchClass syntax"),
+            ("match 1:\n    case a.b:\n        pass", "dotted-name patterns"),
+            ("match {}:\n    case {a.b: 1}:\n        pass", "dotted-name patterns"),
+            ("class A:\n    def __del__(self):\n        pass", "defining '__del__' in a class"),
+            ("class A:\n    __slots__ = ()", "defining '__slots__' in a class"),
+            ("class A:\n    __doc__ = 1", "defining '__doc__' in a class"),
+            ("class A:\n    def __getattribute__(self, n):\n        pass", "defining '__getattribute__'"),
+            ("class A:\n    def __init_subclass__(cls):\n        pass", "defining '__init_subclass__'"),
+            ("class A:\n    def __set_name__(self, o, n):\n        pass", "defining '__set_name__'"),
+            ("class A:\n    for __x__ in ():\n        pass", "defining '__x__'"),
+            ("class A:\n    with open as __x__:\n        pass", "defining '__x__'"),
+            ("class A:\n    try:\n        pass\n    except Exception as __x__:\n        pass", "defining '__x__'"),
+            ("class A:\n    __made_up__ = 1", "defining '__made_up__'"),
+            ("class B:\n    def __mro_entries__(self, bases):\n        return ()", "defining '__mro_entries__'"),
+            ("class A:\n    __attr__ = 1", "reserved by the framework"),
+            ("x = nope", "name 'nope' is not defined"),
+            ("x = open", "not in the currently available sandbox"),
+            ("x = getattr", "not in the currently available sandbox"),
+            ("x = 'a'.format", "attribute 'format'"),
+            ("x = (1).__class__", "attribute '__class__'"),
+        ],
+    )
+    def test_rejection(self, source: str, message: str) -> None:
+        with pytest.raises(BlackboardParseError, match=message):
+            vet(source)
+
+    def test_every_problem_is_reported_with_its_line(self) -> None:
+        with pytest.raises(BlackboardParseError) as caught:
+            vet("import os\nx = nope\ny = open")
+
+        lines = str(caught.value).splitlines()
+        assert [line.split(":")[0] for line in lines] == ["line 1", "line 2", "line 3"]
+
+
+class TestVetClassDunders:
+    @pytest.mark.parametrize(
+        "name",
+        ["__init__", "__eq__", "__len__", "__iter__", "__enter__", "__add__", "__radd__", "__iadd__",
+         "__get__", "__set__", "__call__", "__hash__", "__getitem__"],
+    )
+    def test_protocol_dunders_are_accepted_in_a_class(self, name: str) -> None:
+        vet(f"class A:\n    def {name}(self, *a):\n        pass")
+
+    @pytest.mark.parametrize("name", ["__getattr__", "__setattr__", "__delattr__"])
+    def test_attribute_hooks_are_refused_in_a_class(self, name: str) -> None:
+        with pytest.raises(BlackboardParseError, match=f"defining '{name}'"):
+            vet(f"class A:\n    def {name}(self, *a):\n        pass")
+
+    def test_dunder_shaped_names_outside_a_class_body_are_not_checked(self) -> None:
+        vet("__result__ = 1\ndef f():\n    __x__ = 1\nclass A:\n    def go(self):\n        __y__ = 1\n        return __y__")
+
+    def test_a_class_nested_in_a_function_is_still_a_class(self) -> None:
+        with pytest.raises(BlackboardParseError, match="defining '__del__'"):
+            vet("def f():\n    class A:\n        def __del__(self):\n            pass")
+
+    def test_the_node_list_names_exist_and_exclude_imports(self) -> None:
+        assert all(isinstance(getattr(ast, name), type) for name in CODE_NODES)
+        assert not {"Import", "ImportFrom", "alias", "MatchClass"} & CODE_NODES
+
+
+class TestVetResultScope:
+    def test_a_user_function_named_like_a_comprehension_scope_is_still_checked(self) -> None:
+        with pytest.raises(BlackboardParseError, match="never assign it at top level"):
+            vet("def genexpr():\n    __result__ = 1\ngenexpr()")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def main():\n    __result__ = 1\nmain()",
+            "class A:\n    def go(self):\n        __result__ = 1\nA().go()",
+            "class A:\n    __result__ = 1",
+                        "def outer():\n    def inner():\n        __result__ = 1\n    inner()",
+        ],
+    )
+    def test_a_local_result_assignment_is_rejected(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="never assign it at top level"):
+            vet(source)
+
+    def test_the_message_names_the_line_of_the_scope(self) -> None:
+        with pytest.raises(BlackboardParseError, match="line 2: you define __result__ locally"):
+            vet("x = 1\ndef main():\n    __result__ = x\nmain()")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def main():\n    global __result__\n    __result__ = 1\nmain()",
+            "def main():\n    return 1\n__result__ = main()",
+            "def main():\n    return __result__\n__result__ = 1\nmain()",
+            "def total():\n    __result__ = []\n    return __result__\n__result__ = total()",
+            "__result__ = None\ndef main():\n    __result__ = 1\nmain()",
+            "if True:\n    __result__ = 1",
+            "try:\n    __result__ = 1\nexcept Exception:\n    __result__ = None",
+            "__result__ = [n for n in range(3)]",
+            "__result__ = [y := n for n in range(3)]",
+        ],
+    )
+    def test_top_level_and_global_assignments_pass(self, source: str) -> None:
+        assert isinstance(vet(source), ast.Module)
+
+
+class TestVetAccepts:
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def f(a, *b, c=1, **d):\n    global g\n    g = a\n__result__ = f(1)",
+            "class A(dict):\n    def go(self):\n        return self.get('x')\n__result__ = A().go()",
+            "async def f():\n    return 1\n__result__ = await f()",
+            "try:\n    x = 1\nexcept Exception as e:\n    x = str(e)\nfinally:\n    pass",
+            "for i in range(3):\n    if i:\n        continue\n    break",
+            "def outer():\n    n = 0\n    def inner():\n        nonlocal n\n        n += 1\n    inner()\n    return n",
+            "match [1, 2]:\n    case [a, *rest]:\n        __result__ = rest",
+            "__result__ = [x.upper() for x in 'ab']",
+        ],
+    )
+    def test_ordinary_python_passes(self, source: str) -> None:
+        assert isinstance(vet(source), ast.Module)
+
+    def test_tools_and_context_names_are_known(self) -> None:
+        assert vet("__result__ = add(basket, 1)", tools=["add"], context=["basket"])
+
+
+class TestRewrite:
+    def test_every_attribute_goes_through_the_gate(self) -> None:
+        source = "class A:\n    pass\na = A()\na.x = 1\na.x += 1\ny = a.x\ndel a.x"
+        tree = vet(source)
+
+        rewrite_script(tree)
+
+        attributes = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
+        assert attributes  # writes and deletes keep their statement
+        for node in attributes:
+            assert isinstance(node.value, ast.Call) and node.value.func.id == "__attr__"
+            assert [k.arg for k in node.value.keywords] == ["write"]
+
+    def test_private_names_are_mangled_in_the_gate_call(self) -> None:
+        tree = vet("class A:\n    def f(self):\n        return self.__x\n    __x = 1")
+
+        rewrite_script(tree)
+
+        strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        assert "_A__x" in strings
+
+    def test_a_bare_except_cannot_catch_the_timeout(self) -> None:
+        tree = vet("try:\n    pass\nexcept:\n    pass")
+
+        rewrite_script(tree)
+
+        assert tree.body[0].handlers[0].type.id == "Exception"
+
+    def test_line_numbers_are_kept(self) -> None:
+        attempt = failed_attempt("x = 1\ny = [x]\nraise Exception(y.count(1))")
+
+        assert attempt.error_line == 3
+
+
+class TestRenderScriptFailure:
+    def test_three_headed_parts_with_the_scripts_own_frames(self) -> None:
+        attempt = failed_attempt("def f():\n    print('hi')\n    raise Exception('boom')\nf()")
+
+        text = render_script_failure(attempt, 2000)
+
+        assert text.index("# FAILED SCRIPT") < text.index("# TRACEBACK") < text.index("# PRINTED OUTPUT")
+        assert "line 4, in <module>: f()\nline 3, in f: raise Exception('boom')\nException: boom\n```" in text
+        assert "codeact_runtime" not in text
+
+    def test_no_output_section_when_nothing_was_printed(self) -> None:
+        text = render_script_failure(failed_attempt("raise Exception('x')"), 2000)
+
+        assert "# PRINTED OUTPUT" not in text
+
+    def test_cut_output_is_marked(self) -> None:
+        attempt = failed_attempt("print('x' * 50)\nraise Exception()", limit=10)
+
+        assert "xxxxxxxxxx\n(output cut at 10 characters)" in render_script_failure(attempt, 10)
+
+    def test_recursion_collapses_repeated_frames(self) -> None:
+        text = render_script_failure(failed_attempt("def f(n):\n    return f(n)\nf(0)"), 2000)
+
+        assert "(repeated " in text and len(text.splitlines()) < 20
+
+    def test_a_long_chain_is_trimmed_in_the_middle(self) -> None:
+        source = "def a(n):\n    return b(n)\ndef b(n):\n    return a(n)\na(0)"
+
+        text = render_script_failure(failed_attempt(source), 2000)
+
+        assert "more lines ..." in text and "line 5, in <module>: a(0)" in text
+        assert len(text.splitlines()) < 30
+
+    def test_a_failing_str_does_not_break_the_view(self) -> None:
+        source = "class E(Exception):\n    def __str__(self):\n        raise Exception()\nraise E()"
+
+        assert "E: <its message could not be read>" in render_script_failure(failed_attempt(source), 2000)
+
+    def test_the_timeout_reads_as_an_error(self) -> None:
+        attempt = failed_attempt("while True:\n    pass", timeout=0.2)
+
+        assert "ScriptTimeoutError: the script ran past its 0.2 second limit" in render_script_failure(attempt, 2000)

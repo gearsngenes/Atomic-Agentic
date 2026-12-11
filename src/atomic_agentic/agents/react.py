@@ -7,8 +7,8 @@ regenerated). The agent vets it, runs it, commits it and shows the outcome next
 round (the statements completed so far, and the last statement's failure if it
 failed); the run ends when a ``return`` runs. A cousin of ``PlanActAgent`` (one
 generated plan, many statements) that shares the statement core
-(``utils/statements.py``) and ``ToolAgent``'s ``_reject_draft`` and ``_commit``,
-collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
+(``utils/statements.py``), ``ToolAgent``'s ``_reject_draft`` and
+``ToolStatementAgent``'s ``_commit``, collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
 commits, then recovers or concludes.
 
 Statement forms: a bare ``call(...)``, ``x = <expression>``, ``return`` and
@@ -16,8 +16,8 @@ Statement forms: a bare ``call(...)``, ``x = <expression>``, ``return`` and
 an allowed builtin, a method on any value) anywhere, including inside other
 calls, alongside literals, names, subscripts, attribute reads, container
 literals, f-strings, binary and unary operators, ``not`` and comparisons.
-``and``/``or``, ternaries, comprehensions, lambdas, ``await`` and control flow
-are rejected.
+``and``/``or``; conditional expressions, comprehensions, lambdas, ``await`` and
+control flow are rejected.
 
 A statement's calls are steps that run in order within the round, innermost
 first and left to right; every call runs, nothing short-circuits. Hoisted
@@ -50,7 +50,8 @@ import logging
 from collections.abc import Iterable
 from typing import Any, Callable, Mapping, Optional
 
-from .toolagent import ToolAgent
+from .sandbox import Sandbox
+from .toolstatementagent import ToolStatementAgent
 from ..a2a import A2AClientHub
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -70,11 +71,10 @@ from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..models.agents.statement_models import Statement
-from ..models.agents.records import LLMRecord, ToolAgentRecord
+from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import ReActTask
 from ..utils.statements import (
     async_run_statement,
-    check_statements,
     compile_statements,
     render_statement_failure,
     render_statements,
@@ -84,15 +84,16 @@ from ..utils.statements import (
 logger = logging.getLogger(__name__)
 
 
-class ReActAgent(ToolAgent):
+class ReActAgent(ToolStatementAgent):
     """
     Iterative agent that runs one Python statement per round (see the module
     docstring for the grammar, the rounds budget and the failure rules).
 
     ``statements_limit`` is this family's budget (``None`` or an int >= 1,
     mutable); ``regeneration_limit`` bounds how often one round's invalid draft
-    may be regenerated. Tool registration, ``instructions``, shared rendering,
-    ``_reject_draft`` and ``_commit`` are inherited from ``ToolAgent``.
+    may be regenerated. Tool registration, ``instructions``, shared rendering
+    and ``_reject_draft`` are inherited from ``ToolAgent``, ``_commit`` from
+    ``ToolStatementAgent``.
     """
 
     _TASK_CLS = ReActTask
@@ -105,7 +106,7 @@ class ReActAgent(ToolAgent):
         description: str,
         llm_engine: LLMEngine,
         instructions: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        tools: Optional[list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
+        sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
         inputs_to_context: Iterable[str] | Mapping[str, str] = (),
@@ -117,6 +118,7 @@ class ReActAgent(ToolAgent):
         *,
         statements_limit: Optional[int] = 20,
         regeneration_limit: int = 5,
+        trace_tool_calls: bool = True,
     ) -> None:
         """
         Everything forwards to ``ToolAgent.__init__`` (one statement runs per
@@ -130,6 +132,7 @@ class ReActAgent(ToolAgent):
             llm_engine=llm_engine,
             record_enabled=record_enabled,
             regeneration_limit=regeneration_limit,
+            trace_tool_calls=trace_tool_calls,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,
@@ -137,7 +140,7 @@ class ReActAgent(ToolAgent):
             response_to_post=response_to_post,
             use_runtime_context=use_runtime_context,
             records_window=records_window,
-            tools=tools,
+            sandbox=sandbox,
             instructions=instructions,
         )
 
@@ -269,7 +272,7 @@ class ReActAgent(ToolAgent):
         # RULE: a parse error rejects the draft
         try:
             statements, dropped = compile_statements(
-                raw_text, limit=1, start_ordinal=task.statements_used,
+                raw_text, self._sandbox, limit=1, start_ordinal=task.statements_used,
             )
         except BlackboardParseError as e:
             return str(e)
@@ -283,22 +286,8 @@ class ReActAgent(ToolAgent):
         if self._statements_remaining(task) == 1 and statement.kind != "return":
             return LAST_STATEMENT_ISSUE
 
-        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings and readonly writes reject the draft
-        issues = check_statements(
-            [statement], self._toolbox, frozenset(task.context), readonly, None,
-        )
-        if issues:
-            return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-        return statement
-
-    def prepare(self, task: ReActTask) -> ReActTask:
-        """No-op: arguments are resolved inside ``run_statement``."""
-        return task
-
-    async def async_prepare(self, task: ReActTask) -> ReActTask:
-        """Direct passthrough to ``prepare``."""
-        return self.prepare(task)
+        return self._issues([statement], task) or statement
 
     # ------------------------------------------------------------------ #
     # Act: run the statement
@@ -312,7 +301,7 @@ class ReActAgent(ToolAgent):
         3. Commit the result (a batch of one); a failure recovers, a ``return``
            concludes, anything else leaves the loop to think again.
         """
-        statement = run_statement(task.statement, self._namespace(task), self._dispatch_tools)
+        statement = run_statement(task.statement, self._namespace(task), self._sandbox.dispatch_tools)
         task.statement = None  # STATE
 
         failed = self._commit(task, [statement])
@@ -325,7 +314,7 @@ class ReActAgent(ToolAgent):
     async def async_act(self, task: ReActTask) -> ReActTask:
         """Same as ``act``, awaiting ``async_run_statement``."""
         statement = await async_run_statement(
-            task.statement, self._namespace(task), self._dispatch_tools,
+            task.statement, self._namespace(task), self._sandbox.dispatch_tools,
         )
         task.statement = None  # STATE
 
@@ -354,14 +343,3 @@ class ReActAgent(ToolAgent):
         task.generated_response = statement.value  # STATE
         task.complete = True  # STATE
 
-    # ------------------------------------------------------------------ #
-    # Record construction
-    # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: ReActTask) -> ToolAgentRecord:
-        """Assemble the completed ``ToolAgentRecord`` from a finished task."""
-        return ToolAgentRecord(
-            **self._record_base_fields(task),
-            statements=tuple(task.completed),
-            failed_statements=tuple(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-        )

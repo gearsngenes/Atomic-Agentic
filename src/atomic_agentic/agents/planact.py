@@ -28,8 +28,9 @@ round shows the model the work completed so far and this round's failures, and
 asks for a new plan for what is left. A plan with no ``return``, or an empty
 plan, finishes as ``None`` once it drains cleanly.
 
-Cost: ``tool_calls_limit`` counts tool calls only. A plain assignment or a bare
-return spends nothing; a failed call counts. The limit is checked against the
+Cost: ``tool_calls_limit`` counts registered-tool calls only. A builtin or
+method call, a plain assignment and a bare return spend nothing; a failed tool
+call counts. The limit is checked against the
 whole plan at generation. An invalid plan is regenerated as its own exchange
 under ``regeneration_limit``.
 
@@ -54,7 +55,8 @@ from typing import Any, Callable, ClassVar, Mapping, Optional
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..a2a.a2a_client_hub import A2AClientHub
 
-from .toolagent import ToolAgent
+from .sandbox import Sandbox
+from .toolstatementagent import ToolStatementAgent
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     NOTHING_COMPLETED,
@@ -76,7 +78,6 @@ from ..models.results.agents import PlanActAgentResult
 from ..exceptions import BlackboardParseError, ToolAgentError
 from ..utils.statements import (
     async_run_statement,
-    check_statements,
     compile_statements,
     plan_batches,
     render_statements,
@@ -84,9 +85,9 @@ from ..utils.statements import (
 )
 
 
-class PlanActAgent(ToolAgent):
+class PlanActAgent(ToolStatementAgent):
     """
-    One-shot-planning tool-invoking agent, a ``ToolAgent`` sibling of
+    One-shot-planning tool-invoking agent, a ``ToolStatementAgent`` sibling of
     ``ReActAgent``: one generated plan of Python-style statements, scheduled
     into conflict-free batches (see the module docstring for the grammar,
     scheduling, failure and cost rules).
@@ -105,8 +106,9 @@ class PlanActAgent(ToolAgent):
     statement of this invoke bound). A writable name is updated in place, and
     only declared destinations persist (see ``Agent.record``).
 
-    Tool registration, ``instructions``, shared rendering, ``_reject_draft``
-    and ``_commit`` are inherited from ``ToolAgent``; this class owns the plan
+    Tool registration, ``instructions``, shared rendering and ``_reject_draft``
+    are inherited from ``ToolAgent``, ``_commit`` from ``ToolStatementAgent``;
+    this class owns the plan
     lifecycle (its ``_vet``, ``_recover`` and ``_conclude`` steps) and the
     ``tool_calls_limit``, ``replanning_limit`` and
     ``statement_concurrency_limit`` knobs. ``statement_concurrency_limit`` caps
@@ -116,6 +118,7 @@ class PlanActAgent(ToolAgent):
     """
 
     _TASK_CLS = PlanActTask
+    _RECORD_CLS = PlanActAgentRecord
     result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
     TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
     _REJECTION_NOTICE = PLAN_REJECTION_NOTICE
@@ -126,7 +129,7 @@ class PlanActAgent(ToolAgent):
         description: str,
         llm_engine: LLMEngine,
         instructions: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        tools: Optional[list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
+        sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
         inputs_to_context: Iterable[str] | Mapping[str, str] = (),
@@ -138,13 +141,13 @@ class PlanActAgent(ToolAgent):
         *,
         tool_calls_limit: Optional[int] = None,
         regeneration_limit: int = 5,
+        trace_tool_calls: bool = True,
         statement_concurrency_limit: Optional[int] = 1,
         replanning_limit: int = 0,
     ) -> None:
         """
-        ``super().__init__`` reaches ``ToolAgent`` (tool registry init,
-        ``instructions``, regeneration_limit validation+storage,
-        construction-time tools registration all happen there) -- this
+        ``super().__init__`` reaches ``ToolAgent`` (sandbox construction,
+        ``instructions``, regeneration_limit validation+storage all happen there) -- this
         ``__init__`` only handles what's genuinely local to this class:
         ``tool_calls_limit`` (``None`` or an int >= 0, no cap by default),
         ``statement_concurrency_limit`` and ``replanning_limit`` (the planning
@@ -160,6 +163,7 @@ class PlanActAgent(ToolAgent):
             llm_engine=llm_engine,
             record_enabled=record_enabled,
             regeneration_limit=regeneration_limit,
+            trace_tool_calls=trace_tool_calls,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
             inputs_to_context=inputs_to_context,
@@ -167,7 +171,7 @@ class PlanActAgent(ToolAgent):
             response_to_post=response_to_post,
             use_runtime_context=use_runtime_context,
             records_window=records_window,
-            tools=tools,
+            sandbox=sandbox,
             instructions=instructions,
         )
 
@@ -239,21 +243,12 @@ class PlanActAgent(ToolAgent):
     # ------------------------------------------------------------------ #
     # Record construction
     # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: PlanActTask) -> PlanActAgentRecord:
-        """
-        Assemble a completed ``PlanActAgentRecord`` from a finished
-        ``PlanActTask``: a direct field copy.
-        """
-        return PlanActAgentRecord(
-            **self._record_base_fields(task),
-            statements=tuple(task.completed),
-            failed_statements=tuple(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-            repair_rounds_used=task.repair_rounds_used,
-        )
+    def _extra_record_fields(self, task: PlanActTask) -> dict[str, Any]:
+        """``repair_rounds_used`` on top of the statement record's fields."""
+        return {"repair_rounds_used": task.repair_rounds_used}
 
     def result_payload_from_task(self, task: PlanActTask, result: Any) -> dict[str, Any]:
-        """ToolAgent payload plus ``repair_rounds_used``."""
+        """ToolStatementAgent payload plus ``repair_rounds_used``."""
         payload = super().result_payload_from_task(task, result)
         payload["repair_rounds_used"] = task.repair_rounds_used
         return payload
@@ -352,7 +347,7 @@ class PlanActAgent(ToolAgent):
         # RULE: a parse error rejects the draft
         try:
             statements, _ = compile_statements(
-                raw_text, limit=None,
+                raw_text, self._sandbox, limit=None,
                 start_ordinal=len(task.completed) + len(task.failed_statements),
             )
         except BlackboardParseError as e:
@@ -360,22 +355,8 @@ class PlanActAgent(ToolAgent):
 
         limit = self._tool_calls_limit
         remaining = None if limit is None else max(limit - task.tool_calls_used, 0)
-        readonly = frozenset(n for n, v in task.context.items() if v.readonly)
         # RULE: unknown names, bad bindings, readonly writes and an over-budget plan reject the draft
-        issues = check_statements(
-            statements, self._toolbox, frozenset(task.context), readonly, remaining,
-        )
-        if issues:
-            return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
-        return statements
-
-    def prepare(self, task: PlanActTask) -> PlanActTask:
-        """No-op: arguments are resolved inside ``run_statement``."""
-        return task
-
-    async def async_prepare(self, task: PlanActTask) -> PlanActTask:
-        """Direct passthrough to ``prepare``."""
-        return self.prepare(task)
+        return self._issues(statements, task, remaining) or statements
 
     # ------------------------------------------------------------------ #
     # Act: run one batch
@@ -397,7 +378,7 @@ class PlanActAgent(ToolAgent):
 
         batch = task.pending.pop(0)  # STATE
         namespace = self._namespace(task)
-        tools = self._dispatch_tools
+        tools = self._sandbox.dispatch_tools
         # RULE: every statement of the batch runs even if one fails (a step's
         # Exception is already a failed step); results stay in batch order
         if len(batch) == 1:
@@ -422,7 +403,7 @@ class PlanActAgent(ToolAgent):
 
         batch = task.pending.pop(0)  # STATE
         namespace = self._namespace(task)
-        tools = self._dispatch_tools
+        tools = self._sandbox.dispatch_tools
         results = list(await asyncio.gather(
             *(async_run_statement(statement, namespace, tools) for statement in batch)
         ))

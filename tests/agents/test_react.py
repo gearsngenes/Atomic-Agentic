@@ -17,10 +17,10 @@ from typing import Any
 import pytest
 
 from atomic_agentic.agents.react import ReActAgent
-from atomic_agentic.constants.prompts import REACTOR_PROMPT
+from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
 from atomic_agentic.models.agents.statement_models import Statement
-from atomic_agentic.models.results.agents import ToolAgentResult
+from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
 from .conftest import FakeLLMEngine, make_react_agent
 
@@ -109,9 +109,9 @@ class TestReActConstruction:
     def test_prompt_and_python_grammar_hooks(self) -> None:
         assert ReActAgent.TOOL_INSTRUCTIONS is REACTOR_PROMPT
         agent = make_react_agent([])
-        assert "add" in agent.toolbox and not ("return" in agent.toolbox)
+        assert "add" in agent.sandbox and not ("return" in agent.sandbox)
         with pytest.raises(Exception):
-            agent.toolbox.register_tool(lambda: None, name="len")
+            agent.sandbox.register_tool(lambda: None, name="len")
 
     def test_rejection_notice_is_the_statement_wording(self) -> None:
         assert "{issues}" in ReActAgent._REJECTION_NOTICE
@@ -267,7 +267,6 @@ class TestReActBareCall:
 
         assert task.completed[0].value == 5
         assert not any(name.startswith("__r") for name in task.context)
-        assert task.changed_context == set()
 
     def test_a_later_statement_cannot_read_the_old_auto_name(self) -> None:
         agent = make_react_agent(["add(1, 2)", "return __r0__", "return 0"], regeneration_limit=1)
@@ -279,7 +278,6 @@ class TestReActBareCall:
         agent = make_react_agent(["a = add(1, 2)", "return a"])
         task = run_round(agent, new_task(agent))
         assert task.context["a"].value == 3
-        assert "a" in task.changed_context
 
 
 # --------------------------------------------------------------------------- #
@@ -292,7 +290,7 @@ class TestReActGenerationRetry:
             "return missing",                       # undefined name
             "x = nonexistent_tool(1)",              # unknown tool
             "x = add(1, zzz=2)",                    # bind mismatch
-            "x = a or b",                           # rejected form
+            "x = 1 if flag else add(1, 2)",       # rejected form
             "for i in y: pass",                     # not a statement form
             "x = (",                                # syntax error
             "add = 3",                              # assignment to a tool name
@@ -499,6 +497,18 @@ class TestReActVetAndBudget:
 # --------------------------------------------------------------------------- #
 # Execution failure
 # --------------------------------------------------------------------------- #
+class TestReActVetProfile:
+    def test_a_method_allowed_on_onesandbox_does_not_reach_another_agent(self) -> None:
+        agent, other = make_react_agent([]), make_react_agent([])
+        source = "z = 'ab'.zfill(5)"
+
+        assert isinstance(agent._vet(source, new_task(agent)), str)
+        agent.sandbox.allow(None, accessors=["zfill"])
+
+        assert isinstance(agent._vet(source, new_task(agent)), Statement)
+        assert isinstance(other._vet(source, new_task(other)), str)
+
+
 class TestReActExecutionFailure:
     def test_failure_is_recorded_whole_and_the_run_continues(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "return 1"], record_enabled=True)
@@ -523,6 +533,13 @@ class TestReActExecutionFailure:
         assert task.round_failures == []
         assert task.statement.source == "return 1"
 
+    def test_a_sandbox_refusal_failure_note_carries_the_refusal_suffix(self) -> None:
+        agent = make_react_agent(["r = n.strip()", "return 1"])
+        agent.get_conversation().remember("n", 1)
+        agent.invoke({"prompt": "run"})
+
+        assert SANDBOX_REFUSAL in prompt_text(agent, 1)
+
     def test_the_failure_persists_through_a_regeneration_of_the_next_round(self) -> None:
         agent = make_react_agent(["fail_tool()", "return missing", "return 1"], regeneration_limit=1)
         agent.invoke({"prompt": "run"})
@@ -544,7 +561,7 @@ class TestReActExecutionFailure:
     def test_a_failed_statement_does_not_bind_its_target(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "return 1"])
         task = run_round(agent, new_task(agent))
-        assert "x" not in task.context and task.changed_context == set()
+        assert "x" not in task.context
 
     def test_a_failed_return_with_rounds_left_redirects(self) -> None:
         agent = make_react_agent(["return fail_tool()", "return 1"], statements_limit=None)
@@ -627,7 +644,7 @@ class TestReActExecutionFailure:
             raise KeyboardInterrupt
 
         agent = make_react_agent(["interrupt()"])
-        agent.toolbox.register_tool(interrupt)
+        agent.sandbox.register_tool(interrupt)
 
         with pytest.raises(KeyboardInterrupt):
             agent.invoke({"prompt": "run"})
@@ -692,7 +709,7 @@ class TestReActSyncAsyncParity:
             return 1
 
         agent = make_react_agent(["w = where()", "return w"])
-        agent.toolbox.register_tool(where)
+        agent.sandbox.register_tool(where)
 
         assert agent.invoke({"prompt": "run"}).result == 1
         assert seen == [threading.get_ident()]
@@ -731,14 +748,22 @@ class TestReActRecordAndResult:
         assert result.usage_report.total_failed == 1
         assert result.usage_report.total_dispatched == 2
 
-    def test_builtin_and_method_steps_report_their_real_names(self) -> None:
+    def test_builtin_and_method_steps_run_but_are_not_counted(self) -> None:
         agent = make_react_agent(
             ["n = len('abcd')", "u = 'ab'.upper()", "return n"], record_enabled=True,
         )
         result = agent.invoke({"prompt": "run"})
 
-        by_tool = {u.tool_name: u.call_count for u in result.usage_report.by_tool}
-        assert by_tool == {"len": 1, "upper": 1}
+        assert result.result == 4
+        assert result.usage_report.by_tool == () and result.usage_report.total_dispatched == 0
+        steps = [s for st in agent.get_conversation().records[-1].statements for s in st.steps]
+        assert {s.tool for s in steps} >= {"py_builtin", "__attr__"}
+
+    def test_trace_tool_calls_off_drops_the_report(self) -> None:
+        agent = make_react_agent(["a = add(1, 2)", "return a"], trace_tool_calls=False)
+        result = agent.invoke({"prompt": "run"})
+
+        assert result.result == 3 and result.usage_report is None
 
     def test_record_renders_as_code_in_source_order(self) -> None:
         agent = make_react_agent(
@@ -755,8 +780,8 @@ class TestReActRecordAndResult:
         agent = make_react_agent(["return 42"], record_enabled=True)
         result = agent.invoke({"prompt": "go"})
 
-        assert ReActAgent.result_cls is ToolAgentResult
-        assert type(result) is ToolAgentResult
+        assert ReActAgent.result_cls is ToolStatementAgentResult
+        assert type(result) is ToolStatementAgentResult
         assert result.run_id == agent.get_conversation().records[-1].run_id
 
     def test_zero_action_run_has_an_empty_usage_report(self) -> None:
@@ -930,7 +955,7 @@ class TestReActRendering:
 
         system = next(m["content"] for m in agent._llm_engine.calls[0] if m["role"] == "system")
         assert "TOOL-CALLING INSTRUCTIONS" in system
-        assert "AVAILABLE TOOLS" in system
+        assert "PYTHON SANDBOX" in system
         assert "USER-DEFINED INSTRUCTIONS" in system and "Be terse." in system
 
     def test_instructions_slot_runs_once_across_a_multi_round_run(self) -> None:

@@ -3,22 +3,24 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import ast
+import io
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.records import (
     AgentRecord,
     LLMRecord,
     PlanActAgentRecord,
     ThinkingAgentRecord,
     ToolAgentRecord,
+    ToolStatementAgentRecord,
 )
 from atomic_agentic.models.agents.statement_models import Statement, Step
-from atomic_agentic.models.agents.context import ContextVariable
+from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.models.results.agents import ToolUsageRecord
@@ -182,6 +184,128 @@ class TestContextVariable:
 
 COMP = "కై"
 DEC = "కై"
+
+
+def _function() -> None:
+    pass
+
+
+def _generator():
+    yield 1
+
+
+async def _async_generator():
+    yield 1
+
+
+class _Holder:
+    callback = staticmethod(_function)
+
+
+_NON_DATA = [
+    pytest.param(lambda: _function, id="function"),
+    pytest.param(lambda: lambda: 1, id="lambda"),
+    pytest.param(lambda: "".upper, id="bound-method"),
+    pytest.param(lambda: map(str, [1]), id="map"),
+    pytest.param(_generator, id="generator"),
+    pytest.param(_async_generator, id="async-generator"),
+    pytest.param(io.StringIO, id="file-like"),
+]
+
+
+class TestContextVariableDataOnly:
+    @pytest.mark.parametrize("make", _NON_DATA)
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda v: v, id="bare"),
+            pytest.param(lambda v: [1, v], id="list"),
+            pytest.param(lambda v: (v,), id="tuple"),
+            pytest.param(lambda v: {v}, id="set"),
+            pytest.param(lambda v: {"k": v}, id="dict-value"),
+            pytest.param(lambda v: {v: 1}, id="dict-key"),
+            pytest.param(lambda v: [{"k": (v,)}], id="deep"),
+        ],
+    )
+    def test_non_data_is_refused_anywhere_in_builtin_containers(self, make: Any, wrap: Any) -> None:
+        with pytest.raises(TypeError, match="not data"):
+            ContextVariable(name="x", value=wrap(make()))
+
+    def test_a_coroutine_is_refused(self) -> None:
+        async def work() -> None:
+            pass
+
+        coroutine = work()
+        try:
+            with pytest.raises(TypeError, match="a coroutine"):
+                ContextVariable(name="x", value=coroutine)
+        finally:
+            coroutine.close()
+
+    @pytest.mark.parametrize(
+        "value", [int, _Holder, type(1), range(3), {1: 2}.items(), _Holder(), "text", None]
+    )
+    def test_classes_and_plain_values_are_accepted(self, value: Any) -> None:
+        assert ContextVariable(name="x", value=value).value is value
+
+    def test_a_self_containing_list_ends(self) -> None:
+        value: list[Any] = [1]
+        value.append(value)
+
+        assert ContextVariable(name="x", value=value).value is value
+
+    def test_an_overridden_iterator_is_never_run(self) -> None:
+        class Loud(list):
+            def __iter__(self):
+                raise AssertionError("override ran")
+
+        ContextVariable(name="x", value=Loud([1]))
+
+    def test_replace_checks_the_new_value(self) -> None:
+        variable = ContextVariable(name="x", value=1)
+
+        with pytest.raises(TypeError, match="not data"):
+            replace(variable, value=_function)
+
+
+class TestWorkingVariable:
+    def test_accepts_a_value_that_is_not_data(self) -> None:
+        handle = io.StringIO("x")
+
+        assert WorkingVariable("f", handle).value is handle
+        with pytest.raises(TypeError):
+            ContextVariable("f", handle)
+
+    def test_other_checks_still_apply(self) -> None:
+        with pytest.raises(ValueError):
+            WorkingVariable("f", 1, render_mode="zz")
+        with pytest.raises(TypeError):
+            WorkingVariable("f", 1, readonly="yes")  # type: ignore[arg-type]
+
+    def test_from_variable_round_trips_every_field(self) -> None:
+        plain = ContextVariable(
+            "v", [1], description="d", readonly=True, render_mode="r", preview_limit=5
+        )
+
+        working = WorkingVariable.from_variable(plain)
+
+        assert type(working) is WorkingVariable
+        assert working.to_context_variable() == plain
+        assert type(working.to_context_variable()) is ContextVariable
+
+    def test_from_variable_applies_changes(self) -> None:
+        working = WorkingVariable.from_variable(ContextVariable("v", 1), value=io.StringIO())
+
+        assert isinstance(working.value, io.StringIO)
+
+    def test_to_context_variable_raises_on_non_data(self) -> None:
+        with pytest.raises(TypeError):
+            WorkingVariable("f", io.StringIO()).to_context_variable()
+
+    def test_replace_keeps_the_class(self) -> None:
+        working = WorkingVariable("f", 1)
+
+        assert type(replace(working, value=io.StringIO())) is WorkingVariable
 
 
 class TestContextVariableUnicodeName:
@@ -472,9 +596,45 @@ def _failed(tool: str = "add", target: str | None = "y", *, ordinal: int = 1) ->
 
 class TestToolAgentRecord:
     def test_is_an_agent_record(self) -> None:
+        record = ToolAgentRecord(run_id="run-29", user_prompt="run tools", generated_response=42, regenerations_used=2)
+
+        assert isinstance(record, AgentRecord)
+        assert record.regenerations_used == 2
+
+    def test_regenerations_used_defaults_to_zero(self) -> None:
+        record = ToolAgentRecord(run_id="run-30", user_prompt="run tools", generated_response=42)
+
+        assert record.regenerations_used == 0
+
+    def test_has_no_statement_fields(self) -> None:
+        record = ToolAgentRecord(run_id="run-30b", user_prompt="run tools", generated_response=42)
+
+        assert not hasattr(record, "statements")
+        assert not hasattr(record, "failed_statements")
+
+    def test_to_dict_carries_regenerations_used(self) -> None:
+        record = ToolAgentRecord(run_id="run-34b", user_prompt="run", generated_response=42, regenerations_used=1)
+
+        d = record.to_dict()
+
+        assert d["regenerations_used"] == 1
+        assert "statements" not in d
+
+    def test_inherits_agent_record_validation(self) -> None:
+        with pytest.raises(TypeError, match="user_prompt"):
+            ToolAgentRecord(run_id="run-35b", user_prompt=123, generated_response="raw")  # type: ignore[arg-type]
+
+    def test_is_frozen(self) -> None:
+        record = ToolAgentRecord(run_id="run-36b", user_prompt="run", generated_response="raw")
+        with pytest.raises(FrozenInstanceError):
+            record.regenerations_used = 1  # type: ignore[misc]
+
+
+class TestToolStatementAgentRecord:
+    def test_is_an_agent_record(self) -> None:
         statements = (_statement(),)
         failed = (_failed(),)
-        record = ToolAgentRecord(
+        record = ToolStatementAgentRecord(
             run_id="run-29",
             user_prompt="run tools",
             generated_response=42,
@@ -488,7 +648,7 @@ class TestToolAgentRecord:
         assert record.regenerations_used == 2
 
     def test_fields_default_to_empty(self) -> None:
-        record = ToolAgentRecord(run_id="run-30", user_prompt="run tools", generated_response=42)
+        record = ToolStatementAgentRecord(run_id="run-30", user_prompt="run tools", generated_response=42)
 
         assert record.statements == ()
         assert record.failed_statements == ()
@@ -496,20 +656,20 @@ class TestToolAgentRecord:
 
     def test_statements_normalized_to_tuple(self) -> None:
         statements = [_statement()]
-        record = ToolAgentRecord(run_id="run-31", user_prompt="run", generated_response=1, statements=statements)
+        record = ToolStatementAgentRecord(run_id="run-31", user_prompt="run", generated_response=1, statements=statements)
 
         assert isinstance(record.statements, tuple)
 
     def test_rejects_non_statement_in_statements(self) -> None:
         with pytest.raises(TypeError, match="Statement"):
-            ToolAgentRecord(
+            ToolStatementAgentRecord(
                 run_id="run-32",
                 user_prompt="run", generated_response=1, statements=("not a statement",)  # type: ignore[arg-type]
             )
 
     def test_rejects_non_statement_in_failed_statements(self) -> None:
         with pytest.raises(TypeError, match="Statement"):
-            ToolAgentRecord(
+            ToolStatementAgentRecord(
                 run_id="run-33",
                 user_prompt="run", generated_response=1,
                 failed_statements=("not a statement",),  # type: ignore[arg-type]
@@ -517,7 +677,7 @@ class TestToolAgentRecord:
 
     def test_to_dict_includes_statements_and_regenerations_used(self) -> None:
         statements = (_statement(args=(_const(1), _const(2))),)
-        record = ToolAgentRecord(
+        record = ToolStatementAgentRecord(
             run_id="run-34",
             user_prompt="run tools", generated_response=42, statements=statements, regenerations_used=1,
         )
@@ -526,12 +686,17 @@ class TestToolAgentRecord:
         assert d["failed_statements"] == []
         assert d["regenerations_used"] == 1
 
+    def test_is_a_tool_agent_record(self) -> None:
+        record = ToolStatementAgentRecord(run_id="run-29b", user_prompt="x", generated_response=1)
+
+        assert isinstance(record, ToolAgentRecord)
+
     def test_inherits_agent_record_validation(self) -> None:
         with pytest.raises(TypeError, match="user_prompt"):
-            ToolAgentRecord(run_id="run-35", user_prompt=123, generated_response="raw")  # type: ignore[arg-type]
+            ToolStatementAgentRecord(run_id="run-35", user_prompt=123, generated_response="raw")  # type: ignore[arg-type]
 
     def test_is_frozen(self) -> None:
-        record = ToolAgentRecord(run_id="run-36", user_prompt="run", generated_response="raw")
+        record = ToolStatementAgentRecord(run_id="run-36", user_prompt="run", generated_response="raw")
         with pytest.raises(FrozenInstanceError):
             record.regenerations_used = 1  # type: ignore[misc]
 
@@ -548,7 +713,7 @@ class TestToolAgentRecord:
             ordinal=2, source="c = add(a, 1)", kind="assign", target="c",
             steps=(Step(kind="tool", tool="add", output=SimpleNamespace(result=3, to_dict=lambda: {"result": 3}), status="ran"),),
         )
-        record = ToolAgentRecord(
+        record = ToolStatementAgentRecord(
             run_id="run-37", user_prompt="do it", generated_response=None,
             statements=(done, later), failed_statements=(failed,),
         )
@@ -562,7 +727,7 @@ class TestToolAgentRecord:
     def test_usage_report_counts_ran_and_failed_tool_steps_by_identity(self) -> None:
         statements = (_statement(target="a"), _statement(target="b", ordinal=1))
         failed = (_failed(target="c", ordinal=2),)
-        record = ToolAgentRecord(
+        record = ToolStatementAgentRecord(
             run_id="run-38",
             user_prompt="do it", generated_response=None, statements=statements, failed_statements=failed,
         )
@@ -578,7 +743,7 @@ class TestToolAgentRecord:
             ordinal=1, source="return 1", kind="return", target=None,
             steps=(Step(kind="eval", args=(_const(1),), status="ran"),),
         )
-        record = ToolAgentRecord(
+        record = ToolStatementAgentRecord(
             run_id="run-39", user_prompt="do it", generated_response=1,
             statements=(_statement(target="a"), ret),
         )
@@ -593,12 +758,13 @@ class TestToolAgentRecord:
 
         statements = (_statement(target="a"),)
         failed = (_failed("sub", "b"),)
-        record = ToolAgentRecord(
+        record = ToolStatementAgentRecord(
             run_id="run-40",
             user_prompt="do it", generated_response=None, statements=statements, failed_statements=failed,
         )
 
-        assert record.usage_report() == build_usage_report((*statements, *failed))
+        steps = [step for statement in (*statements, *failed) for step in statement.steps]
+        assert record.usage_report() == build_usage_report(steps)
         assert build_usage_report([]).by_tool == ()
 
 
@@ -678,6 +844,7 @@ class TestPlanActAgentRecord:
             statements=(_statement(),), repair_rounds_used=2,
         )
 
+        assert isinstance(record, ToolStatementAgentRecord)
         assert isinstance(record, ToolAgentRecord)
         assert record.repair_rounds_used == 2
         assert PlanActAgentRecord(run_id="run-48b", user_prompt="x", generated_response=1).repair_rounds_used == 0
@@ -693,7 +860,7 @@ class TestPlanActAgentRecord:
             ),
             _statement("add", "y", ordinal=1, args=(_name("x"), _const(2))),
             _statement(PY_BUILTIN_ALIAS, "z", ordinal=2, args=("len", _name("y"))),
-            _statement(ATTR_CALL_ALIAS, "w", ordinal=3, args=(_name("y"), "method")),
+            _statement(ATTR_ALIAS, "w", ordinal=3, args=(_name("y"), "method")),
             Statement(
                 ordinal=4, source="return w", kind="return", target=None,
                 steps=(Step(kind="eval", args=(_name("w"),), output=5, status="ran"),),

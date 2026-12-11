@@ -7,6 +7,7 @@ import pytest
 
 from atomic_agentic.adapters.toolification import to_tool
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import compile_statements, run_statement
@@ -85,11 +86,11 @@ class TestAtomicInvokableDoor:
 class TestTelugu:
     def test_telugu_tool_and_parameter_are_callable_from_a_script_in_either_spelling(self):
         tool = Tool(function=lambda x, y: x + y, name=DEC, description="Adds.")
-        agent = make_stub_tool_agent(tools=[tool])
-        assert COMP in agent.toolbox
+        agent = make_stub_tool_agent(sandbox=[tool])
+        assert COMP in agent.sandbox
         for spelling in (COMP, DEC):
-            statement = compile_statements(f"r = {spelling}(1, 2)", limit=1)[0][0]
-            assert run_statement(statement, {}, agent._dispatch_tools) is not None
+            statement = compile_statements(f"r = {spelling}(1, 2)", Sandbox(), limit=1)[0][0]
+            assert run_statement(statement, {}, agent.sandbox.dispatch_tools) is not None
 
     def test_telugu_parameter_name_on_a_callable_tool(self):
         ns = {}

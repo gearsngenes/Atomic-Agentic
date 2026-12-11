@@ -1,19 +1,26 @@
 from __future__ import annotations
 
 import importlib
+import string
 
 import pytest
 
 import atomic_agentic.constants.agents as agent_constants
 import atomic_agentic.constants.prompts as prompt_constants
-from atomic_agentic.constants.agents import (
-    ALLOWED_ATTR_METHODS,
-    ALLOWED_PY_BUILTINS,
-    FRAME_SUBJECTS,
-)
+from atomic_agentic.constants.agents import FRAME_SUBJECTS
 from atomic_agentic.constants.prompts import (
-    BUILTINS_PREAMBLE,
     DEFAULT_INSTRUCTIONS,
+    SANDBOX_BUILTINS,
+    SANDBOX_EXCEPTIONS,
+    SANDBOX_NO_BUILTINS,
+    SANDBOX_NO_TOOLS,
+    SANDBOX_NO_TYPES,
+    SANDBOX_PREAMBLE,
+    SANDBOX_REFUSAL,
+    SANDBOX_TOOLS,
+    SANDBOX_TYPES,
+    SANDBOX_TYPES_READ_ONLY,
+    SANDBOX_USER_TYPES,
     LAST_STATEMENT_NOTICE,
     PLAN_COMPLETED_HEADING,
     PLAN_REJECTION_NOTICE,
@@ -31,6 +38,7 @@ from atomic_agentic.constants.prompts import (
 )
 from dataclasses import replace
 
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.exceptions import ToolInvocationError
 from atomic_agentic.utils.rendering import elide_markers
 from atomic_agentic.utils.script import parse_statement
@@ -61,14 +69,47 @@ ROUND_MESSAGE_NAMES = (
 
 EXPECTED_NAMES = {
     "CONTEXT_PREAMBLE",
+    "TOOL_CONTEXT_PREAMBLE",
     "TOOLS_PREAMBLE",
     "INSTRUCTIONS_PRECEDENCE",
-    "BUILTINS_PREAMBLE",
+    "SANDBOX_PREAMBLE",
+    "CODEACT_PROMPT",
+    "CODEACT_SANDBOX_PREAMBLE",
+    "CODEACT_REJECTION_NOTICE",
+    "CODEACT_DIRECTIVE",
+    "CODEACT_REWRITE_DIRECTIVE",
+    "CODEACT_FAILED_SCRIPT",
+    "CODEACT_TRACEBACK",
+    "CODEACT_OUTPUT",
+    "CODEACT_OUTPUT_CUT",
+    "SANDBOX_BUILTINS",
+    "SANDBOX_NO_BUILTINS",
+    "SANDBOX_TOOLS",
+    "SANDBOX_NO_TOOLS",
+    "SANDBOX_EXCEPTIONS",
+    "SANDBOX_EXCEPTION_ARGS",
+    "SANDBOX_TYPES",
+    "SANDBOX_TYPES_READ_ONLY",
+    "SANDBOX_NO_TYPES",
+    "SANDBOX_USER_TYPES",
+    "SANDBOX_OTHER_VALUES",
+    "SANDBOX_FILE_OBJECTS",
+    "SANDBOX_KIND_LINE",
+    "SANDBOX_REFUSAL",
+    "EMPTY_MESSAGE",
     "THINKING_DIRECTIVE",
     "REPLY_DIRECTIVE",
+    "QUESTION_LABEL",
+    "PLAN_ASK_PROMPT",
     "STOP_EARLY_PROMPT_SECTION",
+    "THINKING_INSTRUCTIONS_PRECEDENCE",
+    "SELF_ASK_PROMPT",
+    "SELF_ASK_STOP_EARLY_SECTION",
+    "SELF_ASK_AT_MOST_REMAINING_LINE",
+    "SELF_ASK_LAST_QUESTION_LINE",
     "DEFAULT_INSTRUCTIONS",
     "DEFAULT_THINKING_INSTRUCTIONS",
+    "DEFAULT_ASK_THINKING_INSTRUCTIONS",
     "DEFAULT_PRE_INVOKE",
     "ONESHOT_PLANNER_PROMPT",
     "REACTOR_PROMPT",
@@ -103,7 +144,7 @@ class TestRoundMessages:
             assert isinstance(getattr(prompt_constants, name), str), name
 
     def test_tools_preamble_says_tools_not_actions(self) -> None:
-        assert "tools you can call" in prompt_constants.TOOLS_PREAMBLE
+        assert "registered tool by its exact name" in prompt_constants.TOOLS_PREAMBLE
         assert "action" not in prompt_constants.TOOLS_PREAMBLE
 
     def test_limit_lines_say_tool_calls(self) -> None:
@@ -111,26 +152,44 @@ class TestRoundMessages:
         assert "Tool calls remaining" in prompt_constants.PLAN_REPAIR_REMAINING
 
 
-class TestBuiltinsPreamble:
-    def test_preamble_lists_exactly_the_allowlist(self) -> None:
-        for name in ALLOWED_PY_BUILTINS:
-            assert name in BUILTINS_PREAMBLE
-        assert "eval" not in BUILTINS_PREAMBLE
+class TestSandboxFrameProse:
+    def test_templates_carry_their_placeholders(self) -> None:
+        assert "{names}" in SANDBOX_BUILTINS
+        assert "{preamble}" in SANDBOX_TOOLS and "{tools}" in SANDBOX_TOOLS
+        assert "{note}" in SANDBOX_EXCEPTIONS and "{names}" in SANDBOX_EXCEPTIONS
+        for text in (SANDBOX_TYPES, SANDBOX_TYPES_READ_ONLY, SANDBOX_USER_TYPES):
+            assert "{blocks}" in text
+        for text in (SANDBOX_PREAMBLE, SANDBOX_NO_BUILTINS, SANDBOX_NO_TOOLS, SANDBOX_NO_TYPES):
+            assert "{" not in text
 
-    def test_preamble_lists_every_allowed_method(self) -> None:
-        lines = BUILTINS_PREAMBLE.splitlines()
-        for cls, methods in ALLOWED_ATTR_METHODS.items():
-            if cls is bool:
-                continue
-            assert f"{cls.__name__}: {', '.join(sorted(methods))}" in lines
+    def test_section_headers(self) -> None:
+        assert SANDBOX_BUILTINS.startswith("# BUILTINS")
+        assert SANDBOX_NO_BUILTINS.startswith("# BUILTINS")
+        assert SANDBOX_TOOLS.startswith("# TOOLS")
+        assert SANDBOX_NO_TOOLS.startswith("# TOOLS")
+        for text in (SANDBOX_TYPES, SANDBOX_TYPES_READ_ONLY, SANDBOX_NO_TYPES):
+            assert text.startswith("# BUILTIN-TYPE METHODS")
+        assert SANDBOX_USER_TYPES.startswith("# USER-DEFINED TYPES")
 
-    def test_preamble_groups_methods_by_type_and_skips_bool(self) -> None:
-        lines = BUILTINS_PREAMBLE.splitlines()
-        assert "int: bit_length, to_bytes" in lines
-        assert not any(line.startswith("bool:") for line in lines)
+    def test_tool_context_preamble_carries_the_shared_context_facts(self) -> None:
+        text = prompt_constants.TOOL_CONTEXT_PREAMBLE
 
-    def test_preamble_says_listed_things_are_the_only_callables(self) -> None:
-        assert "tools, builtins and methods are the only things you can call" in BUILTINS_PREAMBLE
+        assert "readonly" in text and "task_result_i" in text and "not saved" in text
+        assert "in place" in text and "not data" in text
+        assert "framing" not in text and "====" not in text
+        assert "{" not in text.replace("<type>", "").replace("<value>", "")
+
+    def test_refusal_text(self) -> None:
+        assert SANDBOX_REFUSAL == "not in the currently available sandbox, try a different strategy"
+
+    def test_removed_builtins_preamble_is_gone(self) -> None:
+        assert not hasattr(prompt_constants, "BUILTINS_PREAMBLE")
+        assert "BUILTINS_PREAMBLE" not in prompt_constants.__all__
+
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_family_prompts_name_the_python_sandbox_frame(self, prompt: str) -> None:
+        assert "PYTHON SANDBOX" in prompt
+        assert "AVAILABLE TOOLS" not in prompt
 
 
 class TestFamilyPromptsSurviveFraming:
@@ -140,7 +199,7 @@ class TestFamilyPromptsSurviveFraming:
 
 
 def _failed_statement(source: str, message: str):
-    statement = parse_statement(source)
+    statement = parse_statement(source, Sandbox())
     steps = list(statement.steps)
     steps[-1] = replace(steps[-1], error=ToolInvocationError(message), status="failed")
     return replace(statement, steps=tuple(steps))
@@ -155,8 +214,20 @@ class TestFamilyPromptContent:
 
     @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
     def test_teaches_value_and_bare_call_rules(self, prompt: str) -> None:
-        assert ".value" in prompt and ".result" in prompt
+        assert "never a wrapper" not in prompt
+        assert ".result" not in prompt and "`.value" not in prompt
         assert "discarded" in prompt
+
+    @pytest.mark.parametrize(
+        ("prompt", "rule"),
+        [
+            (ONESHOT_PLANNER_PROMPT, "a tool name or any Python builtin name"),
+            (REACTOR_PROMPT, "a tool name or a Python builtin name"),
+        ],
+        ids=["planner", "reactor"],
+    )
+    def test_teaches_builtin_assignment_ban(self, prompt: str, rule: str) -> None:
+        assert rule in " ".join(prompt.split())
 
     def test_reactor_teaches_rounds_budget_and_last_return(self) -> None:
         assert "Statements remaining: R of L" in REACTOR_PROMPT
@@ -223,3 +294,51 @@ class TestSlotDefaults:
     def test_instruction_defaults_are_distinct_and_non_blank(self) -> None:
         assert DEFAULT_INSTRUCTIONS.strip() and DEFAULT_THINKING_INSTRUCTIONS.strip()
         assert DEFAULT_INSTRUCTIONS != DEFAULT_THINKING_INSTRUCTIONS
+
+
+class TestAskPromptStructure:
+    NO_FIELD_PROMPTS = (
+        "PLAN_ASK_PROMPT",
+        "SELF_ASK_PROMPT",
+        "SELF_ASK_LAST_QUESTION_LINE",
+        "THINKING_INSTRUCTIONS_PRECEDENCE",
+        "DEFAULT_ASK_THINKING_INSTRUCTIONS",
+    )
+
+    @staticmethod
+    def _fields(text: str) -> set[str]:
+        return {name for _, name, _, _ in string.Formatter().parse(text) if name is not None}
+
+    def test_question_label_is_the_exact_label(self) -> None:
+        assert prompt_constants.QUESTION_LABEL == "QUESTION:"
+
+    def test_the_at_most_line_has_exactly_the_remaining_field(self) -> None:
+        line = prompt_constants.SELF_ASK_AT_MOST_REMAINING_LINE
+
+        assert self._fields(line) == {"remaining"}
+        assert "3" in line.format(remaining=3)
+        assert "1 more questions" not in line.format(remaining=1)
+
+    @pytest.mark.parametrize("name", NO_FIELD_PROMPTS)
+    def test_no_other_ask_prompt_has_a_format_field(self, name: str) -> None:
+        assert self._fields(getattr(prompt_constants, name)) == set()
+
+    def test_the_stop_section_is_never_formatted_and_its_examples_are_valid_json(self) -> None:
+        import json
+        import re
+
+        text = prompt_constants.SELF_ASK_STOP_EARLY_SECTION
+        examples = re.findall(r"^(?:Continuing|Stopping): (\{.*\})$", text, re.M)
+
+        assert len(examples) == 2
+        parsed = [json.loads(example) for example in examples]
+        assert isinstance(parsed[0]["followup"], str) and parsed[1]["followup"] is None
+        assert "{remaining}" not in text
+
+    def test_the_prompts_name_the_label_and_the_reply_keys_the_code_reads(self) -> None:
+        self_ask = prompt_constants.SELF_ASK_PROMPT
+
+        assert "QUESTION:" in self_ask and "response" in self_ask and "followup" in self_ask
+        assert "null" in prompt_constants.SELF_ASK_STOP_EARLY_SECTION
+        assert "QUESTION:" in prompt_constants.PLAN_ASK_PROMPT
+        assert "response" in prompt_constants.SELF_ASK_LAST_QUESTION_LINE

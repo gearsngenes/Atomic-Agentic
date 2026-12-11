@@ -17,18 +17,22 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..constants.agents import ATTR_CALL_ALIAS
+from ..constants.agents import ATTR_ALIAS
 from ..constants.prompts import (
     FAILED_STATEMENT_NOTE,
     FAILED_SUBSTEP_NOTE,
     RAN_SUBSTEP_ITEM,
     RAN_SUBSTEPS_NOTE,
 )
+from ..constants.sandbox import ALIAS_RETURNING_ATTR_METHODS
 from ..models.agents.statement_models import Statement
 from .agents import (
     check_call_bindings,
+    counts_as_call,
     extract_identifiers,
+    is_attr_read,
     resolve_statement_args,
+    step_source,
 )
 from .script import (
     dispatch_inputs,
@@ -39,6 +43,7 @@ from .script import (
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
+    from ..agents.sandbox import Sandbox
 
 __all__ = [
     "compile_statements",
@@ -57,31 +62,33 @@ __all__ = [
 # Compile
 # --------------------------------------------------------------------------- #
 def compile_statements(
-    raw_text: str, *, limit: Optional[int], start_ordinal: int = 0,
+    raw_text: str, sandbox: Sandbox, *, limit: Optional[int], start_ordinal: int = 0,
 ) -> tuple[list[Statement], int]:
     """
-    Parse a generation into ``Statement``s. ``limit=1`` keeps only the first
-    statement (the rest are dropped unparsed); ``limit=None`` keeps them all.
+    Parse a generation into ``Statement``s for the sandbox ``sandbox``.
+    ``limit=1`` keeps only the first statement (the rest are dropped
+    unparsed); ``limit=None`` keeps them all.
     Returns ``(statements, dropped)`` where ``dropped`` counts the ignored
     later statements. Raises ``BlackboardParseError`` for every rejection.
     """
     if limit is None:
-        return parse_generation(raw_text, start_ordinal=start_ordinal), 0
+        return parse_generation(raw_text, sandbox, start_ordinal=start_ordinal), 0
     if limit == 1:
-        statement, dropped = parse_first_statement(raw_text, ordinal=start_ordinal)
+        statement, dropped = parse_first_statement(raw_text, sandbox, ordinal=start_ordinal)
         return [statement], dropped
     raise ValueError(f"compile_statements: limit must be 1 or None; got {limit!r}.")
 
 
 def check_statements(
     statements: Sequence[Statement],
-    toolbox: Mapping[str, AtomicInvokable],
+    sandbox: Sandbox,
     context_names: frozenset[str],
     readonly_names: frozenset[str],
     remaining_budget: Optional[int] = None,
 ) -> list[str]:
     """
-    Validate names, tools and argument bindings across ``statements`` (the
+    Validate names, tools and argument bindings across ``statements`` against
+    ``sandbox`` (its tools; the
     existing ``validate_references`` and ``check_call_bindings`` over the
     steps, in order), then, when ``remaining_budget`` is not ``None``, that
     the plan's total ``planned_calls`` fits it. Only ``PlanActAgent`` passes a
@@ -89,8 +96,10 @@ def check_statements(
     its own ``_vet``). Returns the issue list, ``[]`` when clean.
     """
     issues = (
-        validate_references(statements, frozenset(toolbox), context_names, readonly_names)
-        + check_call_bindings(statements, toolbox)
+        validate_references(
+            statements, frozenset(sandbox), context_names, readonly_names,
+        )
+        + check_call_bindings(statements, sandbox)
     )
     if remaining_budget is not None:
         total = sum(planned_calls(statement) for statement in statements)
@@ -171,18 +180,18 @@ async def async_run_statement(
 # Cost
 # --------------------------------------------------------------------------- #
 def planned_calls(statement: Statement) -> int:
-    """Tool calls the statement makes if every step runs: its steps of kind "tool"."""
-    return sum(1 for step in statement.steps if step.kind == "tool")
+    """Registered-tool calls the statement makes if every step runs."""
+    return sum(1 for step in statement.steps if counts_as_call(step))
 
 
 def calls_used(statements: Iterable[Statement]) -> int:
-    """Tool calls spent: steps of kind "tool" whose status is not "not_run",
-    across all statements (a failed call counts)."""
+    """Registered-tool calls spent: counted steps whose status is not
+    "not_run", across all statements (a failed call counts)."""
     return sum(
         1
         for statement in statements
         for step in statement.steps
-        if step.kind == "tool" and step.status != "not_run"
+        if counts_as_call(step) and step.status != "not_run"
     )
 
 
@@ -190,19 +199,39 @@ def calls_used(statements: Iterable[Statement]) -> int:
 # Concurrency batches
 # --------------------------------------------------------------------------- #
 def _reads_writes(statement: Statement) -> tuple[set[str], set[str]]:
-    """Names the statement reads and writes. Its own ``_SUB_`` scratch names
-    are excluded; a method call writes its receiver's names; the target is a
-    write."""
+    """
+    Names the statement reads and writes. Its own ``_SUB_`` scratch names are
+    excluded; the target is a write.
+
+    An attribute call (not a read) writes the names its receiver derives
+    from: a receiver that is a hoisted read's scratch name (or the result of
+    a ``get``/``pop``/``setdefault``) traces back through ``alias`` to the
+    context names, so ``x.y.append(1)`` writes ``x``. A step's own names are
+    always reads.
+    """
     own = {step.name for step in statement.steps if step.name is not None}
     reads: set[str] = set()
     writes: set[str] = set()
     if statement.target is not None:
         writes.add(statement.target)
+    alias: dict[str, set[str]] = {}
+
+    def expand(names: set[str]) -> set[str]:
+        return {base for n in names for base in alias.get(n, {n})}
+
     for step in statement.steps:
         reads.update(extract_identifiers(step.args))
-        reads.update(extract_identifiers(step.kwargs))
-        if step.tool == ATTR_CALL_ALIAS:
-            writes.update(extract_identifiers(step.args[0]))
+        reads.update(extract_identifiers(step.kwargs or {}))
+        if step.tool != ATTR_ALIAS:
+            continue
+        source = expand(set(extract_identifiers(step.args[0])))
+        is_call = not is_attr_read(step)
+        if is_call:
+            writes.update(source)
+        if step.name is not None and (
+            not is_call or step.args[1] in ALIAS_RETURNING_ATTR_METHODS
+        ):
+            alias[step.name] = source
     return reads - own, writes - own
 
 
@@ -258,11 +287,11 @@ def render_statement_failure(statement: Statement) -> str:
     error = repr(failed.error)
     if len(statement.steps) == 1:
         return FAILED_STATEMENT_NOTE.format(source=statement.source, error=error)
-    note = FAILED_SUBSTEP_NOTE.format(source=statement.source, step=failed.text, error=error)
+    note = FAILED_SUBSTEP_NOTE.format(source=statement.source, step=step_source(statement, failed), error=error)
     ran = [step for step in statement.steps if step.status == "ran"]
     if ran:
         done = ", ".join(
-            RAN_SUBSTEP_ITEM.format(step=step.text, value=repr(step.value)[:80]) for step in ran
+            RAN_SUBSTEP_ITEM.format(step=step_source(statement, step), value=repr(step.value)[:80]) for step in ran
         )
         note += RAN_SUBSTEPS_NOTE.format(done=done)
     return note

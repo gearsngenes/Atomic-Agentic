@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 from .atomic import AtomicResult
 from .llm import LLMModelData, TokenUsage
@@ -12,7 +12,9 @@ __all__ = [
     "ToolUsageReport",
     "AgentResult",
     "ToolAgentResult",
+    "ToolStatementAgentResult",
     "PlanActAgentResult",
+    "CodeActAgentResult",
     "ThinkingAgentResult",
 ]
 
@@ -193,36 +195,26 @@ class AgentResult(AtomicResult):
 @dataclass(frozen=True, slots=True)
 class ToolAgentResult(AgentResult):
     """
-    Successful ToolAgent invocation result. Shared directly by
-    ``ReActAgent``, and the base class of ``PlanActAgentResult``.
-
-    Extends ``AgentResult`` with per-tool call-count accounting and a
-    lightweight failure summary when a statement failed and the run continued.
+    Successful ToolAgent invocation result: the fields every tool agent has.
+    The statement family's ``ToolStatementAgentResult`` and
+    ``CodeActAgentResult`` extend it.
 
     Fields
     ------
     usage_report:
         ``ToolUsageReport`` summarizing per-tool call counts plus
-        ``total_dispatched``/``total_failed`` for the invocation. Re-derived
-        (by the caller, e.g. ``ToolAgent.result_payload_from_task``) via
-        ``utils.agents.build_usage_report`` over the task's statements.
-
-    failed_call_count:
-        Count of calls whose dispatch actually raised this run -- a cheap
-        "did anything fail, how much" summary only; the rich per-failure
-        detail (identifier, tool, args, the actual exception) lives on
-        ``record.failed_statements`` instead. ``0`` when nothing failed.
-
+        ``total_dispatched``/``total_failed`` for the invocation (built by
+        ``utils.agents.build_usage_report``); ``None`` when the agent did not
+        trace tool usage.
     regenerations_used:
         Threaded from ``record.regenerations_used`` verbatim.
     """
 
-    usage_report: ToolUsageReport
-    failed_call_count: int = 0
+    usage_report: Optional[ToolUsageReport] = None
     regenerations_used: int = 0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.usage_report, ToolUsageReport):
+        if self.usage_report is not None and not isinstance(self.usage_report, ToolUsageReport):
             raise TypeError(
                 "ToolAgentResult.usage_report must be a ToolUsageReport instance, "
                 f"got {type(self.usage_report).__name__}."
@@ -232,23 +224,44 @@ class ToolAgentResult(AgentResult):
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation."""
         data = AgentResult.to_dict(self)
-        data["usage_report"] = self.usage_report.to_dict()
-        data["failed_call_count"] = self.failed_call_count
+        data["usage_report"] = None if self.usage_report is None else self.usage_report.to_dict()
         data["regenerations_used"] = self.regenerations_used
         return data
 
 
 @dataclass(frozen=True, slots=True)
-class PlanActAgentResult(ToolAgentResult):
+class ToolStatementAgentResult(ToolAgentResult):
     """
-    Successful PlanActAgent invocation result, a ``ToolAgentResult``
-    subclass. ``usage_report``/``failed_call_count``/``regenerations_used``
-    are all real, inherited, required fields -- ``agents/planact.py``'s
-    ``result_payload_from_task`` populates ``usage_report``/
-    ``failed_call_count`` via ``build_usage_report``/
-    ``len(task.failed_statements)``, mirroring ``PlanActAgent``'s/
-    ``ReActAgent``'s own pattern. Only ``repair_rounds_used`` remains
-    genuinely ``PlanActAgent``-specific.
+    Successful statement-family result (``ReActAgent`` uses it directly;
+    ``PlanActAgentResult`` extends it).
+
+    Fields
+    ------
+    failed_call_count:
+        Count of statements that failed this run -- a cheap "did anything
+        fail, how much" summary; the per-failure detail (the steps and the
+        actual exception) lives on ``record.failed_statements``. ``0`` when
+        nothing failed.
+    """
+
+    failed_call_count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """``ToolAgentResult.to_dict()`` plus ``failed_call_count``."""
+        # Explicit two-argument super() -- slotted-dataclass gotcha, see
+        # PlanActAgentResult.to_dict.
+        data = super(ToolStatementAgentResult, self).to_dict()
+        data["failed_call_count"] = self.failed_call_count
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class PlanActAgentResult(ToolStatementAgentResult):
+    """
+    Successful PlanActAgent invocation result, a ``ToolStatementAgentResult``
+    subclass; ``usage_report``, ``failed_call_count`` and
+    ``regenerations_used`` are inherited. Only ``repair_rounds_used`` is
+    ``PlanActAgent``-specific.
 
     Fields
     ------
@@ -273,6 +286,26 @@ class PlanActAgentResult(ToolAgentResult):
         # methods already document and work around).
         data = super(PlanActAgentResult, self).to_dict()
         data["repair_rounds_used"] = self.repair_rounds_used
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class CodeActAgentResult(ToolAgentResult):
+    """
+    Successful CodeActAgent invocation result, a ``ToolAgentResult`` subclass.
+
+    Fields
+    ------
+    rewrites_used:
+        Scripts rewritten after a failed execution; ``0`` when the first ran.
+    """
+
+    rewrites_used: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """``ToolAgentResult.to_dict()`` plus ``rewrites_used``."""
+        data = ToolAgentResult.to_dict(self)
+        data["rewrites_used"] = self.rewrites_used
         return data
 
 

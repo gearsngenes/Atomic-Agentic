@@ -1,0 +1,334 @@
+"""
+The run-time sandbox of one CodeAct script: its namespace, its attribute and
+class-creation gates, and the executor. Default-deny: a way out is a bug.
+
+The script holds only what ``build_namespace`` puts there, and reaches every
+attribute through the ``ATTR_ALIAS`` gate (``rewrite_script``). A script can
+build classes that lie about equality, ``__mro__`` and ``__class__``, so the
+gates compare classes by identity, read an MRO through ``type``'s own
+descriptor, and take an object's class from ``type(obj)``. A class namespace is
+filled only by a ``class`` statement (vetted statically for its dunders) or by the
+``type()`` form here, so these two are the places its dunders are checked.
+"""
+
+from __future__ import annotations
+
+import builtins
+import inspect
+import io
+import sys
+import time
+import traceback
+from collections.abc import Callable, Mapping
+from types import CodeType, GenericAlias
+from typing import TYPE_CHECKING, Any
+
+from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
+from ..constants.prompts import SANDBOX_REFUSAL
+from ..constants.sandbox import CLASS_DUNDERS
+from ..exceptions import ScriptTimeoutError
+from ..models.agents.statement_models import Step
+from .core import best_effort_copy
+from .codeact import _FILENAME
+from .core import run_coro_sync
+
+if TYPE_CHECKING:
+    from ..invokables.atomic_invokable import AtomicInvokable
+    from ..agents.sandbox import Sandbox
+
+__all__ = ["build_namespace", "execute_script"]
+
+_mro = type.__dict__["__mro__"].__get__
+_class_name = type.__dict__["__name__"].__get__
+_AUTOMATIC_DUNDERS = frozenset({"__dict__", "__weakref__"})  # on every class, never the script's own
+
+
+def _refuse(what: str) -> None:
+    raise ValueError(f"{what} is {SANDBOX_REFUSAL}")
+
+
+def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
+    """
+    The script's ``type``. It never hands out a metaclass (``type(int)`` is this
+    object again, as is the origin of ``type[int]``), and its three-argument
+    form takes the bases a ``class`` statement may.
+    """
+
+    class _Meta(type):
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            if len(args) == 1 and not kwargs:
+                found = type(args[0])
+                return cls if issubclass(found, type) else found
+            if len(args) == 3:
+                # exactly a tuple: a subclass could show the check other bases than type() reads
+                if type(args[1]) is not tuple:
+                    _refuse("bases that are not a plain tuple")
+                check_bases(args[0], args[1])
+                namespace = dict(args[2])  # one copy: type() receives what is checked
+                for key in namespace:
+                    if type(key) is not str:  # a str subclass could compare as one name and hold another
+                        _refuse("a class attribute key that is not a plain str")
+                    if DUNDER_ATTRIBUTE_PATTERN.fullmatch(key) and key not in CLASS_DUNDERS:
+                        _refuse(f"defining {key!r} in a class")
+                return type(args[0], args[1], namespace, **kwargs)
+            return type(*args, **kwargs)
+
+        def __instancecheck__(cls, obj: Any) -> bool:
+            return isinstance(obj, type)
+
+        def __subclasscheck__(cls, subclass: type) -> bool:
+            return issubclass(subclass, type)
+
+        def __getitem__(cls, item: Any) -> Any:
+            return GenericAlias(cls, item)
+
+        def __repr__(cls) -> str:
+            return "<class 'type'>"
+
+    return _Meta("type", (), {})
+
+
+def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., type], type]:
+    """The attribute gate, the class-creation hook and the ``type`` of one namespace; they share its script-class registry."""
+    table = {id(cls): names for cls, names in sandbox.attr_table.items()}
+    unknown = sandbox.unknown_attrs
+    script: dict[int, type] = {}  # classes this script created
+    base_types = [
+        value for name in sandbox.builtins
+        if isinstance(value := getattr(builtins, name), type) and value is not type
+    ]
+
+    def is_script(cls: type) -> bool:
+        return script.get(id(cls)) is cls
+
+    def listing(cls: type, name: str) -> tuple[type | None, bool]:
+        """The first class along ``cls``'s MRO whose entry lists ``name`` (else ``None``), and
+        whether any class along it has an entry. The entries of every class along the MRO count."""
+        chain = [c for c in _mro(cls) if id(c) in table]
+        return next((c for c in chain if name in table[id(c)]), None), bool(chain)
+
+    def definer(chain: tuple[type, ...], name: str) -> type | None:
+        """The first class along ``chain`` with ``name``: the one Python takes it from."""
+        return next((cls for cls in chain if name in vars(cls)), None)
+
+    def hidden(chain: tuple[type, ...], name: str) -> bool:
+        """Whether a script object's ``name`` comes from a builtin base that does not list it."""
+        cls = definer(chain, name)
+        if cls is None or is_script(cls):  # on no class: an instance attribute, or AttributeError
+            return False
+        return listing(cls, name)[0] is None
+
+    def attr(obj: Any, name: str, write: bool = False) -> Any:
+        """
+        The gate of every ``obj.name``: the value for a read, ``obj`` itself for
+        a write or delete (the script's statement then acts on it). Writes: only
+        the script's own classes and instances, never a dunder or a name it may
+        not read (``x.name += y`` reads it past this gate). Reads: by what
+        ``obj`` is, in the numbered order below; anything else is refused.
+        """
+        is_class = issubclass(type(obj), type)
+        owner = obj if is_class else type(obj)
+        own = is_script(owner)
+        dunder = DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) is not None
+        what = f"attribute {name!r} on {_class_name(owner)!r}"
+        chain = (*_mro(obj), *_mro(type(obj))) if is_class else _mro(owner)
+
+        if write:
+            if not own or dunder or hidden(chain, name):
+                _refuse(f"assigning {what}")
+            return obj
+
+        # 1. A dunder: a class's name, or one Python takes from a script class
+        if dunder:
+            if name == "__name__" and is_class:
+                return _class_name(obj)
+            source = definer(chain, name)
+            if not own or name in _AUTOMATIC_DUNDERS or source is None or not is_script(source):
+                _refuse(what)
+            return getattr(obj, name)
+
+        # 2. The script's own object: its own names; an inherited builtin's by the table
+        if own:
+            if hidden(chain, name):
+                _refuse(what)
+            return getattr(obj, name)
+
+        # 3. A class itself (str.upper, Cart.from_list), taken from the listed class
+        if is_class:
+            listed_by = listing(obj, name)[0]
+            if listed_by is not None:
+                return getattr(listed_by, name)
+
+        # 4. Any other object: its type's entries along the MRO, else the unknown-type names
+        base, has_entry = listing(type(obj), name)
+        if base is None:
+            if has_entry or name not in unknown:
+                _refuse(what)
+            base = type(obj)
+        for cls in _mro(base):  # bind from the listed class, never an instance override
+            if name in vars(cls):
+                raw = vars(cls)[name]
+                if hasattr(type(raw), "__get__"):
+                    return raw.__get__(obj, type(obj))
+                break
+        return getattr(obj, name)
+
+    def check_bases(name: str, bases: tuple[type, ...]) -> None:
+        for base in bases:
+            if not (any(base is t for t in base_types) or is_script(base)):
+                _refuse(f"a base of class {name!r}")
+
+    def build_class(func: Callable[..., Any], name: str, /, *bases: Any, **kwargs: Any) -> type:
+        """``__build_class__``: no metaclass, approved bases only, and the new class is the script's own."""
+        # A metaclass decides what comes back, possibly a class the script did not create
+        if "metaclass" in kwargs:
+            _refuse(f"a metaclass on class {name!r}")
+        check_bases(name, bases)
+        cls = builtins.__build_class__(func, name, *bases, **kwargs)
+        script[id(cls)] = cls
+        return cls
+
+    return attr, build_class, _make_type(check_bases)
+
+
+def _traced_tool_function(
+    tool_name: str, tool: AtomicInvokable, calls: list[Step],
+) -> Callable[..., Any]:
+    """
+    ``tool`` as a function that records each call, failed ones included, in
+    ``calls``. Once the run is over ``calls`` holds only ``None`` and a call
+    (from a returned function, say) records nothing.
+    """
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        envelope = error = None
+        try:
+            envelope = tool.invoke(tool._args_kwargs_to_dict(*args, **kwargs))
+        except Exception as e:
+            error = e
+        if not (calls and calls[0] is None):  # the run is over once it holds only None
+            calls.append(Step(
+                kind="tool", tool=tool_name, args=args, kwargs=kwargs,
+                output=envelope, error=error, status="failed" if error else "ran",
+            ))
+        if error is not None:
+            raise error
+        return envelope.result
+
+    return call
+
+
+def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """CPython's C code imports with an empty *list* as ``fromlist``; an import statement passes ``None`` or a tuple."""
+    if type(fromlist) is not list or fromlist:
+        raise ImportError(f"importing {name!r} is {SANDBOX_REFUSAL}")
+    return builtins.__import__(name, globals, locals, fromlist, level)
+
+
+def build_namespace(
+    sandbox: Sandbox,
+    *,
+    tools: Mapping[str, AtomicInvokable],
+    context: Mapping[str, Any],
+    stdout: io.StringIO,
+    stdout_limit: int | None,
+    calls: list[Step] | None,
+) -> dict[str, Any]:
+    """
+    The globals one script runs in: approved builtins and the gates under
+    ``__builtins__``, a copy of each context value (``best_effort_copy``, one memo per
+    script: an object that cannot be copied is shared, never the containers
+    around it) and each tool, callable as it is. ``print`` writes to
+    ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
+    ``calls`` collects tool calls, ``None`` for no tracing.
+    """
+
+    def script_print(*args: Any, **kwargs: Any) -> None:
+        kwargs.pop("file", None)
+        text = io.StringIO()
+        print(*args, file=text, **kwargs)
+        room = None if stdout_limit is None else max(stdout_limit - stdout.tell(), 0)
+        stdout.write(text.getvalue()[:room])
+
+    # 1. The builtins a script can see, plus what its compiled code calls
+    allowed = {name: getattr(builtins, name) for name in sandbox.builtins}
+    if "print" in allowed:
+        allowed["print"] = script_print
+    attr, build_class, script_type = _make_gates(sandbox)
+    if "type" in allowed:
+        allowed["type"] = script_type
+    allowed.update({ATTR_ALIAS: attr, "__build_class__": build_class, "__import__": _guarded_import})
+    namespace: dict[str, Any] = {"__builtins__": allowed, "__name__": "__main__"}
+
+    # 2. Context values, then tools
+    memo: dict[int, Any] = {}
+    for name, value in context.items():
+        namespace[name] = best_effort_copy(name, value, memo)
+    for name, tool in tools.items():
+        # an invokable is already callable; wrap it only to trace it
+        namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
+    return namespace
+
+
+class _Deadline:
+    """
+    Raises ``ScriptTimeoutError`` in script frames once ``seconds`` have passed
+    (``None``: no limit and no tracing). Only script lines are interrupted; a
+    tool call finishes first. ``tripped`` stays set if the script swallows it.
+    """
+
+    def __init__(self, seconds: float | None) -> None:
+        self.seconds = seconds
+        self.tripped = False
+
+    def __enter__(self) -> None:
+        if self.seconds is not None:
+            self._end = time.monotonic() + self.seconds
+            self._previous = sys.gettrace()
+            sys.settrace(self._trace)
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.seconds is not None:
+            sys.settrace(self._previous)
+
+    def _trace(self, frame: Any, event: str, arg: Any) -> Any:
+        if frame.f_code.co_filename != _FILENAME:
+            return None
+        if time.monotonic() > self._end:
+            self.tripped = True
+            raise ScriptTimeoutError
+        return self._trace
+
+
+def execute_script(
+    code: CodeType, namespace: dict[str, Any], timeout: float | None,
+) -> tuple[BaseException | None, int | None]:
+    """
+    Run a compiled script in the calling thread; return what stopped it
+    (``None``: it ran to the end) and the script line, if known. Errors that are
+    neither an ``Exception`` nor the timeout propagate.
+    """
+    deadline = _Deadline(timeout)
+    error: BaseException | None = None
+    try:
+        if code.co_flags & inspect.CO_COROUTINE:  # the script uses top-level await
+            async def run() -> None:
+                with deadline:  # installed in the thread that runs the script
+                    await eval(code, namespace)
+
+            run_coro_sync(run())
+        else:
+            with deadline:
+                eval(code, namespace)
+    except (Exception, ScriptTimeoutError) as e:
+        error = e
+
+    if deadline.tripped:
+        trace = error.__traceback__ if error is not None else None
+        error = ScriptTimeoutError(f"the script ran past its {timeout} second limit").with_traceback(trace)
+    line = None
+    if error is not None:
+        for frame, number in traceback.walk_tb(error.__traceback__):
+            if frame.f_code.co_filename == _FILENAME:
+                line = number
+    return error, line

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import ast
+import copy
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Optional
-
+from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import (
-    ATTR_CALL_ALIAS,
+    ATTR_ALIAS,
     CODE_FENCE_PATTERN,
     EMBEDDED_CODE_FENCE_PATTERN,
     DUNDER_ATTRIBUTE_PATTERN,
@@ -28,7 +28,9 @@ __all__ = [
     "extract_identifiers",
     "reject_unsupported_forms",
     "strip_code_fence",
-    "tool_identity",
+    "step_source",
+    "counts_as_call",
+    "is_attr_read",
     "build_usage_report",
     "resolve_statement_args",
     "check_call_bindings",
@@ -42,7 +44,7 @@ def extract_identifiers(
     Walk any ``ast.Name`` reference in ``source`` and return every referenced
     identifier, deduplicated in first-seen order (not a set: multiplicity
     isn't meaningful for a dependency list, but a list keeps a stable,
-    orderable contract). Used by ``PlanActAgent`` (``utils/script.py``) to
+    orderable contract). Used by the statement parser (``utils/script.py``) to
     find a statement's real dependencies from its parsed argument tree.
 
     Accepts a single parsed expression node, a step's ``kwargs`` dict, or a
@@ -78,10 +80,11 @@ def extract_identifiers(
 def strip_code_fence(raw_text: str) -> str:
     """
     Extract the code from a markdown code fence around generated text, if
-    present. ``PlanActAgent`` asks for its plan as a single fenced block;
-    this also tolerates a missing or one-sided fence and prose around the
-    block. Generic to any language tag (or none) on the opening fence line.
-    Used by ``PlanActAgent``'s statement parsing (``utils/script.py``).
+    present. ``PlanActAgent`` and ``CodeActAgent`` ask for a single fenced
+    block; this also tolerates a missing or one-sided fence and prose around
+    the block. Generic to any language tag (or none) on the opening fence line.
+    Used by the statement parser (``utils/script.py``) and
+    ``CodeActAgent``'s vet step.
 
     1. A fully matched pair wrapping the whole text (``CODE_FENCE_PATTERN``)
        -- its inner text is used as-is.
@@ -108,7 +111,7 @@ def strip_code_fence(raw_text: str) -> str:
 def evaluate_expr(node: ast.expr, namespace: dict[str, Any]) -> Any:
     """
     Evaluate one parsed expression node against a namespace, with no
-    builtins available. Used by ``PlanActAgent`` (``utils/script.py``, safe
+    builtins available. Used by the statement parser (``utils/script.py``, safe
     because every arg reaching this function is guaranteed Call-free by its
     hoisting rule) -- nothing reachable through ``namespace`` can itself be
     invoked.
@@ -133,28 +136,17 @@ def evaluate_expr(node: ast.expr, namespace: dict[str, Any]) -> Any:
 
 def reject_unsupported_forms(node: ast.expr) -> None:
     """
-    Walk ``node`` and raise on any of: a ternary (``ast.IfExp``) whose
-    either branch contains a ``Call``, an ``ast.Await`` anywhere, a
-    comprehension/lambda (``UNSUPPORTED_EXPR_LABELS``) anywhere, or an
-    ``ast.Attribute`` whose ``.attr`` matches ``DUNDER_ATTRIBUTE_PATTERN``
-    anywhere -- the exact set ``PlanActAgent`` (``utils/script.py``) needs.
+    Walk ``node`` and raise on any of: an ``ast.Await`` anywhere, a
+    conditional expression, comprehension or lambda
+    (``UNSUPPORTED_EXPR_LABELS``) anywhere, or an ``ast.Attribute`` whose
+    ``.attr`` matches ``DUNDER_ATTRIBUTE_PATTERN`` anywhere -- the exact set
+    the statement parser (``utils/script.py``) needs.
 
     Raises before any hoisting/unparsing proceeds -- every check here is
     unconditional over the whole tree passed in, at any depth, regardless
     of whether it actually contains the form being checked for.
     """
     for candidate in ast.walk(node):
-        if isinstance(candidate, ast.IfExp) and (
-            any(isinstance(n, ast.Call) for n in ast.walk(candidate.body))
-            or any(isinstance(n, ast.Call) for n in ast.walk(candidate.orelse))
-        ):
-            raise BlackboardParseError(
-                "a conditional expression's branches may not contain calls "
-                "(every call runs, so the untaken branch would still run): "
-                f"{ast.unparse(candidate)!r} -- compute the calls in separate "
-                "statements."
-            )
-
         if isinstance(candidate, ast.Await):
             raise BlackboardParseError(
                 "'await' is not available: "
@@ -177,34 +169,56 @@ def reject_unsupported_forms(node: ast.expr) -> None:
             )
 
 
-def tool_identity(step: Step) -> str:
-    """The real tool name of a tool step: the builtin name (``args[0]``) for
-    ``PY_BUILTIN_ALIAS``, the method name (``args[1]``) for
-    ``ATTR_CALL_ALIAS``, else ``step.tool``."""
-    if step.tool == PY_BUILTIN_ALIAS:
-        return step.args[0]
-    if step.tool == ATTR_CALL_ALIAS:
-        return step.args[1]
-    return step.tool
-
-
-def build_usage_report(statements: Iterable[Statement]) -> ToolUsageReport:
+def step_source(statement: Statement, step: Step) -> str:
     """
-    One ``ToolUsageRecord`` per distinct real tool identity among the tool
-    steps that ran or failed, in first-seen order across ``statements`` as
-    given. ``total_dispatched`` counts those steps and ``total_failed`` the
-    failed ones. Shared by ``ToolAgentRecord.usage_report()`` and each
-    family's ``result_payload_from_task``.
+    The source of ``step`` with every scratch name replaced, recursively, by
+    the source of the step that produced it -- what the model wrote, not the
+    parser's ``_SUB_n``. The statement's own (unnamed) step renders as its own
+    text, never as the statement's target.
+    """
+    produced = {s.name: ast.parse(s.text, mode="eval").body for s in statement.steps if s.name}
+
+    class _Expand(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.expr:
+            if node.id in produced:
+                return self.visit(copy.deepcopy(produced[node.id]))
+            return node
+
+    expanded = _Expand().visit(ast.parse(step.text, mode="eval").body)
+    return ast.unparse(expanded)
+
+
+def is_attr_read(step: Step) -> bool:
+    """Whether ``step`` is an attribute read (``obj.y``, not called): an
+    ``ATTR_ALIAS`` step with ``kwargs`` of ``None``."""
+    return step.tool == ATTR_ALIAS and step.kwargs is None
+
+
+def counts_as_call(step: Step) -> bool:
+    """Whether ``step`` is a registered-tool call for budget and usage
+    accounting: a ``tool`` step whose tool is not a sandbox sentinel. Builtin,
+    method and read steps run and stay in the record, but are not counted."""
+    return step.kind == "tool" and step.tool not in (PY_BUILTIN_ALIAS, ATTR_ALIAS)
+
+
+def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
+    """
+    One ``ToolUsageRecord`` per distinct registered tool among the counted
+    steps that ran or failed, in first-seen order across ``steps`` as given.
+    ``total_dispatched`` counts those steps and ``total_failed`` the failed
+    ones. A statement-level caller flattens ``statement.steps``; any trace of
+    ``Step``s feeds it the same way. Shared by
+    ``ToolStatementAgentRecord.usage_report()`` and the statement agents'
+    ``result_payload_from_task``.
     """
     counts: dict[str, int] = {}
     total_failed = 0
-    for statement in statements:
-        for step in statement.steps:
-            if step.kind != "tool" or step.status == "not_run":
-                continue
-            identity = tool_identity(step)
-            counts[identity] = counts.get(identity, 0) + 1
-            total_failed += step.status == "failed"
+    for step in steps:
+        if not counts_as_call(step) or step.status == "not_run":
+            continue
+        identity = step.tool
+        counts[identity] = counts.get(identity, 0) + 1
+        total_failed += step.status == "failed"
     by_tool = tuple(ToolUsageRecord(tool_name=name, call_count=n) for name, n in counts.items())
     return ToolUsageReport(
         by_tool=by_tool,
@@ -246,13 +260,14 @@ def resolve_statement_args(
             positional.append(resolve_one(entry))
 
     keyword: dict[str, Any] = {}
-    for name, value in step.kwargs.items():
+    step_kwargs = step.kwargs or {}
+    for name, value in step_kwargs.items():
         if name == KWARGS_UNPACK_KEY:
             continue
         keyword[name] = resolve_one(value)
 
-    if KWARGS_UNPACK_KEY in step.kwargs:
-        unpacked = resolve_one(step.kwargs[KWARGS_UNPACK_KEY])
+    if KWARGS_UNPACK_KEY in step_kwargs:
+        unpacked = resolve_one(step_kwargs[KWARGS_UNPACK_KEY])
         overlap = set(unpacked) & set(keyword)
         if overlap:
             raise TypeError(
@@ -265,7 +280,7 @@ def resolve_statement_args(
 
 def check_call_bindings(
     statements: Sequence[Statement],
-    toolbox: Mapping[str, AtomicInvokable],
+    tools: Mapping[str, AtomicInvokable],
 ) -> list[str]:
     """
     Dry bind: catch argument-shape mistakes at plan time. For each tool step
@@ -282,7 +297,7 @@ def check_call_bindings(
     issues: list[str] = []
     for statement in statements:
         for step in statement.steps:
-            if step.kind != "tool" or step.tool not in toolbox:
+            if step.kind != "tool" or step.tool not in tools:
                 continue
             if KWARGS_UNPACK_KEY in step.kwargs or any(
                 isinstance(arg, ast.Starred) for arg in step.args
@@ -290,11 +305,15 @@ def check_call_bindings(
                 continue
             try:
                 # framework-internal: the same positional/keyword binding as AtomicInvokable.__call__
-                toolbox[step.tool]._args_kwargs_to_dict(
+                tools[step.tool]._args_kwargs_to_dict(
                     *([None] * len(step.args)), **{key: None for key in step.kwargs}
                 )
             except TypeError as e:
-                label = step.name or statement.target or "(unassigned)"
+                label = (
+                    f"sub-step `{step_source(statement, step)}`"
+                    if step.name is not None
+                    else statement.target or "(unassigned)"
+                )
                 issues.append(
                     f"statement producing {label} calls {step.tool!r} with arguments "
                     f"that do not fit its signature: {e}"

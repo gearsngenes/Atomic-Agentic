@@ -39,8 +39,26 @@ def test_step_text_renders_each_step_shape():
     star = ast.Starred(value=ast.Name("xs", ast.Load()), ctx=ast.Load())
     assert _step(args=(star,), kwargs={"**": _src("kw")}).text == "add(*xs, **kw)"
     assert _step(tool="py_builtin", args=("len", _src("s"))).text == "len(s)"
-    assert _step(tool="attr_call", args=(_src("s"), "split", _src("','"))).text == "s.split(',')"
+    assert _step(tool="__attr__", args=(_src("s"), "split", _src("','"))).text == "s.split(',')"
     assert Step(kind="eval", args=(_src("a + 1"),)).text == "a + 1"
+    assert _step(tool="__attr__", args=(_src("x"), "y"), kwargs=None).text == "x.y"
+    assert _step(tool="__attr__", args=(_src("x"), "y")).text == "x.y()"
+
+
+def test_attribute_step_text_parenthesises_the_object_where_needed():
+    assert _step(tool="__attr__", args=(_src("1"), "real"), kwargs=None).text == "(1).real"
+    assert _step(tool="__attr__", args=(_src("a + b"), "real"), kwargs=None).text == "(a + b).real"
+    assert _step(tool="__attr__", args=(_src("_SUB_0 + _SUB_1"), "real"), kwargs=None).text == (
+        "(_SUB_0 + _SUB_1).real"
+    )
+    assert _step(tool="__attr__", args=(_src("a + b"), "strip", _src("1"))).text == "(a + b).strip(1)"
+    assert _step(tool="__attr__", args=(_src("x.y"), "m", _src("1"))).text == "x.y.m(1)"
+    assert _step(tool="__attr__", args=(_src("x"), "y"), kwargs=None).text == "x.y"
+
+
+def test_step_to_dict_tolerates_a_read_step():
+    d = _step(tool="__attr__", args=(_src("x"), "y"), kwargs=None).to_dict()
+    assert d["kwargs"] is None and d["text"] == "x.y"
 
 
 def test_step_and_statement_are_frozen():

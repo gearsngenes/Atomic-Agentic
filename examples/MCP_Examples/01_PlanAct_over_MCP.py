@@ -1,9 +1,11 @@
-"""05_mcp_planner_test.py
+"""01_PlanAct_over_MCP.py
 
-PlanActAgent planning against a local MCP server.
+PlanActAgent planning against a local MCP server: every tool the server
+exposes becomes a tool of the agent.
 
-Expected local MCP server location (URL):
-  http://localhost:8000/mcp
+Start the server first (``python sample_mcp_server.py`` in this folder), which
+serves http://localhost:8000/mcp. ``test_stdio.py``, ``test_sse.py`` and
+``test_http.py`` check each transport on its own.
 """
 from atomic_agentic.agents import PlanActAgent
 from atomic_agentic.mcp import MCPClientHub
@@ -22,7 +24,7 @@ planner = PlanActAgent(
 )
 
 # Register all tools from MCP server (bulk discover via a hub entry in the list).
-planner.toolbox.register_tools(
+planner.sandbox.register_tools(
     [MCPClientHub("http://localhost:8000/mcp", "streamable_http")]
 )
 

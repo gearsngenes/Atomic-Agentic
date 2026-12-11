@@ -52,13 +52,13 @@ def _planact(responses: list[str], **kwargs: Any) -> PlanActAgent:
     agent = PlanActAgent(
         name="tests", description=".", llm_engine=FakeLLMEngine(responses), **kwargs
     )
-    agent.toolbox.register_tool(_make_add())
+    agent.sandbox.register_tool(_make_add())
     return agent
 
 
 def _react(responses: list[str]) -> ReActAgent:
     agent = ReActAgent(name="tests", description=".", llm_engine=FakeLLMEngine(responses))
-    agent.toolbox.register_tool(_make_add())
+    agent.sandbox.register_tool(_make_add())
     return agent
 
 

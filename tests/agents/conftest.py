@@ -5,15 +5,19 @@ from typing import Any
 import json
 
 from atomic_agentic.agents.planact import PlanActAgent
+from atomic_agentic.agents.planask import PlanAskAgent
+from atomic_agentic.agents.selfask import SelfAskAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.thinking import ThinkingAgent
 from atomic_agentic.agents.toolagent import ToolAgent
+from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import ParamSpec
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
-from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask
+from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask, ToolStatementTask
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, ToolResult
 from ..fake_engines import FakeLLMEngine
 
@@ -85,7 +89,7 @@ def register_math_tools(agent: PlanActAgent | ReActAgent) -> dict[str, str]:
     """Register add/multiply/join_text/fail_tool and return their tool names --
     each is just the function's own __name__."""
     for tool in (add, multiply, join_text, fail_tool):
-        agent.toolbox.register_tool(tool)
+        agent.sandbox.register_tool(tool)
     return {"add": "add", "multiply": "multiply", "join_text": "join_text", "fail_tool": "fail_tool"}
 
 
@@ -278,12 +282,13 @@ def make_stub_thinker(
     )
 
 
-class StubToolAgent(ToolAgent):
-    """Test-only concrete ToolAgent: no engine call, completes in ``act`` with
-    the response ``"done"``. ``steps_text``/``directive_text`` feed the two
-    frame hooks; a test may reassign them between renders."""
+class _StubFamily:
+    """Shared stub body: no engine call, completes in ``act`` with the
+    response ``"done"``. ``steps_text``/``directive_text`` feed the two frame
+    hooks; a test may reassign them between renders. Listed first in each
+    stub's bases so its concrete hooks satisfy the abstract ones."""
 
-    _TASK_CLS = ToolAgentTask
+    _IS_CODEACT = False
     _REJECTION_NOTICE = "Stub rejected this draft:\n\n{issues}\n\nTry again."
 
     def __init__(
@@ -326,6 +331,18 @@ class StubToolAgent(ToolAgent):
         return self.directive_text
 
 
+class StubToolAgent(_StubFamily, ToolAgent):
+    """Test-only concrete ToolAgent (generic task class)."""
+
+    _TASK_CLS = ToolAgentTask
+
+
+class StubToolStatementAgent(_StubFamily, ToolStatementAgent):
+    """Test-only concrete ToolStatementAgent (statement task class)."""
+
+    _TASK_CLS = ToolStatementTask
+
+
 def make_stub_tool_agent(**overrides: Any) -> StubToolAgent:
     """name="tests", engine=FakeLLMEngine([]); any keyword
     (``record_enabled``, ``tools``, ``instructions``, ``steps_text``, ...)
@@ -337,3 +354,132 @@ def make_stub_tool_agent(**overrides: Any) -> StubToolAgent:
     }
     kwargs.update(overrides)
     return StubToolAgent(**kwargs)
+
+
+def make_stub_tool_statement_agent(**overrides: Any) -> StubToolStatementAgent:
+    """Same defaults as ``make_stub_tool_agent``, for the statement family."""
+    kwargs: dict[str, Any] = {
+        "name": "tests",
+        "description": "StubToolStatementAgent under test.",
+        "llm_engine": FakeLLMEngine([]),
+    }
+    kwargs.update(overrides)
+    return StubToolStatementAgent(**kwargs)
+
+
+ROLE = "You are a careful assistant."
+THINK = "Think hard."
+NO_FOLLOWUP = object()  # sentinel: leave "followup" out of a scripted reply
+
+
+def qa_step(response: Any, followup: Any = NO_FOLLOWUP) -> dict[str, Any]:
+    """One scripted ``SelfAskAgent`` engine result; ``followup`` may be ``None``."""
+    step: dict[str, Any] = {"response": response}
+    if followup is not NO_FOLLOWUP:
+        step["followup"] = followup
+    return step
+
+
+def make_planask_agent(
+    responses: list[Any] | None = None,
+    *,
+    questions: Any = ("Q1?", "Q2?"),
+    instructions: Any = ROLE,
+    thinking_instructions: Any = THINK,
+    record_enabled: bool = False,
+    cls: type[PlanAskAgent] = PlanAskAgent,
+    **kwargs: Any,
+) -> PlanAskAgent:
+    """name="tests", engine=FakeLLMEngine(responses); scripted responses are
+    consumed one per question, then the reply."""
+    return cls(
+        name="tests",
+        description="PlanAskAgent under test.",
+        llm_engine=FakeLLMEngine(responses if responses is not None else []),
+        questions_supplier=questions,
+        instructions=instructions,
+        thinking_instructions=thinking_instructions,
+        record_enabled=record_enabled,
+        **kwargs,
+    )
+
+
+def make_selfask_agent(
+    responses: list[Any] | None = None,
+    *,
+    opening_question: Any = "Open?",
+    thinking_rounds: int = 3,
+    stop_early: bool = False,
+    instructions: Any = ROLE,
+    thinking_instructions: Any = THINK,
+    record_enabled: bool = False,
+    cls: type[SelfAskAgent] = SelfAskAgent,
+    **kwargs: Any,
+) -> SelfAskAgent:
+    """As ``make_planask_agent``, for ``SelfAskAgent``."""
+    return cls(
+        name="tests",
+        description="SelfAskAgent under test.",
+        llm_engine=FakeLLMEngine(responses if responses is not None else []),
+        opening_question=opening_question,
+        instructions=instructions,
+        thinking_instructions=thinking_instructions,
+        thinking_rounds=thinking_rounds,
+        stop_early=stop_early,
+        record_enabled=record_enabled,
+        **kwargs,
+    )
+
+
+TASK_START = "==== USER TASK PROMPT [START] ===="
+TASK_END = "==== USER TASK PROMPT [END] ===="
+THOUGHTS_START = "==== THOUGHTS [START] ===="
+THOUGHTS_END = "==== THOUGHTS [END] ===="
+USER_THINKING_START = "==== USER-DEFINED THINKING INSTRUCTIONS [START] ===="
+USER_THINKING_END = "==== USER-DEFINED THINKING INSTRUCTIONS [END] ===="
+
+
+def wrap(prompt: str) -> str:
+    """The task block ``render_task`` builds for a prompt with no context."""
+    return f"{TASK_START}\n{prompt}\n{TASK_END}"
+
+
+class _SpyMixin:
+    """Keeps every task ``_thinking_done`` sees in ``self.tasks``."""
+
+    def _thinking_done(self, task: Any) -> bool:
+        self.tasks.append(task)
+        return super()._thinking_done(task)
+
+
+class SpyPlanAsk(_SpyMixin, PlanAskAgent):
+    pass
+
+
+class SpySelfAsk(_SpyMixin, SelfAskAgent):
+    pass
+
+
+def spy_planask_agent(responses: list[Any], **kwargs: Any) -> SpyPlanAsk:
+    agent = make_planask_agent(responses, cls=SpyPlanAsk, **kwargs)
+    agent.tasks = []
+    return agent
+
+
+def spy_selfask_agent(responses: list[Any], **kwargs: Any) -> SpySelfAsk:
+    agent = make_selfask_agent(responses, cls=SpySelfAsk, **kwargs)
+    agent.tasks = []
+    return agent
+
+
+def engine_calls(agent: Any) -> list[list[dict[str, str]]]:
+    return agent._llm_engine.calls
+
+
+def engine_structures(agent: Any) -> list[Any]:
+    """The ``output_structure`` each engine call was made with."""
+    return [p["output_structure"] for p in agent._llm_engine.payloads]
+
+
+def last_record(agent: Any) -> Any:
+    return agent.get_conversation().records[-1]

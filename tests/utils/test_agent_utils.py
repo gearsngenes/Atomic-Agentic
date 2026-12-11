@@ -4,15 +4,19 @@ import ast
 
 import pytest
 
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
+from atomic_agentic.exceptions import BlackboardParseError
+from atomic_agentic.constants.agents import ATTR_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import (
     build_usage_report,
+    counts_as_call,
     check_call_bindings,
     evaluate_expr,
+    is_attr_read,
+    reject_unsupported_forms,
     resolve_statement_args,
-    tool_identity,
+    step_source,
 )
 
 
@@ -84,28 +88,80 @@ class TestCheckCallBindings:
     def test_builtin_method_eval_and_unregistered_steps_are_skipped(self) -> None:
         statements = [
             _statement(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1), _const(2)), "a"),
-            _statement(_tool_step(ATTR_CALL_ALIAS, _name("x"), "m", _const(1)), "b"),
+            _statement(_tool_step(ATTR_ALIAS, _name("x"), "m", _const(1)), "b"),
             _statement(Step(kind="eval", args=(_const(1),)), "c"),
             _statement(_tool_step("not_registered", _const(1)), "d"),
         ]
 
         assert check_call_bindings(statements, _TOOLBOX) == []
 
-    def test_hoisted_step_is_labelled_by_its_scratch_name(self) -> None:
+    def test_hoisted_step_is_labelled_by_its_source(self) -> None:
         hoisted = _tool_step("add", _const(1), _const(2), _const(3), name="_SUB_0")
         own = _tool_step("add", _name("_SUB_0"))
         st = Statement(ordinal=0, source="", kind="assign", target="y", steps=(hoisted, own))
 
         issues = check_call_bindings([st], _TOOLBOX)
 
-        assert len(issues) == 1 and issues[0].startswith("statement producing _SUB_0 ")
+        assert len(issues) == 1 and issues[0].startswith("statement producing sub-step `add(1, 2, 3)` ")
 
 
-class TestToolIdentity:
-    def test_registered_builtin_and_method(self) -> None:
-        assert tool_identity(_tool_step("add")) == "add"
-        assert tool_identity(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))) == "len"
-        assert tool_identity(_tool_step(ATTR_CALL_ALIAS, _name("x"), "upper")) == "upper"
+class TestRejectUnsupportedForms:
+    @pytest.mark.parametrize("source", ["1 if a else 2", "f() if a else 2", "g(1 if a else 2)"])
+    def test_every_conditional_expression_is_rejected(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expressions are not supported"):
+            reject_unsupported_forms(ast.parse(source, mode="eval").body)
+
+    def test_and_or_pass(self) -> None:
+        reject_unsupported_forms(ast.parse("a and b or c", mode="eval").body)
+
+
+class TestStepSource:
+    @staticmethod
+    def _parsed(source: str) -> Statement:
+        from atomic_agentic.agents.sandbox import Sandbox
+        from atomic_agentic.utils.script import parse_statement
+
+        return parse_statement(source, Sandbox())
+
+    def test_nested_scratch_names_expand_recursively(self) -> None:
+        st = self._parsed("y = add(mul(2, 3), 4)")
+
+        assert [step_source(st, step) for step in st.steps] == ["mul(2, 3)", "add(mul(2, 3), 4)"]
+
+    def test_the_own_step_renders_as_itself_not_the_target(self) -> None:
+        st = self._parsed("y = f(g(h(1)))")
+
+        assert step_source(st, st.steps[-1]) == "f(g(h(1)))"
+
+    def test_read_chains_expand(self) -> None:
+        st = self._parsed("y = x.items.keys()")
+
+        assert [step_source(st, step) for step in st.steps] == ["x.items", "x.items.keys()"]
+
+    def test_operator_precedence_is_kept(self) -> None:
+        st = self._parsed("y = (a.items + b.keys).count(1)")
+
+        assert step_source(st, st.steps[-1]) == "(a.items + b.keys).count(1)"
+
+
+def _read_step() -> Step:
+    return Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None)
+
+
+class TestIsAttrRead:
+    def test_only_an_attr_step_with_no_kwargs_is_a_read(self) -> None:
+        assert is_attr_read(_read_step())
+        assert not is_attr_read(_tool_step(ATTR_ALIAS, _name("x"), "upper"))
+        assert not is_attr_read(_tool_step("add"))
+
+
+class TestCountsAsCall:
+    def test_only_registered_tool_steps_count(self) -> None:
+        assert counts_as_call(_tool_step("add"))
+        assert not counts_as_call(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1)))
+        assert not counts_as_call(_tool_step(ATTR_ALIAS, _name("x"), "upper"))
+        assert not counts_as_call(_read_step())
+        assert not counts_as_call(Step(kind="eval", args=(_const(1),)))
 
 
 def _ran(step: Step, status: str = "ran") -> Step:
@@ -114,25 +170,49 @@ def _ran(step: Step, status: str = "ran") -> Step:
 
 
 class TestBuildUsageReport:
-    def test_counts_ran_and_failed_tool_steps_by_real_identity(self) -> None:
+    def test_counts_ran_and_failed_registered_tool_steps_only(self) -> None:
         sts = [
             _statement(_ran(_tool_step("add")), "a", 0),
             _statement(_ran(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))), "b", 1),
+            _statement(_ran(_tool_step(ATTR_ALIAS, _name("x"), "upper")), "m", 5),
             _statement(_ran(_tool_step("add"), "failed"), "c", 2),
             _statement(Step(kind="eval", args=(_const(1),), status="ran"), "d", 3),
             _statement(_tool_step("add"), "e", 4),
         ]
 
-        report = build_usage_report(sts)
+        report = build_usage_report([step for st in sts for step in st.steps])
 
-        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2), ("len", 1)]
-        assert report.total_dispatched == 3
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2)]
+        assert report.total_dispatched == 2
         assert report.total_failed == 1
+
+    def test_a_read_step_is_ignored(self) -> None:
+        steps = [_ran(_tool_step("add")), _ran(_read_step()), _ran(_read_step(), "failed")]
+
+        report = build_usage_report(steps)
+
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 1)]
+        assert report.total_dispatched == 1 and report.total_failed == 0
 
     def test_empty_is_an_empty_report(self) -> None:
         report = build_usage_report([])
 
         assert report.by_tool == () and report.total_dispatched == 0 and report.total_failed == 0
+
+    def test_bare_step_list_needs_no_statement(self) -> None:
+        steps = [
+            _ran(_tool_step("add")),
+            _ran(_tool_step(PY_BUILTIN_ALIAS, "len", _const(1))),
+            _ran(_tool_step("add"), "failed"),
+            Step(kind="eval", args=(_const(1),), status="ran"),
+            _tool_step("add"),
+        ]
+
+        report = build_usage_report(steps)
+
+        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2)]
+        assert report.total_dispatched == 2
+        assert report.total_failed == 1
 
 
 class TestResolveStatementArgs:

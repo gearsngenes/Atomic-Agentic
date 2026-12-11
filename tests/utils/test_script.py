@@ -4,21 +4,37 @@ import ast
 
 import pytest
 
-from atomic_agentic.agents.tools import builtin_call_tool
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.agents.statement_gates import make_attr_gate, make_builtin_gate
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
+from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import extract_identifiers
 from atomic_agentic.utils.script import (
+    attr_name_possible,
     check_script_tool_name,
     dispatch_inputs,
-    parse_first_statement,
-    parse_generation,
-    parse_statement,
+    is_script_reserved_name,
+    parse_first_statement as _parse_first_statement,
+    parse_generation as _parse_generation,
+    parse_statement as _parse_statement,
     script_context_clashes,
+    script_reserved_context_names,
     validate_references,
 )
+
+
+def parse_statement(source: str, profile=Sandbox(), **kw):
+    return _parse_statement(source, profile, **kw)
+
+
+def parse_first_statement(raw_text: str, profile=Sandbox(), **kw):
+    return _parse_first_statement(raw_text, profile, **kw)
+
+
+def parse_generation(raw_text: str, profile=Sandbox(), **kw):
+    return _parse_generation(raw_text, profile, **kw)
 
 
 def _name(identifier: str) -> ast.Name:
@@ -62,13 +78,44 @@ class TestParseStatementAssignment:
         with pytest.raises(BlackboardParseError):
             parse_statement(statement)
 
-    def test_reserved_sub_name_prefix_on_target_raises(self) -> None:
+    @pytest.mark.parametrize(
+        "source",
+        ["_SUB_0 = 1", "y = _SUB_0", "y = f(_SUB_0)", "y = _SUB_0.upper()", "_SUB_0(1)",
+         "return _SUB_1"],
+    )
+    def test_sub_name_anywhere_in_a_statement_raises(self, source: str) -> None:
         with pytest.raises(BlackboardParseError, match="_SUB_"):
-            parse_statement("_SUB_0 = 1")
+            parse_statement(source)
+
+    def test_sub_prefixed_attribute_name_is_not_a_name(self) -> None:
+        # an attribute is not an ast.Name; the by-name sandbox preflight handles it
+        with pytest.raises(BlackboardParseError, match="sandbox|not"):
+            parse_statement("y = x._SUB_0")
 
     def test_reserved_task_result_prefix_on_target_raises(self) -> None:
         with pytest.raises(BlackboardParseError, match="task_result_"):
             parse_statement("task_result_0 = 1")
+
+    @pytest.mark.parametrize("target", ["__attr__", "py_builtin", "len", "open"])
+    def test_reserved_name_on_target_raises(self, target: str) -> None:
+        with pytest.raises(BlackboardParseError, match="reserved"):
+            parse_statement(f"{target} = 1")
+
+    @pytest.mark.parametrize("target", ["_x", "__random_name__"])
+    def test_non_reserved_target_parses(self, target: str) -> None:
+        assert parse_statement(f"{target} = 1").target == target
+
+    @pytest.mark.parametrize(
+        "source",
+        ["y = __attr__('abc', 'upper')", "y = py_builtin('len', 'abc')", "__attr__(1, 'x')"],
+    )
+    def test_calling_a_sentinel_from_source_raises(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="reserved by the framework"):
+            parse_statement(source)
+
+    @pytest.mark.parametrize("source", ["y = len('abc')", "y = 'abc'.upper()", "y = inner(1)"])
+    def test_ordinary_calls_still_parse(self, source: str) -> None:
+        assert parse_statement(source).target == "y"
 
     def test_constant_expression_that_fails_to_evaluate_raises(self) -> None:
         with pytest.raises(BlackboardParseError) as exc_info:
@@ -175,7 +222,7 @@ class TestParseStatementAttributeCalls:
     def test_attribute_call_shape(self) -> None:
         step = _own(parse_statement("y = obj.get(1)"))
 
-        assert step.tool == ATTR_CALL_ALIAS
+        assert step.tool == ATTR_ALIAS
         obj_expr, method_name, *rest = step.args
         assert isinstance(obj_expr, ast.Name) and obj_expr.id == "obj"
         assert method_name == "get"
@@ -184,26 +231,31 @@ class TestParseStatementAttributeCalls:
     def test_attribute_call_keyword_argument_stored_plainly(self) -> None:
         step = _own(parse_statement("y = obj.get(x=1)"))
 
-        assert step.tool == ATTR_CALL_ALIAS and step.kwargs["x"].value == 1
+        assert step.tool == ATTR_ALIAS and step.kwargs["x"].value == 1
 
-    def test_call_free_object_chain_passes_through_unchanged(self) -> None:
-        statement = parse_statement("y = obj.attr.get(1)")
-
-        assert len(statement.steps) == 1
-        assert ast.unparse(_own(statement).args[0]) == "obj.attr"
-
-    def test_embedded_call_in_object_position_is_hoisted(self) -> None:
-        statement = parse_statement("y = obj.strip().attr.get(1)")
+    def test_object_chain_reads_are_hoisted_as_read_steps(self) -> None:
+        statement = parse_statement("y = obj.items.get(1)")
 
         assert len(statement.steps) == 2
-        hoisted, own = statement.steps
-        assert hoisted.name == "_SUB_0" and hoisted.tool == ATTR_CALL_ALIAS
-        assert own.tool == ATTR_CALL_ALIAS
-        assert ast.unparse(own.args[0]) == "_SUB_0.attr"
+        read, own = statement.steps
+        assert read.name == "_SUB_0" and read.tool == ATTR_ALIAS and read.kwargs is None
+        assert ast.unparse(read.args[0]) == "obj" and read.args[1] == "items"
+        assert ast.unparse(own.args[0]) == "_SUB_0"
+
+    def test_embedded_call_in_object_position_is_hoisted(self) -> None:
+        statement = parse_statement("y = obj.strip().items.get(1)")
+
+        assert len(statement.steps) == 3
+        hoisted, read, own = statement.steps
+        assert hoisted.name == "_SUB_1" and hoisted.tool == ATTR_ALIAS and hoisted.kwargs == {}
+        assert read.name == "_SUB_0" and read.kwargs is None
+        assert ast.unparse(read.args[0]) == "_SUB_1" and read.args[1] == "items"
+        assert own.tool == ATTR_ALIAS
+        assert ast.unparse(own.args[0]) == "_SUB_0"
 
     @pytest.mark.parametrize("method", ["format", "format_map", "ljust", "encode", "no_such_method"])
     def test_method_in_no_permitted_class_raises_at_parse_time(self, method: str) -> None:
-        with pytest.raises(BlackboardParseError, match="not an allowed method call"):
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
             parse_statement(f"y = obj.{method}(1)")
 
     def test_dunder_method_call_raises(self) -> None:
@@ -218,6 +270,63 @@ class TestParseStatementAttributeCalls:
         with pytest.raises(BlackboardParseError, match="dunder"):
             parse_statement("y = obj.__class__.attr")
 
+    def test_unknown_attribute_read_is_rejected_at_parse_time(self) -> None:
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+            parse_statement("y = obj.nope")
+
+    def test_constant_read_object_that_fails_to_evaluate_raises(self) -> None:
+        with pytest.raises(BlackboardParseError, match="attribute read's object"):
+            parse_statement("y = (1/0).upper")
+
+
+def _sandbox(*, unknown=(), **kwargs) -> Sandbox:
+    """A statement sandbox at the given levels, with names added to the unknown-type box."""
+    box = Sandbox(**kwargs)
+    if unknown:
+        box.allow(None, accessors=unknown)
+    return box
+
+
+class TestParseStatementAttributeReads:
+    PROFILE = _sandbox(unknown=["a", "b"])
+
+    def _parse(self, text: str) -> Statement:
+        return parse_statement(text, self.PROFILE)
+
+    def test_read_in_an_expression_becomes_a_read_step_and_an_eval(self) -> None:
+        statement = self._parse("y = x.a + 1")
+
+        read, own = statement.steps
+        assert read.tool == ATTR_ALIAS and read.name == "_SUB_0" and read.kwargs is None
+        assert read.args[1] == "a" and own.kind == "eval"
+        assert ast.unparse(own.args[0]) == "_SUB_0 + 1"
+
+    def test_read_chain_then_call_orders_the_steps(self) -> None:
+        statement = self._parse("y = x.a.b.upper(1)")
+
+        first, second, call = statement.steps
+        # names are claimed outermost-first (as for nested calls); step order is execution order
+        assert (first.name, first.args[1]) == ("_SUB_1", "a")
+        assert (second.name, second.args[1]) == ("_SUB_0", "b")
+        assert ast.unparse(second.args[0]) == "_SUB_1"
+        assert call.kwargs == {} and ast.unparse(call.args[0]) == "_SUB_0"
+
+    def test_read_as_a_call_argument_is_hoisted(self) -> None:
+        statement = self._parse("y = f(x.a)")
+
+        read, own = statement.steps
+        assert read.name == "_SUB_0" and ast.unparse(own.args[0]) == "_SUB_0"
+
+    def test_read_inside_an_fstring_and_a_subscript_is_hoisted(self) -> None:
+        in_fstring = self._parse('y = f"{x.a}"')
+        in_subscript = self._parse("y = d[x.a]")
+
+        assert len(in_fstring.steps) == 2 and len(in_subscript.steps) == 2
+        assert in_subscript.steps[0].args[1] == "a"
+
+    def test_a_calls_own_callee_is_not_hoisted_as_a_read(self) -> None:
+        assert len(self._parse("y = x.upper()").steps) == 1
+
     def test_constant_object_expression_that_fails_to_evaluate_raises(self) -> None:
         with pytest.raises(BlackboardParseError) as exc_info:
             parse_statement("y = (1/0).to_bytes(2, 'big')")
@@ -225,7 +334,24 @@ class TestParseStatementAttributeCalls:
         assert isinstance(exc_info.value.__cause__, ZeroDivisionError)
 
     def test_dependency_bearing_object_expression_is_not_dry_evaluated(self) -> None:
-        assert _own(parse_statement("y = obj.get(1)")).tool == ATTR_CALL_ALIAS
+        assert _own(parse_statement("y = obj.get(1)")).tool == ATTR_ALIAS
+
+
+class TestKeywordHoistOrder:
+    def test_keyword_calls_hoist_after_receiver_and_positionals(self) -> None:
+        statement = parse_statement("y = 1 + o.get(q.strip(), default=r.strip())")
+
+        tools = [(s.args[1] if s.tool == ATTR_ALIAS else s.tool) for s in statement.steps]
+        assert tools == ["strip", "strip", "get", None]
+        assert statement.steps[0].args[0].id == "q"
+        assert statement.steps[1].args[0].id == "r"
+
+    def test_nested_call_keyword_order(self) -> None:
+        statement = parse_statement("y = f(q.strip(), k=r.strip())")
+
+        first, second, own = statement.steps
+        assert first.args[0].id == "q" and second.args[0].id == "r"
+        assert own.tool == "f" and "k" in own.kwargs
 
 
 class TestParseStatementRejectedForms:
@@ -241,16 +367,16 @@ class TestParseStatementRejectedForms:
         with pytest.raises(BlackboardParseError, match="conditional expression"):
             parse_statement("y = f() if True else g()")
 
-    def test_ternary_with_no_call_anywhere_is_legal(self) -> None:
-        step = _own(parse_statement("y = 1 if flag else 2"))
+    def test_ternary_with_no_call_anywhere_raises(self) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expressions are not supported"):
+            parse_statement("y = 1 if flag else 2")
 
-        assert step.kind == "eval" and isinstance(step.args[0], ast.IfExp)
+    def test_ternary_call_only_in_condition_raises(self) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expression"):
+            parse_statement("y = 1 if cond() else 2")
 
-    def test_ternary_call_only_in_condition_is_legal_and_hoisted(self) -> None:
-        statement = parse_statement("y = 1 if cond() else 2")
-
-        assert len(statement.steps) == 2
-        assert statement.steps[0].name == "_SUB_0" and statement.steps[0].tool == "cond"
+    def test_and_or_still_parse(self) -> None:
+        assert parse_statement("y = a and b or c").target == "y"
 
     def test_await_in_assignment_raises(self) -> None:
         with pytest.raises(BlackboardParseError, match="await"):
@@ -315,10 +441,15 @@ class TestParseFirstStatement:
         with pytest.raises(BlackboardParseError, match="no statement"):
             parse_first_statement('"just a note"')
 
-    @pytest.mark.parametrize("text", ["x = a or b", "x = 1 if a else 2"])
-    def test_boolop_and_ternary_are_rejected(self, text: str) -> None:
-        with pytest.raises(BlackboardParseError):
-            parse_first_statement(text)
+    def test_boolop_hoists_every_call(self) -> None:
+        statement, _ = parse_first_statement("x = f() or g()")
+
+        assert [s.tool for s in statement.steps[:2]] == ["f", "g"]
+
+    @pytest.mark.parametrize("source", ["x = 1 if a else 2", "x = 1 if a else g()"])
+    def test_every_ternary_is_rejected(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="conditional expression"):
+            parse_first_statement(source)
 
     def test_fence_is_stripped(self) -> None:
         statement, _ = parse_first_statement("```python\nx = add(1, 2)\n```")
@@ -458,9 +589,10 @@ class TestDispatchInputs:
 
     def test_builtin_step_packs_the_real_arguments(self) -> None:
         step = Step(kind="tool", tool=PY_BUILTIN_ALIAS)
+        gate = make_builtin_gate(Sandbox())
 
-        assert dispatch_inputs(step, builtin_call_tool, ["len", [1]], {}) == (
-            builtin_call_tool._args_kwargs_to_dict("len", ([1],), {})
+        assert dispatch_inputs(step, gate, ["len", [1]], {}) == (
+            gate._args_kwargs_to_dict("len", ([1],), {})
         )
 
 
@@ -468,17 +600,43 @@ class TestToolNameAndContextChecks:
     def test_registrable_name_passes(self) -> None:
         check_script_tool_name("add")
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_CALL_ALIAS, "len"])
-    def test_sentinel_and_builtin_names_are_rejected(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError):
+    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS])
+    def test_framework_names_are_rejected_as_tool_names(self, name: str) -> None:
+        with pytest.raises(ToolRegistrationError, match="reserved for the framework"):
+            check_script_tool_name(name)
+
+    @pytest.mark.parametrize("name", ["len", "open", "input", "ValueError", "__import__"])
+    def test_real_builtins_are_rejected_as_tool_names(self, name: str) -> None:
+        with pytest.raises(ToolRegistrationError, match="real Python builtin"):
             check_script_tool_name(name)
 
     def test_context_clashes_name_only_tool_ids(self) -> None:
         assert script_context_clashes(["class", "add", "ok"], {"add"}) == ["add"]
 
-    @pytest.mark.parametrize("name", ["state", "_x", "__x__"])
-    def test_state_and_underscore_names_pass(self, name: str) -> None:
+    @pytest.mark.parametrize("name", ["state", "_x", "_tmp", "__x__", "__random_name__"])
+    def test_state_underscore_and_other_dunder_names_pass(self, name: str) -> None:
         check_script_tool_name(name)
+
+    @pytest.mark.parametrize(
+        "name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "open", "__import__"]
+    )
+    def test_reserved_names(self, name: str) -> None:
+        assert is_script_reserved_name(name)
+
+    @pytest.mark.parametrize("name", ["x", "_x", "__x__", "state", "task_result_1"])
+    def test_non_reserved_names(self, name: str) -> None:
+        assert not is_script_reserved_name(name)
+
+    def test_reserved_context_names_cover_framework_builtin_and_sub_names(self) -> None:
+        names = ["ok", "_x", "attr_call", "__attr__", "len", "id", "_SUB_0", "__x__"]
+        assert script_reserved_context_names(names) == ["_SUB_0", "__attr__", "id", "len"]
+
+    def test_sub_prefix_is_reserved(self) -> None:
+        assert is_script_reserved_name("_SUB_3")
+
+    def test_a_sub_prefixed_tool_name_is_rejected(self) -> None:
+        with pytest.raises(ToolRegistrationError, match="_SUB_"):
+            check_script_tool_name("_SUB_x")
 
 
 def _stmt(kind: str, target, *steps: Step) -> Statement:
@@ -545,15 +703,15 @@ class TestValidateReferences:
     def test_disallowed_builtin_is_reported_specifically(self) -> None:
         issues = _issues([_stmt("assign", "y", Step(kind="tool", tool="eval"))])
 
-        assert len(issues) == 1 and "not an allowed builtin" in issues[0]
+        assert len(issues) == 1 and "not in the currently available sandbox" in issues[0]
 
-    def test_builtin_and_method_steps_are_not_checked_against_the_toolbox(self) -> None:
+    def test_builtin_and_method_steps_are_not_checked_against_the_sandbox(self) -> None:
         st = _stmt("assign", "y", Step(kind="tool", tool=PY_BUILTIN_ALIAS, args=("len", _const(1))))
 
         assert _issues([st]) == []
 
     def test_registered_tool_name_used_as_a_value_is_rejected(self) -> None:
-        step = Step(kind="tool", tool=ATTR_CALL_ALIAS, args=(_name("sometool"), "attr"))
+        step = Step(kind="tool", tool=ATTR_ALIAS, args=(_name("sometool"), "attr"), kwargs={})
 
         issues = _issues([_stmt("assign", "y", step)], tools={"sometool"})
 
@@ -578,42 +736,134 @@ class TestValidateReferences:
         assert "(unassigned)" in issues[0]
 
 
-class TestValidateReferencesMutatorsOnReadonly:
+class TestValidateReferencesOnReadonlyNames:
     @staticmethod
     def _check(script: str, readonly: frozenset[str] = frozenset({"ro"})) -> list[str]:
         return validate_references(
             parse_generation(script), frozenset(), frozenset({"ro", "rw"}) | readonly, readonly,
         )
 
-    def test_direct_mutator_on_a_readonly_name_is_flagged(self) -> None:
-        issues = self._check("ro.append(1)")
+    def test_a_mutator_call_or_read_on_a_readonly_name_is_accepted(self) -> None:
+        # a task works on copies, so only an assignment to a readonly name is refused
+        for script in ("ro.append(1)", "f = ro.append", "a = ro\na.append(1)", "ro.items.append(1)"):
+            assert self._check(script) == [], script
 
-        assert any("mutating method 'append'" in i and "'ro'" in i for i in issues)
+    def test_assigning_to_a_readonly_name_is_still_flagged(self) -> None:
+        issues = self._check("ro = 1")
 
-    def test_mutator_on_an_attribute_chain_of_a_readonly_name_is_flagged(self) -> None:
-        assert any("mutating method" in i for i in self._check("ro.items.append(1)"))
+        assert any("assigns to 'ro', a readonly variable" in i for i in issues)
 
-    def test_non_mutating_methods_and_writable_names_pass(self) -> None:
-        issues = self._check("a = ro.get(1)\nb = ro.copy()\nrw.append(1)")
+    def test_hoisted_step_label_is_the_source(self) -> None:
+        statement = parse_statement("y = unknown(1) + 2")
 
-        assert all("mutating" not in i for i in issues)
+        issues = validate_references([statement], frozenset(), frozenset(), frozenset())
 
-    def test_alias_by_assignment_is_protected(self) -> None:
-        issues = self._check("a = ro\na.append(1)")
+        assert any("sub-step `unknown(1)` calls unregistered tool" in i for i in issues)
+        assert all("_SUB_" not in i for i in issues)
 
-        assert any("mutating method 'append'" in i and "'a'" in i for i in issues)
+    def test_own_step_label_stays_the_target(self) -> None:
+        issues = validate_references(
+            [parse_statement("y = unknown(1)")], frozenset(), frozenset(), frozenset(),
+        )
 
-    def test_reassigning_an_alias_to_a_new_value_clears_protection(self) -> None:
-        issues = self._check("a = ro\na = [1]\na.append(2)")
+        assert any(i.startswith("statement producing y calls") for i in issues)
 
-        assert all("mutating" not in i for i in issues)
 
-    def test_alias_by_get_is_protected(self) -> None:
-        issues = self._check("v = ro.get(0)\nv.append(1)")
+class TestParserReadsSandbox:
+    def test_a_builtin_outside_the_level_parses_as_a_plain_tool_call(self) -> None:
+        box = _sandbox(builtin_level="none")
 
-        assert any("mutating method" in i and "'v'" in i for i in issues)
+        assert _own(parse_statement("n = len(s)", box)).tool == "len"
+        assert _own(parse_statement("n = len(s)")).tool == PY_BUILTIN_ALIAS
 
-    def test_copy_and_new_builtin_objects_are_not_protected(self) -> None:
-        for setup in ("c = ro.copy()", "c = list(ro)", "c = ro.split(',')"):
-            issues = self._check(setup + "\nc.append(1)")
-            assert all("mutating" not in i for i in issues), setup
+    def test_a_builtin_of_a_higher_level_parses_as_a_builtin_step(self) -> None:
+        box = _sandbox(builtin_level="file")
+
+        step = _own(parse_statement("v = open(x)", box))
+
+        assert step.tool == PY_BUILTIN_ALIAS and step.args[0] == "open"
+        assert _own(parse_statement("v = open(x)")).tool == "open"
+
+    def test_a_method_added_for_the_unknown_box_passes_the_preflight(self) -> None:
+        box = _sandbox(unknown=["zfill"])
+
+        assert _own(parse_statement("z = s.zfill(5)", box)).tool == ATTR_ALIAS
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+            parse_statement("z = s.zfill(5)")
+
+    def test_a_method_in_the_unknown_box_passes_and_an_unlisted_one_does_not(self) -> None:
+        box = _sandbox(unknown=["status"])
+
+        assert _own(parse_statement("z = r.status()", box)).tool == ATTR_ALIAS
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+            parse_statement("z = r.other()", box)
+
+    def test_an_attr_level_of_none_leaves_only_the_unknown_box(self) -> None:
+        box = _sandbox(attr_level="none")
+
+        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+            parse_statement("z = s.upper()", box)
+
+    def test_the_sandbox_reaches_a_nested_call(self) -> None:
+        box = _sandbox(builtin_level="none", unknown=["zfill"])
+
+        statement = parse_statement("n = add(len(s), s.zfill(3))", box)
+
+        tools = [step.tool for step in statement.steps]
+        assert tools == ["len", ATTR_ALIAS, "add"]
+
+    def test_the_sandbox_reaches_first_statement_and_generation(self) -> None:
+        box = _sandbox(unknown=["zfill"])
+
+        first, _ = parse_first_statement("z = s.zfill(5)", box)
+        statements = parse_generation("a = s.zfill(5)\nreturn a", box)
+
+        assert _own(first).tool == ATTR_ALIAS
+        assert _own(statements[0]).tool == ATTR_ALIAS
+        with pytest.raises(BlackboardParseError, match="zfill"):
+            parse_generation("a = s.zfill(5)")
+
+    def test_a_dunder_method_is_still_rejected(self) -> None:
+        box = _sandbox(unknown=["status"])
+
+        with pytest.raises(BlackboardParseError, match="dunder"):
+            parse_statement("z = s.__len__()", box)
+
+
+class TestAttrNamePossible:
+    def test_a_table_name_is_possible(self) -> None:
+        assert attr_name_possible("upper", Sandbox())
+
+    def test_a_box_name_is_possible(self) -> None:
+        profile = _sandbox(unknown=["zzbox"])
+
+        assert attr_name_possible("zzbox", profile)
+        assert not attr_name_possible("zzbox", Sandbox())
+
+    def test_an_unknown_name_is_not_possible(self) -> None:
+        assert not attr_name_possible("definitely_not_a_method", Sandbox())
+
+    def test_the_method_call_parse_message_is_unchanged(self) -> None:
+        with pytest.raises(BlackboardParseError, match="method 'nope' is not in the currently available sandbox"):
+            _parse_statement("y = x.nope()", Sandbox())
+
+
+class TestValidateReferencesReadSentinel:
+    def test_a_read_step_is_not_an_unregistered_tool(self) -> None:
+        st = _stmt("assign", "y", Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None))
+
+        assert _issues([st], context={"x"}) == []
+
+
+class TestDispatchInputsForAttrSteps:
+    def test_read_binds_object_and_name_and_a_call_packs_its_arguments(self) -> None:
+        from atomic_agentic.utils.script import dispatch_inputs
+
+        gate = make_attr_gate(Sandbox())
+        read = Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None)
+        call = Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "upper"), kwargs={})
+
+        assert dispatch_inputs(read, gate, ["abc", "upper"], {}) == {"obj": "abc", "attr_name": "upper"}
+        assert dispatch_inputs(call, gate, ["abc", "zfill", 5], {}) == {
+            "obj": "abc", "attr_name": "zfill", "args": (5,), "kwargs": {},
+        }

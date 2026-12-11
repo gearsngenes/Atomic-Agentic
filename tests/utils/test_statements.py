@@ -6,13 +6,16 @@ Uses a scripted tool set (plain ``Tool``s over small functions); no model calls.
 from __future__ import annotations
 
 import asyncio
+import ast
 
 import pytest
 
-from atomic_agentic.agents.tools import attr_call_tool, builtin_call_tool
-from atomic_agentic.constants.agents import ATTR_CALL_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
+from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import (
     async_run_statement,
@@ -55,16 +58,18 @@ TOOLBOX = {
 }
 
 
-TOOLS = {**TOOLBOX, PY_BUILTIN_ALIAS: builtin_call_tool, ATTR_CALL_ALIAS: attr_call_tool}
+BOX = Sandbox(list(TOOLBOX.values()))
+
+TOOLS = {**TOOLBOX, **{k: v for k, v in Sandbox().dispatch_tools.items() if k in (PY_BUILTIN_ALIAS, ATTR_ALIAS)}}
 
 
 def one(text: str):
-    statements, _ = compile_statements(text, limit=1)
+    statements, _ = compile_statements(text, Sandbox(), limit=1)
     return statements[0]
 
 
 def plan(text: str):
-    statements, _ = compile_statements(text, limit=None)
+    statements, _ = compile_statements(text, Sandbox(), limit=None)
     return statements
 
 
@@ -99,32 +104,39 @@ def test_kinds_and_targets():
 
 def test_builtin_and_method_calls_are_tool_steps():
     assert one("n = len(s)").steps[-1].tool == PY_BUILTIN_ALIAS
-    assert one("u = s.upper()").steps[-1].tool == ATTR_CALL_ALIAS
+    assert one("u = s.upper()").steps[-1].tool == ATTR_ALIAS
 
 
 def test_limit_one_keeps_the_first_statement_and_counts_dropped():
-    statements, dropped = compile_statements("a = add(1, 2)\nb = add(3, 4)\nreturn b", limit=1)
+    statements, dropped = compile_statements("a = add(1, 2)\nb = add(3, 4)\nreturn b", Sandbox(), limit=1)
     assert len(statements) == 1 and statements[0].source == "a = add(1, 2)"
     assert dropped == 2
 
 
 def test_plan_mode_keeps_every_statement_with_its_source_and_ordinal():
-    statements, dropped = compile_statements("a = add(1, 2)\nb = add(a, 4)\nreturn b", limit=None, start_ordinal=5)
+    statements, dropped = compile_statements("a = add(1, 2)\nb = add(a, 4)\nreturn b", Sandbox(), limit=None, start_ordinal=5)
     assert dropped == 0
     assert [s.ordinal for s in statements] == [5, 6, 7]
     assert [s.source for s in statements] == ["a = add(1, 2)", "b = add(a, 4)", "return b"]
 
 
+@pytest.mark.parametrize("limit", [1, None])
+def test_the_sandbox_reaches_the_parser(limit):
+    narrowed = Sandbox(builtin_level="none")
+    statements, _ = compile_statements("n = len(s)", narrowed, limit=limit)
+    assert statements[0].steps[-1].tool == "len"
+
+
 def test_parse_errors_raise():
     with pytest.raises(BlackboardParseError):
-        compile_statements("for x in y: pass", limit=1)
+        compile_statements("for x in y: pass", Sandbox(), limit=1)
     with pytest.raises(BlackboardParseError):
-        compile_statements("x = a or b", limit=1)
+        compile_statements("x = a.nope", Sandbox(), limit=1)
 
 
 def test_bad_limit_raises():
     with pytest.raises(ValueError):
-        compile_statements("x = 1", limit=2)
+        compile_statements("x = 1", Sandbox(), limit=2)
 
 
 # ----------------------------------------------------------------------- #
@@ -132,7 +144,7 @@ def test_bad_limit_raises():
 # ----------------------------------------------------------------------- #
 def check(text: str, context=(), readonly=(), budget=None):
     return check_statements(
-        plan(text), TOOLBOX, frozenset(context), frozenset(readonly), budget,
+        plan(text), BOX, frozenset(context), frozenset(readonly), budget,
     )
 
 
@@ -267,11 +279,11 @@ def test_check_statements_budget_counts_planned_calls():
     sts = plan("a = x + 1\nb = y + 1")
     names = frozenset({"x", "y"})
     # Plain assignments spend nothing.
-    assert check_statements(sts, {}, names, frozenset(), 0) == []
+    assert check_statements(sts, Sandbox(), names, frozenset(), 0) == []
     calls = plan("a = add(1, 2)\nb = add(a, 3)")
-    over = check_statements(calls, TOOLBOX, frozenset(), frozenset(), 1)
+    over = check_statements(calls, BOX, frozenset(), frozenset(), 1)
     assert len(over) == 1 and "makes 2 tool call(s)" in over[0]
-    assert check_statements(calls, TOOLBOX, frozenset(), frozenset(), None) == []
+    assert check_statements(calls, BOX, frozenset(), frozenset(), None) == []
 
 
 # ----------------------------------------------------------------------- #
@@ -302,6 +314,27 @@ def test_write_after_read_and_write_after_write_split():
 def test_method_call_on_a_name_counts_as_a_write_to_it():
     sts = plan("a = len(items)\nb = items.count(1)")
     assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_method_call_through_a_read_chain_writes_the_root_name():
+    sts = plan("a = len(items)\nitems.items.append(1)")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_a_read_adds_the_object_names_to_the_statements_reads():
+    sts = plan("items.append(1)\nb = items.index")
+    assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_reads_writes_trace_aliases_through_reads_and_get():
+    from atomic_agentic.utils.statements import _reads_writes
+
+    through_read = _reads_writes(one("x = d.items.append(1)"))
+    assert through_read == ({"d"}, {"x", "d"})
+    through_get = _reads_writes(one("x = d.get(1).append(2)"))
+    assert through_get == ({"d"}, {"x", "d"})
+    plain_read = _reads_writes(one("x = d.index + 1"))
+    assert plain_read == ({"d"}, {"x"})
 
 
 def test_bare_calls_are_ordinary_statements_and_return_runs_alone():
@@ -378,6 +411,14 @@ def test_failure_note_single_and_multi_step():
     assert "# sub-steps that already ran: `mul(2, 3)` -> 6" in note
 
 
+def test_failure_note_shows_expanded_source_not_scratch_names():
+    failed = run_statement(one("x = add(1, boom(mul(2, 3)))"), {}, TOOLS)
+    note = render_statement_failure(failed)
+    assert "_SUB_" not in note
+    assert "# sub-step `boom(mul(2, 3))` failed:" in note
+    assert "# sub-steps that already ran: `mul(2, 3)` -> 6" in note
+
+
 def test_render_statements_done_and_failed():
     done = run_statement(one("a = add(1, 2)"), {}, TOOLS)
     failed = run_statement(one("b = boom(1)"), {}, TOOLS)
@@ -385,3 +426,17 @@ def test_render_statements_done_and_failed():
     assert lines[0] == "a = add(1, 2)"
     assert lines[1].startswith("b = boom(1)  # FAILED")
     assert len(lines) == 2
+
+
+def _read_statement(status: str) -> Statement:
+    step = Step(
+        kind="tool", tool=ATTR_ALIAS, args=(ast.parse("x", mode="eval").body, "y"),
+        kwargs=None, status=status
+    )
+    return Statement(ordinal=0, source="x.y", kind="assign", target="z", steps=(step,))
+
+
+def test_a_read_step_is_not_a_planned_or_used_call():
+    assert planned_calls(_read_statement("not_run")) == 0
+    assert calls_used([_read_statement("ran")]) == 0
+    assert calls_used([_read_statement("failed")]) == 0

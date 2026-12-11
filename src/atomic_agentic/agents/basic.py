@@ -137,7 +137,7 @@ class BasicAgent(Agent):
     # ------------------------------------------------------------------ #
     # Task-lifecycle hooks
     # ------------------------------------------------------------------ #
-    def _render_instructions(self, task: AgentTask) -> None:
+    def _render_slots(self, task: AgentTask) -> None:
         """Render the instructions into ``task.instructions``.
 
         1. Take only the instructions' own parameter names from ``task.agentic_inputs``.
@@ -157,8 +157,8 @@ class BasicAgent(Agent):
             )
         task.instructions = text
 
-    async def _async_render_instructions(self, task: AgentTask) -> None:
-        """Async twin of ``_render_instructions``; awaits the instructions' ``async_invoke``
+    async def _async_render_slots(self, task: AgentTask) -> None:
+        """Async twin of ``_render_slots``; awaits the instructions' ``async_invoke``
         so an agent used as the instructions never has its sync ``invoke`` called."""
         instructions = self._instructions
         inputs = {
@@ -174,8 +174,11 @@ class BasicAgent(Agent):
         task.instructions = text
 
     def _render_system_message(self, task: AgentTask) -> list[dict[str, str]]:
-        """The rendered instructions as the single, unframed system message.
+        """The rendered instructions as the single, unframed system message;
+        ``[]`` when they render blank (engines reject a blank message).
         A synchronous read of ``task.instructions``; valid after ``pre_process``."""
+        if not task.instructions.strip():
+            return []
         return [{"role": "system", "content": task.instructions}]
 
     def _render_task_messages(self, task: AgentTask) -> list[dict[str, str]]:

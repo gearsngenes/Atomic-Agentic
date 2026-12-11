@@ -1,13 +1,15 @@
+# Needs sample_mcp_server.py with MODE = "stdio" (it ships as "streamable-http").
 import asyncio
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 import sys
+from pathlib import Path
 
 async def main():
     server_params = StdioServerParameters(
         command=sys.executable,
-        args=["examples/PlanAct_Examples/sample_mcp_server.py"],
+        args=[str(Path(__file__).resolve().parent / "sample_mcp_server.py")],
     )
 
     async with stdio_client(server_params) as (read, write):

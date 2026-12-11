@@ -29,6 +29,7 @@ it rebuilds a fresh default instead."""
 # - agents/thinking.py: the thoughts message framing (via frame_content).
 # - agents/scratchpad.py: the stop_early system-message frame (via frame_content)
 #   and output schema (STOP_EARLY_SCHEMA_TEMPLATE).
+# - agents/selfask.py: the three output schemas (SELF_ASK_*_SCHEMA_TEMPLATE).
 
 RENDER_MODES: tuple[str, ...] = ("s", "r", "a", "j", "p")
 """Valid ``ContextVariable.render_mode`` values: s = str, r = repr, a = ascii,
@@ -40,7 +41,9 @@ FRAME_SUBJECTS: tuple[str, ...] = (
     "THOUGHTS",
     "STEPS",
     "TOOL-CALLING INSTRUCTIONS",
-    "AVAILABLE TOOLS",
+    "PYTHON SANDBOX",
+    "PLAN-ASK INSTRUCTIONS",
+    "SELF-ASK INSTRUCTIONS",
     "USER-DEFINED INSTRUCTIONS",
     "USER-DEFINED THINKING INSTRUCTIONS",
 )
@@ -70,6 +73,60 @@ STOP_EARLY_SCHEMA_TEMPLATE: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+SELF_ASK_ROUND_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "response": {
+            "type": "string",
+            "description": "Your answer to the question you were just asked.",
+        },
+        "followup": {
+            "type": "string",
+            "description": (
+                "The next question to ask yourself, as preparation for the "
+                "task. It must not be blank."
+            ),
+        },
+    },
+    "required": ["response", "followup"],
+    "additionalProperties": False,
+}
+"""``SelfAskAgent`` reply for every thinking round but the last. ``response``
+precedes ``followup`` so the answer is written before the next question."""
+
+SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "response": {
+            "type": "string",
+            "description": "Your answer to the question you were just asked.",
+        },
+        "followup": {
+            "type": ["string", "null"],
+            "description": (
+                "The next question to ask yourself, as preparation for the "
+                "task, or null if no further question is needed."
+            ),
+        },
+    },
+    "required": ["response", "followup"],
+    "additionalProperties": False,
+}
+"""The round schema under ``stop_early``: a null ``followup`` ends thinking."""
+
+SELF_ASK_FINAL_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "response": {
+            "type": "string",
+            "description": "Your answer to the question you were just asked.",
+        },
+    },
+    "required": ["response"],
+    "additionalProperties": False,
+}
+"""``SelfAskAgent`` reply for the last thinking round: no ``followup``."""
+
 # =============================================================================
 # Built-in agent parameters
 # =============================================================================
@@ -92,10 +149,16 @@ RUNTIME_PARAM: ParamSpec = ParamSpec(
 #   addressing (TASK_RESULT_PREFIX); agents/toolagent.py: _seed_task
 #   seeds the same addressing as task_result_i context entries
 #
-# Reserved namespaces: PY_BUILTIN_ALIAS/ATTR_CALL_ALIAS can never be real
-# registered tool names; SUB_NAME_PREFIX/
-# TASK_RESULT_PREFIX can never be a model-chosen identifier. Enforcement
-# points live outside this file's scope.
+# Reserved namespaces: a script-reserved name is a framework name
+# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels, __result__ and
+# __builtins__), a real
+# Python builtin (PY_BUILTIN_NAMES) or a SUB_NAME_PREFIX name (the parser's
+# scratch names); TASK_RESULT_PREFIX can never be a model-chosen assignment
+# target. Other dunder names stay legal. Enforced in utils/script.py:
+# check_script_tool_name (tool names: all three), parse_statement (any
+# SUB_NAME_PREFIX name anywhere in a statement; assignment targets: framework
+# names and builtins), _build_call_step (callee: framework names);
+# ToolAgent._seed_task (context names: all three).
 
 SUB_NAME_PREFIX = "_SUB_"
 TASK_RESULT_PREFIX = "task_result_"
@@ -103,34 +166,62 @@ TASK_RESULT_PREFIX = "task_result_"
 PY_BUILTIN_ALIAS = "py_builtin"
 """Reserved Step.tool sentinel for a Python builtin call -- a name no real
 registered tool name may ever equal (enforced by utils/script.py's
-check_script_tool_name, which agents/toolbox.py's ToolBox applies). A step
-with this tool dispatches through a real Tool (agents.tools.builtin_call_tool)."""
+check_script_tool_name, which agents/sandbox.py's Sandbox applies). A step
+with this tool dispatches through the sandbox's builtin gate (agents.statement_gates.make_builtin_gate)."""
 
-ATTR_CALL_ALIAS = "attr_call"
-"""Reserved Step.tool sentinel for an attribute/method call
-(`obj.method(...)`) on a value the plan already holds -- same treatment as
-PY_BUILTIN_ALIAS: reserved from real tool names, dispatches through a real
-Tool (agents.tools.attr_call_tool), counts toward tool-call budget
-accounting identically to a registered-tool call."""
+ATTR_ALIAS = "__attr__"
+"""Reserved Step.tool sentinel of an attribute step on a value the plan already
+holds: a call (`obj.method(...)`, ``Step.kwargs`` a dict, empty for a
+zero-argument call) or a plain read (`obj.y`, ``Step.kwargs`` is ``None``).
+Same treatment as PY_BUILTIN_ALIAS: reserved from real tool names, dispatches
+through the sandbox's attribute gate (agents.statement_gates.make_attr_gate). A call
+counts toward tool-call budget accounting and the usage report; a read does
+not (a code node that is not a call is not a tool call)."""
 
-ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
-    {
-        "abs", "all", "any", "ascii", "bin", "bool", "bytes", "callable",
-        "chr", "complex", "dict", "divmod", "enumerate", "filter", "float",
-        "format", "frozenset", "hash", "hex", "int", "isinstance",
-        "issubclass", "iter", "len", "list", "map", "max", "min", "next",
-        "oct", "ord", "pow", "print", "range", "repr", "reversed", "round",
-        "set", "slice", "sorted", "str", "sum", "tuple", "type", "zip",
-    }
+SCRIPT_RESULT_NAME = "__result__"
+"""The name a CodeAct script binds its answer to."""
+
+RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset(
+    {PY_BUILTIN_ALIAS, ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"}
 )
-"""The only builtins PlanActAgent's py_builtin dispatch will call -- an
-explicit allowlist of value-in/value-out functions, never a blocklist over
-``dir(builtins)`` (which also holds ``__loader__``, ``__spec__`` and the like).
-Checked by utils/script.py's _build_call_step (parse-time eligibility) and
-agents/tools.py's call_python_builtin (runtime enforcement -- the authoritative
-gate; the parse-time check exists so a real-but-disallowed builtin name gets a
-specific regen-repair message instead of the generic "unregistered tool" one).
-``type`` is single-argument only (enforced at dispatch)."""
+"""Names the framework owns in a script's namespace; no tool, statement
+assignment target or context variable may carry one."""
+
+PY_BUILTIN_NAMES: frozenset[str] = frozenset({
+        "ArithmeticError", "AssertionError", "AttributeError", "BaseException",
+        "BaseExceptionGroup", "BlockingIOError", "BrokenPipeError", "BufferError",
+        "BytesWarning", "ChildProcessError", "ConnectionAbortedError", "ConnectionError",
+        "ConnectionRefusedError", "ConnectionResetError", "DeprecationWarning", "EOFError",
+        "Ellipsis", "EncodingWarning", "EnvironmentError", "Exception", "ExceptionGroup",
+        "False", "FileExistsError", "FileNotFoundError", "FloatingPointError", "FutureWarning",
+        "GeneratorExit", "IOError", "ImportError", "ImportWarning", "IndentationError",
+        "IndexError", "InterruptedError", "IsADirectoryError", "KeyError", "KeyboardInterrupt",
+        "LookupError", "MemoryError", "ModuleNotFoundError", "NameError", "None",
+        "NotADirectoryError", "NotImplemented", "NotImplementedError", "OSError",
+        "OverflowError", "PendingDeprecationWarning", "PermissionError", "ProcessLookupError",
+        "PythonFinalizationError", "RecursionError", "ReferenceError", "ResourceWarning",
+        "RuntimeError", "RuntimeWarning", "StopAsyncIteration", "StopIteration", "SyntaxError",
+        "SyntaxWarning", "SystemError", "SystemExit", "TabError", "TimeoutError", "True",
+        "TypeError", "UnboundLocalError", "UnicodeDecodeError", "UnicodeEncodeError",
+        "UnicodeError", "UnicodeTranslateError", "UnicodeWarning", "UserWarning", "ValueError",
+        "Warning", "WindowsError", "ZeroDivisionError", "__build_class__", "__debug__",
+        "__doc__", "__import__", "__loader__", "__name__", "__package__", "__spec__", "abs",
+        "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray",
+        "bytes", "callable", "chr", "classmethod", "compile", "complex", "copyright", "credits",
+        "delattr", "dict", "dir", "divmod", "enumerate", "eval", "exec", "exit", "filter",
+        "float", "format", "frozenset", "getattr", "globals", "hasattr", "hash", "help", "hex",
+        "id", "input", "int", "isinstance", "issubclass", "iter", "len", "license", "list",
+        "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord",
+        "pow", "print", "property", "quit", "range", "repr", "reversed", "round", "set",
+        "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super", "tuple", "type",
+        "vars", "zip",
+})
+"""Every real Python builtin, approved for the sandbox or not; no tool,
+assignment target or context variable may carry one. A frozen literal, not
+``dir(builtins)``: that set varies by Python version, by the ``site`` module
+(``exit``, ``help``, ``license``, ...) and by IPython (``display``,
+``get_ipython``), and a name must be accepted or rejected the same everywhere.
+Covers CPython 3.11 to 3.13."""
 
 # Reserved Step.kwargs key marking a `**expr` unpack in a real call.
 # "**" is never a valid Python identifier, so it can never collide with a
@@ -173,54 +264,6 @@ EMBEDDED_CODE_FENCE_PATTERN: re.Pattern[str] = re.compile(
 # `{"__builtins__": {}}` eval lockout alone does not defend against.
 DUNDER_ATTRIBUTE_PATTERN: re.Pattern[str] = re.compile(r"^__.*__$")
 
-_INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
-
-# Method calls (`obj.method(...)`) a PlanAct script may make, keyed by the
-# builtin class they belong to. agents.tools._call_attr_method resolves the
-# receiver's most specific class in this table (walking its MRO, so a
-# subclass resolves to its nearest table class) and calls the method off
-# that class itself, never off the instance. ``format``/``format_map`` are
-# deliberately absent from ``str`` (format-field syntax can traverse
-# attributes inside the template string); padding methods
-# (``center``/``ljust``/``rjust``/``zfill``) are absent until unbounded-size
-# evaluation is capped.
-ALLOWED_ATTR_METHODS: dict[type, frozenset[str]] = {
-    str: frozenset({
-        "capitalize", "casefold", "count", "endswith", "find", "index",
-        "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "islower",
-        "isnumeric", "isspace", "istitle", "isupper", "join", "lower",
-        "lstrip", "partition", "removeprefix", "removesuffix", "replace",
-        "rfind", "rindex", "rpartition", "rsplit", "rstrip", "split",
-        "splitlines", "startswith", "strip", "swapcase", "title", "upper",
-    }),
-    bytes: frozenset({"decode", "hex"}),
-    int: _INT_METHODS,
-    bool: _INT_METHODS,
-    float: frozenset({"is_integer"}),
-    list: frozenset({
-        "append", "copy", "count", "extend", "index", "insert", "pop",
-        "remove", "reverse", "sort",
-    }),
-    tuple: frozenset({"count", "index"}),
-    dict: frozenset({"copy", "get", "items", "keys", "pop", "setdefault", "update", "values"}),
-    set: frozenset({
-        "add", "copy", "difference", "discard", "intersection", "issubset",
-        "issuperset", "remove", "symmetric_difference", "union", "update",
-    }),
-    frozenset: frozenset({
-        "copy", "difference", "intersection", "issubset", "issuperset",
-        "symmetric_difference", "union",
-    }),
-}
-
-# Method names in the table above that change their receiver in place.
-# utils/script.py's validate_references rejects one called on a read-only
-# context variable (or a name aliasing one).
-MUTATING_ATTR_METHODS: frozenset[str] = frozenset({
-    "add", "append", "discard", "extend", "insert", "pop", "remove",
-    "reverse", "setdefault", "sort", "update",
-})
-
 # Expression node types utils/agents.py's reject_unsupported_forms rejects
 # unconditionally (see its own docstring) -- each introduces a binding (or
 # a generator scope) that neither that function nor extract_identifiers
@@ -231,6 +274,7 @@ UNSUPPORTED_EXPR_LABELS: dict[type, str] = {
     ast.DictComp: "dict comprehension",
     ast.GeneratorExp: "generator expression",
     ast.Lambda: "lambda",
+    ast.IfExp: "conditional",
     ast.NamedExpr: "walrus assignment",
     ast.Yield: "yield",
     ast.YieldFrom: "yield from",
@@ -244,22 +288,25 @@ __all__ = [
     # Context rendering
     "RENDER_MODES",
     "FRAME_SUBJECTS",
-    "ALLOWED_PY_BUILTINS",
     "STOP_EARLY_SCHEMA_TEMPLATE",
+    "SELF_ASK_ROUND_SCHEMA_TEMPLATE",
+    "SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE",
+    "SELF_ASK_FINAL_SCHEMA_TEMPLATE",
     # Built-in agent parameters
     "RUNTIME_PARAM",
     # PlanActAgent code-statement reserved literals
     "SUB_NAME_PREFIX",
     "TASK_RESULT_PREFIX",
     "PY_BUILTIN_ALIAS",
-    "ATTR_CALL_ALIAS",
+    "ATTR_ALIAS",
+    "SCRIPT_RESULT_NAME",
+    "RESERVED_SCRIPT_NAMES",
+    "PY_BUILTIN_NAMES",
     "KWARGS_UNPACK_KEY",
     "CODE_FENCE_PATTERN",
     "EMBEDDED_CODE_FENCE_PATTERN",
     "LEADING_CODE_FENCE_PATTERN",
     "TRAILING_CODE_FENCE_PATTERN",
     "DUNDER_ATTRIBUTE_PATTERN",
-    "ALLOWED_ATTR_METHODS",
-    "MUTATING_ATTR_METHODS",
     "UNSUPPORTED_EXPR_LABELS",
 ]

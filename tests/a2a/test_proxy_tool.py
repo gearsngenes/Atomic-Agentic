@@ -472,8 +472,8 @@ class TestRegistrationNaming:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC, name="rem")
         try:
             agent = make_stub_tool_agent()
-            agent.toolbox.register_tools([hub])
-            tools = dict(agent.toolbox)
+            agent.sandbox.register_tools([hub])
+            tools = dict(agent.sandbox)
             assert set(tools) == {"rem_add", "rem_boom", "rem_send_parts"}
             assert tools["rem_send_parts"].remote_name is None
             assert tools["rem_add"].remote_name == "add"
@@ -484,7 +484,7 @@ class TestRegistrationNaming:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             agent = make_stub_tool_agent()
-            agent.toolbox.register_tools([hub])
-            assert set(agent.toolbox) == {"add", "boom", "send_parts"}
+            agent.sandbox.register_tools([hub])
+            assert set(agent.sandbox) == {"add", "boom", "send_parts"}
         finally:
             hub.close()

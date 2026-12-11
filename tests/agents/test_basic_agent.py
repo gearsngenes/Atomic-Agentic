@@ -38,6 +38,16 @@ def make_basic_agent(
     )
 
 
+def test_instructions_that_render_blank_send_no_system_message() -> None:
+    agent = make_basic_agent(instructions=lambda: "   ")
+    task = agent.create_task(agent.filter_inputs({"prompt": "hi"}))
+    task = agent.pre_process(agent.summarize(task))
+
+    messages = agent.render_task(task)
+
+    assert [m["role"] for m in messages] == ["user"]
+
+
 def wrap(prompt: str) -> str:
     """The user message BasicAgent sends for ``prompt`` with empty context."""
     return f"{TASK_PROMPT_START}\n{prompt}\n{TASK_PROMPT_END}"

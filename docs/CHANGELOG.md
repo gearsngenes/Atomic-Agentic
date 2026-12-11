@@ -5,6 +5,40 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a39] - 2026-12-11
+
+Agent expansion (the rest of Stage 11). Three agents are new: `PlanAskAgent` and `SelfAskAgent`, two thinking agents that reason through question-and-answer rounds before replying, and `CodeActAgent`, a tool agent that writes one Python script per attempt, with loops, conditionals and classes, and runs it in a sandbox. To carry the third, the tool-agent family is split into a generic `ToolAgent`, a `ToolStatementAgent` for the statement-based `PlanActAgent` and `ReActAgent`, and `CodeActAgent`, and the `ToolBox` is replaced by one level-driven `Sandbox`. This release carries breaking changes for anyone who builds tool agents with `tools=`, reads `agent.toolbox`, or imports the removed sandbox helpers.
+
+### Added
+
+- `PlanAskAgent`: a thinking agent whose questions are fixed before thinking starts. `questions_supplier` is a list or tuple of strings, or an invokable (a function or an agent) that returns a list of strings and is called once per invoke; each question gets one thinking round, and an empty list goes straight to the reply.
+- `SelfAskAgent`: a thinking agent whose model writes each next question after seeing the last answer. Rounds reply `{response, followup}`, and the last round `{response}`. `opening_question` (a string or invokable, default `"{opening_question}"`), `thinking_rounds` and `stop_early` (a blank or null followup ends thinking early) control the run; it needs a provider with structured output.
+- `QAThought` (`atomic_agentic.models.agents.thoughts`): one question and its answer, stored in `task.thoughts` and in `ThinkingAgentRecord.thoughts`, which now converts each thought with `to_dict()`.
+- `ThinkingAgent` hooks and slots shared by the three thinking agents: a `thinking_instructions` slot, and a `_render_thinking_directive(task)` hook for the last message of a thinking round.
+- `CodeActAgent`: the model writes one Python script per attempt, with loops, conditionals, `try`/`except`, functions, classes and `async`; registered tools are plain functions, context variables are plain names, and the answer is the module-level `__result__`. Keywords: `rewrite_limit` (default 0), `timeout` (default 30 seconds, `None` for no limit), `stdout_hint_limit` (default 2000 characters), `regeneration_limit` and `trace_tool_calls`. A failed run writes nothing to the context and, within `rewrite_limit`, is shown to the model so it can write a new script. Imports are not available, and there is no tool-call budget.
+- `CodeActAgentResult` (with `rewrites_used` and `usage_report`) and `CodeActAgentRecord` (with the script `attempts`).
+- `Sandbox` (`atomic_agentic.agents`): the tools an agent may call plus what its scripts may use. A builtin level (`"none"`, `"standard"`, `"file"`), an attribute level for built-in types (`"none"`, `"read_only"`, `"read_mutate"`) and `allow`/`revoke` for your own types. `eval`, `exec`, `getattr`, `setattr`, `delattr`, `vars`, `globals`, `locals` and `__import__` are never available. `ToolAgent`, `PlanActAgent`, `ReActAgent` and `CodeActAgent` take `sandbox=` and expose `.sandbox`.
+- `ToolStatementAgent`: the shared base of `PlanActAgent` and `ReActAgent`.
+- `trace_tool_calls` on the tool agents: `False` turns off call tracing, and `usage_report` is then `None`.
+- `remote_llms` extra: every API-reached provider with nothing compiled. `all_llm` is now `remote_llms` plus `llama`, and the README has Windows and macOS `llama-cpp-python` install guidance.
+- Examples: `examples/Thinking_Examples/` (one file per thinking agent), `examples/ToolAgent_Examples/` (PlanAct, ReAct, CodeAct and a cross-turn chat) and `examples/MCP_Examples/`.
+
+### Changed
+
+- breaking: `PlanActAgent`, `ReActAgent` and `ToolAgent` take `sandbox=` in place of `tools=` (a `Sandbox` or a list of tools), and `agent.toolbox` is now `agent.sandbox`.
+- breaking: in `PlanActAgent` and `ReActAgent` scripts, a plain attribute read such as `result.name` is gated like a method call: the name must be allowed for the value's type, and a read spends no tool-call budget.
+- breaking: the `AVAILABLE TOOLS` prompt frame is now `PYTHON SANDBOX`, and the `PlanActAgent` and `ReActAgent` prompts are reworded.
+- breaking: context values are data only. `ContextVariable` raises on a callable that is not a class, on an iterator that is not a collection, and on a coroutine, also inside a list, tuple, set, frozenset or dict. A statement that binds such a value fails in PlanAct and ReAct, and a declared `response_to_context` refuses it.
+- Every agent seeds `task.context` in one pass, as isolated copies. `record` writes the whole writable context back, so an in-place change such as `items.append(4)` persists in `PlanActAgent`, `ReActAgent` and `CodeActAgent` when recording is on; readonly variables, `task_result_i` and non-data values are never written. The `changed_context` task field is removed.
+- A blank history prompt, a blank reply or a blank model draft is replaced by `EMPTY_MESSAGE`, and `BasicAgent` sends no system message when its instructions render blank.
+- `ScratchpadAgent`, `PlanAskAgent` and `SelfAskAgent` share one `thinking_instructions` implementation on `ThinkingAgent`.
+- The `examples/` tree is regrouped: `PlanAct_Examples`, `ReAct_Examples` and the four `ScratchpadAgent` files are replaced by `ToolAgent_Examples`, `MCP_Examples` and `Thinking_Examples`.
+
+### Removed
+
+- breaking: `ToolBox` and the `agents.toolbox` and `agents.tools` modules. The sandbox gates now live in `agents.statement_gates` and the tool registry in `Sandbox`.
+- breaking: `ALLOWED_PY_BUILTINS` is no longer in `atomic_agentic.constants.agents` (it moved to `atomic_agentic.constants.sandbox`, where the sandbox's builtin levels read it), and `ATTR_CALL_ALIAS` is replaced by `ATTR_ALIAS` (`"__attr__"`).
+
 ## [2.0.0a38.post2] - 2026-12-02
 
 Naming. Parameters, context variables, tools, graph nodes, conversations, hubs and A2A skills now follow one name rule, Python's own, enforced by a single `validate_name` util: any valid Python identifier (international letters included), not a keyword or `__debug__`, NFKC-normalized and never stripped. Names are stored in their NFKC form and every lookup matches any NFKC-equivalent spelling. This release carries breaking changes: names that used to be accepted (keywords as parameter or context names, padded names) now raise, and the three ASCII name patterns are removed.

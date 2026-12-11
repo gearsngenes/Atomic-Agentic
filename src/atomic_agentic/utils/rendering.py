@@ -1,14 +1,40 @@
 from __future__ import annotations
 
+import builtins
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pprint import pformat
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import FRAME_SUBJECTS
-from ..constants.prompts import CONTEXT_PREAMBLE
+from ..constants.prompts import (
+    CODEACT_SANDBOX_PREAMBLE,
+    CONTEXT_PREAMBLE,
+    SANDBOX_BUILTINS,
+    SANDBOX_EXCEPTION_ARGS,
+    SANDBOX_EXCEPTIONS,
+    SANDBOX_FILE_OBJECTS,
+    SANDBOX_KIND_LINE,
+    SANDBOX_NO_BUILTINS,
+    SANDBOX_NO_TOOLS,
+    SANDBOX_NO_TYPES,
+    SANDBOX_OTHER_VALUES,
+    SANDBOX_PREAMBLE,
+    SANDBOX_TOOLS,
+    SANDBOX_TYPES,
+    SANDBOX_TYPES_READ_ONLY,
+    SANDBOX_USER_TYPES,
+    TOOLS_PREAMBLE,
+)
+from ..constants.sandbox import FILE_TYPES
 from ..models.agents.context import ContextVariable
+from ..models.agents.sandbox import TypeMembers
+from ..models.agents.thoughts import QAThought
+
+if TYPE_CHECKING:
+    from ..agents.sandbox import Sandbox
+    from ..invokables.atomic_invokable import AtomicInvokable
 
 __all__ = [
     "stringify_value",
@@ -16,6 +42,9 @@ __all__ = [
     "frame_content",
     "render_context_entries",
     "render_task_block",
+    "render_qa_thoughts",
+    "render_tools",
+    "render_sandbox",
 ]
 
 _FRAME_MARKER = re.compile(
@@ -157,16 +186,148 @@ def render_context_entries(
     return "---\n" + "\n---\n".join(entries) + "\n---"
 
 
-def render_task_block(prompt: str, entries_text: str) -> str:
+def render_task_block(prompt: str, entries_text: str, preamble: str = CONTEXT_PREAMBLE) -> str:
     """Wrap ``prompt`` in the task frame and put the context frame before it.
 
     The task frame is always present. The context frame (preamble and entries)
-    is present only when ``entries_text`` is non-empty. ``frame_content`` elides
+    is present only when ``entries_text`` is non-empty (``preamble`` opens it; a
+    tool agent passes its own). ``frame_content`` elides
     forged markers in both bodies; the entries were already elided field by
     field in ``render_context_entries``, and elision is idempotent.
     """
     task = frame_content(prompt, "USER TASK PROMPT")
     if not entries_text:
         return task
-    context = frame_content(f"{CONTEXT_PREAMBLE}\n\n{entries_text}", "RUNTIME CONTEXT")
+    context = frame_content(f"{preamble}\n\n{entries_text}", "RUNTIME CONTEXT")
     return f"{context}\n\n{task}"
+
+
+def render_qa_thoughts(thoughts: Sequence[QAThought]) -> str:
+    """Render question-and-answer thoughts as the body of the THOUGHTS frame.
+
+    Each thought is ``Q: <question>`` then ``A: <answer>`` on the next line,
+    pairs joined by a ``---`` line (none before the first or after the last).
+    Text passes through unchanged. Called only with a non-empty sequence; the
+    caller frames it with ``frame_content(..., "THOUGHTS")``, which elides forged
+    markers.
+    """
+    return "\n---\n".join(f"Q: {t.question}\nA: {t.answer}" for t in thoughts)
+
+
+def _render_docstring_block(description: str) -> str:
+    """
+    ``description`` as a 4-space-indented triple-quoted block. A single-line
+    description closes on the same line; a multi-line one continues indented
+    (blank lines left bare) with the closing triple-quote on its own indented line.
+    """
+    lines = description.splitlines() or [""]
+    if len(lines) == 1:
+        return f'    """{lines[0]}"""'
+
+    continuation = "\n".join(f"    {line}" if line.strip() else line for line in lines[1:])
+    return f'    """{lines[0]}\n{continuation}\n    """'
+
+
+def render_tools(tools: Iterable[AtomicInvokable]) -> str:
+    """
+    Every tool for prompt injection, one block per tool (its ``signature``
+    line plus an indented triple-quoted description), joined by a ``---``
+    line; no tools renders ``""``. Every name is bare, never dotted.
+    """
+    return "\n---\n".join(
+        f"{tool.signature}\n{_render_docstring_block(tool.description)}" for tool in tools
+    )
+
+
+def _render_type_blocks(
+    rows: Iterable[tuple[str, TypeMembers]], kinds: tuple[str, ...] = ("accessors", "mutators", "attributes"),
+) -> str:
+    """One block per ``(label, members)`` row: the label, then a line per non-empty kind
+    (methods written ``name()``, attributes bare), names sorted."""
+    blocks = []
+    for label, members in rows:
+        lines = [label]
+        for kind in kinds:
+            names = sorted(getattr(members, kind))
+            if names:
+                shown = names if kind == "attributes" else [f"{name}()" for name in names]
+                lines.append(SANDBOX_KIND_LINE.format(kind=kind, names=", ".join(shown)))
+        blocks.append("\n".join(lines))
+    return "\n".join(blocks)
+
+
+def _builtin_type_rows(sandbox: Sandbox) -> list[tuple[str, TypeMembers]]:
+    """The rows of the builtin-type section: types the sandbox did not get from ``allow``,
+    never an exception class or ``property``; rows with equal members share one block."""
+    groups: list[tuple[list[type], TypeMembers]] = []
+    for owner, members in sandbox.members.items():
+        if owner in sandbox.user_members or owner is property or issubclass(owner, BaseException):
+            continue
+        for group_types, group_members in groups:
+            if group_members == members:
+                group_types.append(owner)
+                break
+        else:
+            groups.append(([owner], members))
+    return [
+        (
+            SANDBOX_FILE_OBJECTS if tuple(types) == FILE_TYPES else ", ".join(t.__name__ for t in types),
+            members,
+        )
+        for types, members in groups
+    ]
+
+
+def render_sandbox(sandbox: Sandbox) -> str:
+    """
+    The body of the ``PYTHON SANDBOX`` frame for ``sandbox``; ``Sandbox.render`` calls it.
+
+    1. The opening preamble (CodeAct's or the statement family's, by the sandbox's flag).
+    2. ``# BUILTINS``: the functions and types, then the exception classes on their own
+       list; ``SANDBOX_NO_BUILTINS`` when there are none.
+    3. ``# TOOLS``: the registered tools, or ``SANDBOX_NO_TOOLS``.
+    4. ``# BUILTIN-TYPE METHODS``: accessor and mutator lines per builtin type (equal rows
+       share a block); no exception or ``property`` rows; ``SANDBOX_NO_TYPES`` when the
+       attribute level is ``none``.
+    5. ``# USER-DEFINED TYPES``, only when ``allow`` added something.
+    6. The parts joined by a blank line. Pure text; the caller frames it.
+    """
+    preamble = CODEACT_SANDBOX_PREAMBLE if sandbox.is_codeact else SANDBOX_PREAMBLE
+
+    exceptions = sorted(
+        n for n in sandbox.builtins
+        if isinstance(getattr(builtins, n, None), type) and issubclass(getattr(builtins, n), BaseException)
+    )
+    plain = sorted(n for n in sandbox.builtins if n not in exceptions)
+    if plain or exceptions:
+        builtins_part = SANDBOX_BUILTINS.format(names=", ".join(plain))
+        if exceptions:
+            note = SANDBOX_EXCEPTION_ARGS if BaseException in sandbox.attr_table else ""
+            builtins_part += "\n" + SANDBOX_EXCEPTIONS.format(note=note, names=", ".join(exceptions))
+    else:
+        builtins_part = SANDBOX_NO_BUILTINS
+
+    tools_text = render_tools(sandbox.values())
+    if tools_text:
+        tools_part = SANDBOX_TOOLS.format(preamble=TOOLS_PREAMBLE, tools=tools_text)
+    else:
+        tools_part = SANDBOX_NO_TOOLS
+
+    rows = _builtin_type_rows(sandbox)
+    if rows:
+        template = SANDBOX_TYPES_READ_ONLY if sandbox.attr_level == "read_only" else SANDBOX_TYPES
+        types_part = template.format(blocks=_render_type_blocks(rows))
+    else:
+        types_part = SANDBOX_NO_TYPES
+
+    parts = [preamble, builtins_part, tools_part, types_part]
+    user_rows = [
+        (owner.__qualname__, members) for owner, members in sandbox.user_members.items() if owner is not None
+    ]
+    if None in sandbox.user_members:
+        user_rows.append((SANDBOX_OTHER_VALUES, sandbox.user_members[None]))
+    if user_rows:
+        parts.append(
+            SANDBOX_USER_TYPES.format(blocks=_render_type_blocks(user_rows, ("attributes", "accessors", "mutators")))
+        )
+    return "\n\n".join(parts)

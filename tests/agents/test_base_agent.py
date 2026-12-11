@@ -21,6 +21,7 @@ from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.models.agents.tasks import AgentTask
 from atomic_agentic.constants.agents import RUNTIME_PARAM
+from atomic_agentic.constants.prompts import EMPTY_MESSAGE
 from atomic_agentic.models.parameters import ParamSpec
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 from .conftest import param_source
@@ -587,6 +588,19 @@ class TestAgentContext:
         assert [m["role"] for m in rendered] == ["user", "assistant"]
         assert rendered[0]["content"] == "Write about pytest in a strict tone."
         assert rendered[1]["content"] == "ECHO: Write about pytest in a strict tone."
+
+    @pytest.mark.parametrize("blank", ["", "   \t "])
+    def test_render_turn_never_returns_a_blank_message(self, blank: str) -> None:
+        engine = FakeLLMEngine(response_fn=lambda messages: blank or " ")
+        agent = make_agent(engine=engine, record_enabled=True)
+        agent.invoke({"topic": "pytest", "tone": "strict"})
+        record = dataclasses.replace(
+            agent.get_conversation().records[0], user_prompt=blank, generated_response=blank
+        )
+
+        rendered = agent.render_turn(record)
+
+        assert [m["content"] for m in rendered] == [EMPTY_MESSAGE, EMPTY_MESSAGE]
 
     def test_render_turn_stringifies_non_str_generated_response_as_json(self) -> None:
         # Regression guard: a structured (response_schema-produced)
@@ -2456,10 +2470,75 @@ class TestContextLifecycle:
 
         task = agent.create_task(agent.filter_inputs(_INPUTS))
 
-        assert task.context == dict(conv.context)
-        assert task.context["k"] is conv.context["k"]
+        assert {n: v.value for n, v in task.context.items()} == {n: v.value for n, v in conv.context.items()}
         task.context["x"] = ContextVariable(name="x", value=1)
         assert "x" not in agent.get_conversation().context
+
+    def test_a_callable_input_bound_to_context_works_and_is_not_saved(self) -> None:
+        agent = make_agent(record_enabled=True, inputs_to_context={"topic": "ask"})
+        task = agent.create_task(agent.filter_inputs({**_INPUTS, "topic": len}))
+
+        assert task.context["ask"].value is len
+        agent.record(task)
+        assert "ask" not in agent.get_conversation().context
+
+    def test_a_caller_value_bound_to_context_is_a_copy(self) -> None:
+        agent = make_agent(inputs_to_context={"topic": "ask"})
+        original = [1, [2]]
+
+        task = agent.create_task(agent.filter_inputs({**_INPUTS, "topic": original}))
+
+        assert task.context["ask"].value == original
+        assert task.context["ask"].value is not original
+        assert task.context["ask"].value[1] is not original[1]
+
+    def test_aliased_conversation_names_stay_aliased_in_the_task(self) -> None:
+        agent = make_agent()
+        shared = [1]
+        agent.get_conversation().remember("a", shared)
+        agent.get_conversation().remember("b", shared)
+
+        task = agent.create_task(agent.filter_inputs(_INPUTS))
+
+        assert task.context["a"].value is task.context["b"].value
+        assert task.context["a"].value is not shared
+
+    def test_a_declared_destination_is_created_by_the_sweep(self) -> None:
+        agent = make_agent(record_enabled=True, inputs_to_context={"topic": "ask"})
+        task, _ = _run_until_post(agent, _INPUTS)
+
+        agent.record(task)
+
+        assert agent.get_conversation().context["ask"].value == "pytest"
+
+    def test_record_disabled_writes_nothing(self) -> None:
+        agent = make_agent(record_enabled=False, inputs_to_context={"topic": "ask"})
+        task, _ = _run_until_post(agent, _INPUTS)
+
+        agent.record(task)
+
+        assert "ask" not in agent.get_conversation().context
+
+    def test_a_name_forgotten_mid_call_is_not_resurrected(self) -> None:
+        agent = make_agent(record_enabled=True)
+        agent.get_conversation().remember("k", 1)
+        task, _ = _run_until_post(agent, _INPUTS)
+        agent.get_conversation().forget("k")
+
+        agent.record(task)
+
+        assert "k" not in agent.get_conversation().context
+
+    def test_seed_values_are_copies_of_the_conversations(self) -> None:
+        agent = make_agent()
+        agent.get_conversation().remember("items", [1, [2]])
+        conv = agent.get_conversation()
+
+        task = agent.create_task(agent.filter_inputs(_INPUTS))
+
+        assert task.context["items"].value == conv.context["items"].value
+        assert task.context["items"].value is not conv.context["items"].value
+        assert task.context["items"].value[1] is not conv.context["items"].value[1]
 
     def test_seed_is_a_snapshot_at_create_task(self) -> None:
         agent = make_agent()
@@ -2518,18 +2597,44 @@ class TestContextLifecycle:
 
         agent.record(task)
 
-        assert "new" in task.changed_context
+        assert "new" in task.context
         assert "new" not in agent.get_conversation().context
 
-    def test_unwritten_name_never_overwrites_a_newer_value(self) -> None:
+    def test_an_untouched_variable_is_written_back_equal(self) -> None:
         agent = make_agent(record_enabled=True)
-        agent.get_conversation().remember("k", 1)
+        agent.get_conversation().remember("k", [1])
         task, _ = _run_until_post(agent, _INPUTS)
-        agent.get_conversation().update("k", 5)  # another writer, mid-call
 
         agent.record(task)
 
-        assert agent.get_conversation().context["k"].value == 5
+        assert agent.get_conversation().context["k"].value == [1]
+
+    def test_an_in_place_change_persists(self) -> None:
+        agent = make_agent(record_enabled=True)
+        agent.get_conversation().remember("k", [1])
+        task, _ = _run_until_post(agent, _INPUTS)
+        task.context["k"].value.append(2)
+
+        agent.record(task)
+
+        assert agent.get_conversation().context["k"].value == [1, 2]
+
+    def test_a_readonly_variable_is_never_offered(self) -> None:
+        agent = make_agent(record_enabled=True)
+        agent.get_conversation().remember("ro", 1, readonly=True)
+        task, _ = _run_until_post(agent, _INPUTS)
+
+        assert "ro" not in agent._context_to_commit(task, agent.get_conversation())
+
+    def test_a_value_that_is_not_data_is_skipped(self) -> None:
+        agent = make_agent(record_enabled=True)
+        agent.get_conversation().remember("k", [1])
+        task, _ = _run_until_post(agent, _INPUTS)
+        task.context["k"].value.append(iter([1]))
+
+        agent.record(task)
+
+        assert agent.get_conversation().context["k"].value == [1]
 
     def test_latest_writer_wins(self) -> None:
         agent = make_agent(record_enabled=True)
@@ -2544,16 +2649,18 @@ class TestContextLifecycle:
 
         assert agent.get_conversation().context["k"].value == 3
 
-    def test_changed_context_starts_empty_and_tracks_writes(self) -> None:
+    def test_write_context_replaces_creates_and_skips_readonly(self) -> None:
         agent = make_agent()
         agent.get_conversation().remember("k", 1)
         agent.get_conversation().remember("ro", 1, readonly=True)
         task = agent.create_task(agent.filter_inputs(_INPUTS))
-        assert task.changed_context == set()
 
         Agent._write_context(task, {"k": 2, "ro": 9, "absent": 3})
 
-        assert task.changed_context == {"k"}
+        assert task.context["k"].value == 2 and task.context["ro"].value == 1
+        assert "absent" not in task.context
+        Agent._write_context(task, {"absent": 3}, create=True)
+        assert task.context["absent"].value == 3
 
     def test_write_back_targets_the_bound_conversation(self) -> None:
         agent = make_agent(record_enabled=True)
@@ -2597,9 +2704,8 @@ class TestContextLifecycle:
         agent.get_conversation().remember("k", 1, "keep")
         task, _ = _run_until_post(agent, _INPUTS)
         task.context["k"] = dataclasses.replace(
-            task.context["k"], value=2, description="x", readonly=True
+            task.context["k"], value=2, description="x"
         )
-        task.changed_context.add("k")
 
         agent.record(task)
 
