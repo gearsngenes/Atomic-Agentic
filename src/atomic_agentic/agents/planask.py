@@ -155,22 +155,13 @@ class PlanAskAgent(ThinkingAgent):
         """The invokable that supplies the questions."""
         return self._questions_supplier
 
-    @property
-    def thinking_instructions(self) -> AtomicInvokable:
-        """The thinking instructions invokable."""
-        return self._thinking_instructions
-
     # ------------------------------------------------------------------ #
     # Parameter sources
     # ------------------------------------------------------------------ #
     def _extra_parameter_sources(self) -> list[AtomicInvokable]:
-        """``[instructions, thinking_instructions, questions_supplier]``: the
+        """``[instructions, thinking_instructions, questions_supplier]`` (the base adds the thinking instructions): the
         earlier wins an overlap."""
-        return [
-            *super()._extra_parameter_sources(),
-            self._thinking_instructions,
-            self._questions_supplier,
-        ]
+        return [*super()._extra_parameter_sources(), self._questions_supplier]
 
     # ------------------------------------------------------------------ #
     # Strategy hooks
@@ -248,18 +239,7 @@ class PlanAskAgent(ThinkingAgent):
         )
         if not task.questions:
             return
-        thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = thinking_instructions.invoke(inputs).result
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
-                f"{type(text).__name__}; thinking instructions must render to a str."
-            )
-        task.thinking_instructions = text
+        self._render_thinking_instructions(task)
 
     async def _async_render_instructions(self, task: PlanAskTask) -> None:
         """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
@@ -275,18 +255,7 @@ class PlanAskAgent(ThinkingAgent):
         )
         if not task.questions:
             return
-        thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await thinking_instructions.async_invoke(inputs)).result
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
-                f"{type(text).__name__}; thinking instructions must render to a str."
-            )
-        task.thinking_instructions = text
+        await self._async_render_thinking_instructions(task)
 
     def _render_system_message(self, task: PlanAskTask) -> list[dict[str, str]]:
         """
@@ -310,6 +279,5 @@ class PlanAskAgent(ThinkingAgent):
     def to_dict(self) -> dict:
         """Diagnostic snapshot including the thinking instructions and the supplier."""
         d = super().to_dict()
-        d["thinking_instructions"] = self._thinking_instructions.to_dict()
         d["questions_supplier"] = self._questions_supplier.to_dict()
         return d

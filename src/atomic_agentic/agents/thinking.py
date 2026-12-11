@@ -13,6 +13,7 @@ from abc import abstractmethod
 from typing import Any, ClassVar
 
 from .basic import BasicAgent
+from ..invokables.atomic_invokable import AtomicInvokable
 from ..constants.prompts import REPLY_DIRECTIVE, THINKING_DIRECTIVE
 from ..models.agents.records import ThinkingAgentRecord
 from ..models.agents.tasks import ThinkingTask
@@ -74,6 +75,69 @@ class ThinkingAgent(BasicAgent):
 
     _TASK_CLS = ThinkingTask
     result_cls: ClassVar[type[ThinkingAgentResult]] = ThinkingAgentResult
+
+    # ------------------------------------------------------------------ #
+    # Thinking instructions
+    # ------------------------------------------------------------------ #
+    # A concrete strategy stores its slot as ``self._thinking_instructions`` (an
+    # ``AtomicInvokable`` from ``self._slot``, with its own default text) before
+    # ``super().__init__()``. The base owns the rest: the property, the signature
+    # source, the render step and the ``to_dict`` key. A bare strategy with no
+    # slot leaves it ``None`` and renders its thinking prompt another way.
+    _thinking_instructions: AtomicInvokable | None = None
+
+    @property
+    def thinking_instructions(self) -> AtomicInvokable | None:
+        """The thinking instructions invokable (``None`` on a strategy that has none)."""
+        return self._thinking_instructions
+
+    def _extra_parameter_sources(self) -> list[AtomicInvokable]:
+        """``[instructions, thinking_instructions]``: the instructions win an
+        overlap; a strategy appends its own sources after these."""
+        sources = super()._extra_parameter_sources()
+        if self._thinking_instructions is not None:
+            sources.append(self._thinking_instructions)
+        return sources
+
+    def _render_thinking_instructions(self, task: ThinkingTask) -> None:
+        """Invoke the thinking instructions once with only their own parameter
+        names and store the text in ``task.thinking_instructions``; a non-``str``
+        result raises ``TypeError``. A strategy calls this from its
+        ``_render_instructions`` at the point where thinking will run."""
+        thinking_instructions = self._thinking_instructions
+        inputs = {
+            p.name: task.agentic_inputs[p.name]
+            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
+        }
+        text = thinking_instructions.invoke(inputs).result
+        if not isinstance(text, str):
+            raise TypeError(
+                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
+                f"{type(text).__name__}; thinking instructions must render to a str."
+            )
+        task.thinking_instructions = text
+
+    async def _async_render_thinking_instructions(self, task: ThinkingTask) -> None:
+        """Async twin of ``_render_thinking_instructions`` (awaits ``async_invoke``)."""
+        thinking_instructions = self._thinking_instructions
+        inputs = {
+            p.name: task.agentic_inputs[p.name]
+            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
+        }
+        text = (await thinking_instructions.async_invoke(inputs)).result
+        if not isinstance(text, str):
+            raise TypeError(
+                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
+                f"{type(text).__name__}; thinking instructions must render to a str."
+            )
+        task.thinking_instructions = text
+
+    def to_dict(self) -> dict:
+        """Diagnostic snapshot including the thinking instructions."""
+        d = super().to_dict()
+        if self._thinking_instructions is not None:
+            d["thinking_instructions"] = self._thinking_instructions.to_dict()
+        return d
 
     # ------------------------------------------------------------------ #
     # Strategy hooks

@@ -166,11 +166,6 @@ class SelfAskAgent(ThinkingAgent):
         return self._opening_question
 
     @property
-    def thinking_instructions(self) -> AtomicInvokable:
-        """The thinking instructions invokable."""
-        return self._thinking_instructions
-
-    @property
     def thinking_rounds(self) -> int:
         """Number of Q/A pairs, or the cap under ``stop_early``. Mutable."""
         return self._thinking_rounds
@@ -195,11 +190,7 @@ class SelfAskAgent(ThinkingAgent):
     def _extra_parameter_sources(self) -> list[AtomicInvokable]:
         """``[instructions, thinking_instructions, opening_question]``: the earlier
         wins an overlap."""
-        return [
-            *super()._extra_parameter_sources(),
-            self._thinking_instructions,
-            self._opening_question,
-        ]
+        return [*super()._extra_parameter_sources(), self._opening_question]
 
     # ------------------------------------------------------------------ #
     # Strategy hooks
@@ -333,18 +324,7 @@ class SelfAskAgent(ThinkingAgent):
             opener.invoke(inputs).result,
             f"{self.full_name}: opening question ({opener.name!r}) result",
         )
-        thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = thinking_instructions.invoke(inputs).result
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
-                f"{type(text).__name__}; thinking instructions must render to a str."
-            )
-        task.thinking_instructions = text
+        self._render_thinking_instructions(task)
 
     async def _async_render_instructions(self, task: SelfAskTask) -> None:
         """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
@@ -360,18 +340,7 @@ class SelfAskAgent(ThinkingAgent):
             (await opener.async_invoke(inputs)).result,
             f"{self.full_name}: opening question ({opener.name!r}) result",
         )
-        thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await thinking_instructions.async_invoke(inputs)).result
-        if not isinstance(text, str):
-            raise TypeError(
-                f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
-                f"{type(text).__name__}; thinking instructions must render to a str."
-            )
-        task.thinking_instructions = text
+        await self._async_render_thinking_instructions(task)
 
     def _render_system_message(self, task: SelfAskTask) -> list[dict[str, str]]:
         """
@@ -401,7 +370,6 @@ class SelfAskAgent(ThinkingAgent):
     def to_dict(self) -> dict:
         """Diagnostic snapshot including both slots and the two knobs."""
         d = super().to_dict()
-        d["thinking_instructions"] = self._thinking_instructions.to_dict()
         d["opening_question"] = self._opening_question.to_dict()
         d["thinking_rounds"] = self._thinking_rounds
         d["stop_early"] = self._stop_early
