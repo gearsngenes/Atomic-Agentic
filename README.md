@@ -342,9 +342,11 @@ print(result.result)
 Neither agent needs tools to be useful: allowed Python builtins such as
 `print`, `len` and `sorted` are available, and context variables set with
 `agent.get_conversation().remember(...)` can be referenced by name. See
-`examples/PlanAct_Examples/` (builtin-only planning, async dispatch, delegation
-between agents, MCP tools, repair rounds) and `examples/ReAct_Examples/` for
-worked examples.
+`examples/ToolAgent_Examples/`: `01_PlanActAgent.py` (delegation between
+planners, builtin-only planning, concurrent statements, repair rounds),
+`02_ReActAgent.py` (a build and review loop, incident response, math) and
+`04_cross_turn_chat.py` (a chat with any of the three tool agents), plus
+`examples/MCP_Examples/` for MCP tools.
 
 ------------------------------------------------------------------------
 
@@ -386,7 +388,7 @@ Conversation variables are available to the script by name, as copies (every age
 successful run, the script's data variables are written back to the names the
 conversation already holds or the agent declares (read-only ones excepted). To reuse a class the model
 wrote, hold its name in context and register its attributes with
-`agent.sandbox.allow`. See `examples/CodeAct_Examples/`.
+`agent.sandbox.allow`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a saved class).
 
 ### Limits
 
@@ -603,8 +605,9 @@ Atomic-Agentic/
 |   |-- Agentic_Research/
 |   |-- Composite_Examples/
 |   |-- LLM_Examples/
-|   |-- PlanAct_Examples/
-|   |-- ReAct_Examples/
+|   |-- MCP_Examples/
+|   |-- Thinking_Examples/
+|   |-- ToolAgent_Examples/
 |   |-- Tool_Examples/
 |
 |-- docs/
