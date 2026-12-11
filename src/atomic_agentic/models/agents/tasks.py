@@ -59,7 +59,7 @@ class AgentTask:
 
     instructions : str
         The main instructions rendered once per invoke by the agent's
-        ``_render_instructions`` hook (the last step of ``pre_process``).
+        ``_render_slots`` hook (the last step of ``pre_process``).
         Empty until then, and empty for an agent with no instructions.
         The system message reads it; nothing else writes it.
 
@@ -192,8 +192,8 @@ class ToolStatementTask(ToolAgentTask):
         (``PlanActTask.pending``) and is never recorded.
 
     round_failures : list[Statement]
-        The latest round's failed statements: set by ``ToolAgent._commit``/
-        ``_recover`` on a failure, cleared by the family after an accepted
+        The latest round's failed statements: set by the family's ``_commit``
+        and ``_recover`` on a failure, cleared by the family after an accepted
         draft and kept through an invalid-draft regeneration. Non-empty means
         "the last round failed" (a repair round for ``PlanActAgent``, a
         redirected round for ``ReActAgent``).

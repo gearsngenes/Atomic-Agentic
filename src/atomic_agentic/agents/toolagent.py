@@ -1,7 +1,7 @@
 """
 ToolAgent: shared ancestor for every tool-registering Agent family.
 
-Owns the surface that ``PlanActAgent`` and ``ReActAgent`` share: the tool
+Owns the surface that ``PlanActAgent``, ``ReActAgent`` and ``CodeActAgent`` share: the tool
 registry and level settings (a ``Sandbox`` on ``agent.sandbox``), the optional user-defined
 ``instructions``, the one execution knob common to every grammar
 (``regeneration_limit``; each family owns its own budget), the
@@ -20,9 +20,9 @@ The task-message frame is concrete here (``_render_task_messages``): the
 wrapped task block, then -- only when the family has steps to show -- an
 assistant message framed as ``STEPS``, then a closing user directive. The
 family supplies only the two string hooks (``_render_steps``,
-``_render_directive``); the ``think``/``prepare``/``act`` (+ async mirror)
-hooks stay ``@abstractmethod``, since each family's generation and dispatch
-logic genuinely differs.
+``_render_directive``); the ``think``/``act`` (+ async mirror) hooks stay
+``@abstractmethod``, since each family's generation and dispatch logic
+genuinely differs (``prepare`` is ``Agent``'s no-op, which no family changes).
 
 Failure policy and the draft loops stay in the subclasses: each family owns its
 budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
@@ -105,14 +105,15 @@ class ToolAgent(Agent, ABC):
     - ``to_dict()`` diagnostics for the above.
 
     What it does not own: any ``think``/``act`` body, any draft loop, or
-    record/result construction -- every concrete family owns all of that
-    itself.
+    record construction -- every concrete family owns those itself
+    (``ToolStatementAgent`` shares them between PlanAct and ReAct).
 
     Round contract (what each hook does):
 
     - ``think``: every model call of the round, including validation and
-      regeneration retries; ends with the staged statements; no tool effects.
-    - ``prepare``: a no-op in both families (arguments resolve inside
+      regeneration retries; ends with the staged statements or script; no
+      tool effects.
+    - ``prepare``: inherited no-op (statement arguments resolve inside
       ``run_statement``, so a resolution failure is a failed step).
     - ``act``: run the staged statements through the statement core, commit
       them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
@@ -287,7 +288,7 @@ class ToolAgent(Agent, ABC):
             sources.append(self._instructions)
         return sources
 
-    def _render_instructions(self, task: AgentTask) -> None:
+    def _render_slots(self, task: AgentTask) -> None:
         """Render the user instructions into ``task.instructions``.
 
         1. No instructions: return.
@@ -309,8 +310,8 @@ class ToolAgent(Agent, ABC):
             )
         task.instructions = text
 
-    async def _async_render_instructions(self, task: AgentTask) -> None:
-        """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
+    async def _async_render_slots(self, task: AgentTask) -> None:
+        """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
         instructions = self._instructions
         if instructions is None:
             return
@@ -472,7 +473,7 @@ class ToolAgent(Agent, ABC):
         ...
 
     # ------------------------------------------------------------------ #
-    # Task seeding and lifecycle hooks (abstract, no shared body)
+    # Task seeding and lifecycle hooks
     # ------------------------------------------------------------------ #
     def _seed_task(self, task: ToolAgentTask, memo: dict[int, Any]) -> None:
         """

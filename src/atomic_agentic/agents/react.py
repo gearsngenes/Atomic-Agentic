@@ -71,7 +71,7 @@ from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..models.agents.statement_models import Statement
-from ..models.agents.records import LLMRecord, ToolStatementAgentRecord
+from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import ReActTask
 from ..utils.statements import (
     async_run_statement,
@@ -343,14 +343,3 @@ class ReActAgent(ToolStatementAgent):
         task.generated_response = statement.value  # STATE
         task.complete = True  # STATE
 
-    # ------------------------------------------------------------------ #
-    # Record construction
-    # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: ReActTask) -> ToolStatementAgentRecord:
-        """Assemble the completed ``ToolStatementAgentRecord`` from a finished task."""
-        return ToolStatementAgentRecord(
-            **self._record_base_fields(task),
-            statements=tuple(task.completed),
-            failed_statements=tuple(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-        )

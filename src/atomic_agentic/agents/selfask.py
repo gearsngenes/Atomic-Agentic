@@ -302,9 +302,9 @@ class SelfAskAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Rendering
     # ------------------------------------------------------------------ #
-    def _render_instructions(self, task: SelfAskTask) -> None:
+    def _render_slots(self, task: SelfAskTask) -> None:
         """
-        1. ``super()._render_instructions(task)`` (the main instructions)
+        1. ``super()._render_slots(task)`` (the main instructions)
         2. ``thinking_rounds == 0``: return (thinking never runs)
         3. invoke the opening question once with only its own parameter names;
            ``check_text`` its result into ``task.next_question``
@@ -312,7 +312,7 @@ class SelfAskAgent(ThinkingAgent):
            names; a non-``str`` result raises ``TypeError``; store it in
            ``task.thinking_instructions``
         """
-        super()._render_instructions(task)
+        super()._render_slots(task)
         if self._thinking_rounds == 0:
             return
         opener = self._opening_question
@@ -326,9 +326,9 @@ class SelfAskAgent(ThinkingAgent):
         )
         self._render_thinking_instructions(task)
 
-    async def _async_render_instructions(self, task: SelfAskTask) -> None:
-        """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
-        await super()._async_render_instructions(task)
+    async def _async_render_slots(self, task: SelfAskTask) -> None:
+        """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
+        await super()._async_render_slots(task)
         if self._thinking_rounds == 0:
             return
         opener = self._opening_question

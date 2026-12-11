@@ -1,4 +1,4 @@
-"""Dispatch-level tests of the builtin and method-call tools (``agents/tools.py``),
+"""Dispatch-level tests of the builtin and method-call tools (``agents/statement_gates.py``),
 independent of any agent: what a statement's ``len(...)`` or ``x.get(...)`` is
 allowed to reach."""
 
@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.agents.tools import make_attr_gate, make_builtin_gate
+from atomic_agentic.agents.statement_gates import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.prompts import SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolInvocationError

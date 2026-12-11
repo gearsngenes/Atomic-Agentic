@@ -167,14 +167,14 @@ PY_BUILTIN_ALIAS = "py_builtin"
 """Reserved Step.tool sentinel for a Python builtin call -- a name no real
 registered tool name may ever equal (enforced by utils/script.py's
 check_script_tool_name, which agents/sandbox.py's Sandbox applies). A step
-with this tool dispatches through the sandbox's builtin gate (agents.tools.make_builtin_gate)."""
+with this tool dispatches through the sandbox's builtin gate (agents.statement_gates.make_builtin_gate)."""
 
 ATTR_ALIAS = "__attr__"
 """Reserved Step.tool sentinel of an attribute step on a value the plan already
 holds: a call (`obj.method(...)`, ``Step.kwargs`` a dict, empty for a
 zero-argument call) or a plain read (`obj.y`, ``Step.kwargs`` is ``None``).
 Same treatment as PY_BUILTIN_ALIAS: reserved from real tool names, dispatches
-through the sandbox's attribute gate (agents.tools.make_attr_gate). A call
+through the sandbox's attribute gate (agents.statement_gates.make_attr_gate). A call
 counts toward tool-call budget accounting and the usage report; a read does
 not (a code node that is not a call is not a tool call)."""
 

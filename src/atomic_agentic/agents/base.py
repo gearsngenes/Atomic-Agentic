@@ -411,7 +411,7 @@ class Agent(AtomicInvokable, ABC):
         """
         return []
 
-    def _render_instructions(self, task: AgentTask) -> None:
+    def _render_slots(self, task: AgentTask) -> None:
         """Render this agent's instructions into ``task`` fields.
 
         Called as the last step of ``pre_process``. A subclass with
@@ -420,8 +420,8 @@ class Agent(AtomicInvokable, ABC):
         a no-op.
         """
 
-    async def _async_render_instructions(self, task: AgentTask) -> None:
-        """Async twin of ``_render_instructions``; the default is a no-op, so
+    async def _async_render_slots(self, task: AgentTask) -> None:
+        """Async twin of ``_render_slots``; the default is a no-op, so
         it runs inline. A subclass that overrides the sync hook must override
         this too (it awaits the instructions' ``async_invoke``)."""
 
@@ -649,9 +649,10 @@ class Agent(AtomicInvokable, ABC):
         ``switch_conversation`` cannot retarget this call), ``turns`` (a
         pinned copy of the window: ``records_window == 0`` -> ``[]``,
         ``None`` -> all, ``N`` -> the last ``N``), ``inputs`` (the same full
-        mapping, untouched), ``context`` (a shallow copy of the bound
-        conversation's context taken here -- the seed point; a later
-        ``remember()`` is not visible to the task), the ``pre_inputs``/
+        mapping, untouched), ``context`` (``WorkingVariable``s of the bound
+        conversation's context, each value a ``best_effort_copy``, built by
+        ``_seed_context`` -- the seed point; a later ``remember()`` is not
+        visible to the task), the ``pre_inputs``/
         ``post_inputs``/``agentic_inputs`` views, ``run_id`` (minted only
         when ``record_enabled``). Right after the task is built (before ``_seed_task``
         and ``pre_process``) ``_seed_context`` writes the call's
@@ -669,8 +670,7 @@ class Agent(AtomicInvokable, ABC):
         only if they declare it. ``agentic_inputs`` holds the
         names the agent's parameter sources declare (the instructions); it is
         the union over all sources, and each source takes only its own names
-        from it (not every system-prompt placeholder -- a ``ToolAgent``'s ``{TOOLS}``
-        etc. are render context, not agent parameters).
+        from it.
 
         The task class comes from ``_TASK_CLS``; ``_seed_task`` then does any
         family-specific seeding. Not overridden by subclasses. Pure
@@ -706,22 +706,22 @@ class Agent(AtomicInvokable, ABC):
     ) -> dict[int, Any]:
         """Build ``task.context``, once per call, and return the copy memo.
 
-        0. Every variable of the conversation's ``context`` becomes a
+        1. Every variable of the conversation's ``context`` becomes a
            ``WorkingVariable`` in ``task.context`` (the task's working context
            holds any value; ``record`` saves only data back).
-        1. With ``use_runtime_context``, the call's ``runtime_context`` dict
+        2. With ``use_runtime_context``, the call's ``runtime_context`` dict
            contributes its entries by their own keys; every key must be a valid
            Python identifier (not a keyword) not starting with
            ``TASK_RESULT_PREFIX``, stored NFKC-normalized, else
            ``AgentInvocationError`` (before anything is written).
-        2. ``inputs_to_context`` then contributes each source present in
+        3. ``inputs_to_context`` then contributes each source present in
            ``task.inputs`` (a defaulted one counts, since ``filter_inputs``
            already injected it) under its destination; an absent source is
            skipped. Merged after the runtime entries, so an explicit mapping
            wins a name clash.
-        3. One ``_write_context`` with ``create=True``: a writable variable is
+        4. One ``_write_context`` with ``create=True``: a writable variable is
            replaced, a readonly one skipped, an absent one created.
-        4. Every value is replaced by ``best_effort_copy`` with one memo for the
+        5. Every value is replaced by ``best_effort_copy`` with one memo for the
            whole task (two names holding one object keep sharing it), so the
            task never works on an object the caller or a conversation holds;
            they change only through ``record`` after the task. The memo is
@@ -801,7 +801,7 @@ class Agent(AtomicInvokable, ABC):
         1. Run ``pre_invoke`` over ``task.pre_inputs``; always overwrites
            ``task.user_prompt``. A non-``str`` result raises ``TypeError``
            naming the stage; errors the stage raises propagate unchanged.
-        2. Last step: ``_render_instructions(task)`` renders the agent's
+        2. Last step: ``_render_slots(task)`` renders the agent's
            instructions into the task's flat fields (a no-op without any).
 
         Returns ``task``.
@@ -814,12 +814,12 @@ class Agent(AtomicInvokable, ABC):
                 "the user prompt must be a string."
             )
         task.user_prompt = raw_prompt
-        self._render_instructions(task)
+        self._render_slots(task)
         return task
 
     async def async_pre_process(self, task: AgentTask) -> AgentTask:
         """Async mirror of ``pre_process``; ends with
-        ``_async_render_instructions(task)``."""
+        ``_async_render_slots(task)``."""
         logger.debug(f"Agent.{self.name}.pre_invoke preprocessing inputs asynchronously")
         raw_prompt = (await self._pre_invoke.async_invoke(task.pre_inputs)).result
         if not isinstance(raw_prompt, str):
@@ -828,7 +828,7 @@ class Agent(AtomicInvokable, ABC):
                 "the user prompt must be a string."
             )
         task.user_prompt = raw_prompt
-        await self._async_render_instructions(task)
+        await self._async_render_slots(task)
         return task
 
     def think(self, task: AgentTask) -> AgentTask:
@@ -922,7 +922,9 @@ class Agent(AtomicInvokable, ABC):
         """Build this round's phase-specific task messages.
 
         Build-once contract (``additional_messages`` passed to ``render_task``
-        extend the stored list, so they persist across retries within a phase):
+        extend the stored list, so they persist across retries within a phase;
+        a family that has several phases, such as ``ThinkingAgent``, clears the
+        list between them):
 
         1. If ``task.task_messages`` is already non-empty, this phase's
            messages are already built for this round — return it as-is

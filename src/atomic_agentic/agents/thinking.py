@@ -103,7 +103,7 @@ class ThinkingAgent(BasicAgent):
         """Invoke the thinking instructions once with only their own parameter
         names and store the text in ``task.thinking_instructions``; a non-``str``
         result raises ``TypeError``. A strategy calls this from its
-        ``_render_instructions`` at the point where thinking will run."""
+        ``_render_slots`` at the point where thinking will run."""
         thinking_instructions = self._thinking_instructions
         inputs = {
             p.name: task.agentic_inputs[p.name]

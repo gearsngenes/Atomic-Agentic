@@ -973,7 +973,7 @@ class TestTaskResultEntries:
         agent = make_stub_tool_agent()
         _commit(agent, result)
 
-        with caplog.at_level("DEBUG", logger="atomic_agentic.utils.agents"):
+        with caplog.at_level("DEBUG", logger="atomic_agentic.utils.core"):
             task = _new_task(agent)
 
         value = task.context["task_result_0"].value
@@ -985,7 +985,7 @@ class TestTaskResultEntries:
         agent = make_stub_tool_agent()
         _commit(agent, lock)
 
-        with caplog.at_level("WARNING", logger="atomic_agentic.utils.agents"):
+        with caplog.at_level("WARNING", logger="atomic_agentic.utils.core"):
             task = _new_task(agent)
 
         assert task.context["task_result_0"].value is lock

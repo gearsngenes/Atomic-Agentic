@@ -1,8 +1,8 @@
 """
 ScratchpadAgent: user-authored, fixed-count thinking strategy.
 
-``ScratchpadAgent`` is the one concrete ``ThinkingAgent`` shipped in this
-release. Each thinking round is one LLM call producing one free-text thought;
+``ScratchpadAgent`` is the plain fixed-count ``ThinkingAgent`` (``PlanAskAgent``
+and ``SelfAskAgent`` are the question-driven ones). Each thinking round is one LLM call producing one free-text thought;
 after the rounds the agent replies as a ``BasicAgent`` would. With ``stop_early`` the model may end
 thinking before the cap by returning ``more_thinking_required: false``.
 """
@@ -238,23 +238,23 @@ class ScratchpadAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Rendering
     # ------------------------------------------------------------------ #
-    def _render_instructions(self, task: ScratchpadTask) -> None:
+    def _render_slots(self, task: ScratchpadTask) -> None:
         """Render both instructions into the task.
 
-        1. ``super()._render_instructions(task)`` (the main instructions).
+        1. ``super()._render_slots(task)`` (the main instructions).
         2. ``thinking_rounds == 0``: return (thinking never runs).
         3. Invoke the thinking instructions once with only its own parameter names;
            a non-``str`` result raises ``TypeError``; store the text in
            ``task.thinking_instructions``.
         """
-        super()._render_instructions(task)
+        super()._render_slots(task)
         if self._thinking_rounds == 0:
             return
         self._render_thinking_instructions(task)
 
-    async def _async_render_instructions(self, task: ScratchpadTask) -> None:
-        """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
-        await super()._async_render_instructions(task)
+    async def _async_render_slots(self, task: ScratchpadTask) -> None:
+        """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
+        await super()._async_render_slots(task)
         if self._thinking_rounds == 0:
             return
         await self._async_render_thinking_instructions(task)

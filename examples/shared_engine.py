@@ -1,7 +1,7 @@
 """shared_engine.py
 
-One shared ``llm_engine`` for every example under ``examples/`` (PlanAct,
-ReAct and the thinking agents alike), so switching providers doesn't mean editing
+One shared ``llm_engine`` for the agent under test in the ``ToolAgent_Examples`` and
+``Thinking_Examples`` (PlanAct, ReAct, CodeAct and the thinking agents), so switching providers doesn't mean editing
 each example file by hand. It lives at the `examples/` root as one source
 of truth instead of a per-folder copy.
 
@@ -22,9 +22,10 @@ and JSON mode for the 2.5 family (Gemini 3.x models work on either).
 Only an example's own core agent under test (a ToolAgent or a thinking
 agent) should import this -- any BasicAgent/PlanActAgent/etc. sub-agents
 an example builds as delegation targets (e.g.
-ReAct_Examples/02_orchestrating_agents.py's builder/reviewer) get their
-own separate, fixed engine instead, so switching the provider under test
-never also silently switches what the sub-agents run on.
+ToolAgent_Examples/02_ReActAgent.py's builder/reviewer, or the story
+agents in story_agents.py) get their own separate, fixed OpenAI engine
+instead, so switching the provider under test never also silently switches
+what the sub-agents run on (and those examples need OPENAI_API_KEY).
 Thinking_Examples/02_PlanAskAgent.py is the one exception: its question
 writer deliberately shares the engine.
 

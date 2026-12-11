@@ -1,3 +1,13 @@
+"""
+The runtime gates of the statement family (``PlanActAgent``, ``ReActAgent``).
+
+``make_builtin_gate`` and ``make_attr_gate`` build the two dispatch tools a
+``Sandbox`` owns and rebuilds whenever its settings change: every builtin call
+and every attribute read or method call in a statement runs through one of
+them, so a name or attribute outside the sandbox's tables is refused at run
+time as well as at parse time. ``CodeActAgent`` does not use these; its script
+runs under its own gates in ``utils/codeact_runtime.py``.
+"""
 from __future__ import annotations
 
 import builtins

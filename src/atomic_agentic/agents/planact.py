@@ -118,6 +118,7 @@ class PlanActAgent(ToolStatementAgent):
     """
 
     _TASK_CLS = PlanActTask
+    _RECORD_CLS = PlanActAgentRecord
     result_cls: ClassVar[type[PlanActAgentResult]] = PlanActAgentResult
     TOOL_INSTRUCTIONS = ONESHOT_PLANNER_PROMPT
     _REJECTION_NOTICE = PLAN_REJECTION_NOTICE
@@ -242,18 +243,9 @@ class PlanActAgent(ToolStatementAgent):
     # ------------------------------------------------------------------ #
     # Record construction
     # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: PlanActTask) -> PlanActAgentRecord:
-        """
-        Assemble a completed ``PlanActAgentRecord`` from a finished
-        ``PlanActTask``: a direct field copy.
-        """
-        return PlanActAgentRecord(
-            **self._record_base_fields(task),
-            statements=tuple(task.completed),
-            failed_statements=tuple(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-            repair_rounds_used=task.repair_rounds_used,
-        )
+    def _extra_record_fields(self, task: PlanActTask) -> dict[str, Any]:
+        """``repair_rounds_used`` on top of the statement record's fields."""
+        return {"repair_rounds_used": task.repair_rounds_used}
 
     def result_payload_from_task(self, task: PlanActTask, result: Any) -> dict[str, Any]:
         """ToolStatementAgent payload plus ``repair_rounds_used``."""

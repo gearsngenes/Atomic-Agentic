@@ -215,10 +215,10 @@ class PlanAskAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Rendering
     # ------------------------------------------------------------------ #
-    def _render_instructions(self, task: PlanAskTask) -> None:
+    def _render_slots(self, task: PlanAskTask) -> None:
         """The plan step.
 
-        1. ``super()._render_instructions(task)`` (the main instructions).
+        1. ``super()._render_slots(task)`` (the main instructions).
         2. Invoke the questions supplier once with only its own parameter names;
            check the result with ``check_text_list``; store the tuple in
            ``task.questions``.
@@ -227,7 +227,7 @@ class PlanAskAgent(ThinkingAgent):
            names; a non-``str`` result raises ``TypeError``; store the text in
            ``task.thinking_instructions``.
         """
-        super()._render_instructions(task)
+        super()._render_slots(task)
         supplier = self._questions_supplier
         inputs = {
             p.name: task.agentic_inputs[p.name]
@@ -241,9 +241,9 @@ class PlanAskAgent(ThinkingAgent):
             return
         self._render_thinking_instructions(task)
 
-    async def _async_render_instructions(self, task: PlanAskTask) -> None:
-        """Async twin of ``_render_instructions`` (awaits ``async_invoke``)."""
-        await super()._async_render_instructions(task)
+    async def _async_render_slots(self, task: PlanAskTask) -> None:
+        """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
+        await super()._async_render_slots(task)
         supplier = self._questions_supplier
         inputs = {
             p.name: task.agentic_inputs[p.name]

@@ -137,7 +137,7 @@ class BasicAgent(Agent):
     # ------------------------------------------------------------------ #
     # Task-lifecycle hooks
     # ------------------------------------------------------------------ #
-    def _render_instructions(self, task: AgentTask) -> None:
+    def _render_slots(self, task: AgentTask) -> None:
         """Render the instructions into ``task.instructions``.
 
         1. Take only the instructions' own parameter names from ``task.agentic_inputs``.
@@ -157,8 +157,8 @@ class BasicAgent(Agent):
             )
         task.instructions = text
 
-    async def _async_render_instructions(self, task: AgentTask) -> None:
-        """Async twin of ``_render_instructions``; awaits the instructions' ``async_invoke``
+    async def _async_render_slots(self, task: AgentTask) -> None:
+        """Async twin of ``_render_slots``; awaits the instructions' ``async_invoke``
         so an agent used as the instructions never has its sync ``invoke`` called."""
         instructions = self._instructions
         inputs = {

@@ -4,7 +4,7 @@ import ast
 
 import pytest
 
-from atomic_agentic.agents.tools import make_attr_gate, make_builtin_gate
+from atomic_agentic.agents.statement_gates import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
 from atomic_agentic.agents.sandbox import Sandbox

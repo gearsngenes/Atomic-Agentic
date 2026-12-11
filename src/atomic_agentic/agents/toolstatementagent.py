@@ -24,6 +24,7 @@ from collections.abc import Sequence
 from typing import Any, Optional
 
 from .toolagent import ToolAgent
+from ..models.agents.records import ToolStatementAgentRecord
 from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
 from ..utils.agents import build_usage_report
@@ -40,7 +41,8 @@ class ToolStatementAgent(ToolAgent, ABC):
       its outcome is filed (``task.completed``/``failed_statements``) and bound
       into ``task.context``.
     - ``_issues``: the shared vet check (names, bindings, readonly, budget).
-    - ``prepare`` / ``async_prepare``: no-ops (arguments resolve in ``run_statement``).
+    - ``_build_record_from_task``: the statement record (``_RECORD_CLS``, with
+      ``_extra_record_fields`` for a family's own fields).
     - ``_exhaustion_detail``: the round's failed statements for the
       budget-exhausted error.
     - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
@@ -48,6 +50,21 @@ class ToolStatementAgent(ToolAgent, ABC):
     """
 
     _IS_CODEACT = False
+    _RECORD_CLS: type[ToolStatementAgentRecord] = ToolStatementAgentRecord
+
+    def _extra_record_fields(self, task: ToolStatementTask) -> dict[str, Any]:
+        """Fields a family adds to its record; none by default."""
+        return {}
+
+    def _build_record_from_task(self, task: ToolStatementTask) -> ToolStatementAgentRecord:
+        """Assemble the completed statement record from a finished task."""
+        return self._RECORD_CLS(
+            **self._record_base_fields(task),
+            statements=tuple(task.completed),
+            failed_statements=tuple(task.failed_statements),
+            regenerations_used=task.regenerations_used,
+            **self._extra_record_fields(task),
+        )
 
     @staticmethod
     def _namespace(task: ToolStatementTask) -> dict[str, Any]:

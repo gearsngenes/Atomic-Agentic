@@ -13,15 +13,22 @@ Run a case by name (the first one runs by default):
 Cases
 -----
 code_review  A builder agent writes code and a reviewer returns a grade and a
-             critique. ReAct reads each critique and decides what happens next:
-             rebuild with the critique, or stop once the grade clears the bar.
+             critique. The orchestrator reads each critique to decide what
+             happens next: rebuild with it, or stop once the reviewer accepts.
              The number of rounds is not known in advance. That is the
              contrast with PlanAct's delegator, whose steps are fixed up front.
+             Asks for the feature request; Enter takes the default (an LRU cache).
 incident     An on-call responder investigates an outage against a small mock
-             backend. A restart is refused (the service is cooling down), and
-             the model reacts by paging a person instead of retrying.
-math         The shortest case: a few math and console tools, one statement at
-             a time, with a readonly context variable.
+             backend. A restart can be refused (a health check is missing, or
+             the service is cooling down); the refusal comes back as the next
+             round's input and what the responder does about it is up to it: it
+             may check more, retry once the refusal is explained, or page a person.
+math         The shortest case: a few math tools, one statement at a time, with
+             a readonly context variable.
+
+The builder and reviewer of ``code_review`` run on a fixed OpenAI engine (a
+stronger model, so the reviewer asks for real revisions), so OPENAI_API_KEY is
+needed even when AA_AGENT_PROVIDER selects another provider for the agent under test.
 """
 import json
 import logging
@@ -34,14 +41,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from atomic_agentic.agents import BasicAgent, ReActAgent
 from atomic_agentic.llm import OpenAIEngine
 
-from prebuilt_tools import BASIC_MATH_TOOLS, CONSOLE_TOOLS, EXPONENT_TOOLS
+from prebuilt_tools import BASIC_MATH_TOOLS, EXPONENT_TOOLS
 from shared_engine import llm_engine
+from shared_helpers import ask, run_cases
 
 logging.basicConfig(level=logging.WARNING)
 
 # Sub-agents are delegation targets, not the agent under test: their engine is
-# fixed so switching the provider under test never also switches them.
-sub_agent_llm = OpenAIEngine(model="gpt-5-mini")
+# fixed so switching the provider under test never also switches them. This one
+# is a stronger model than the other examples use, so the reviewer asks for revisions.
+sub_agent_llm = OpenAIEngine(model="gpt-5.1")
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "output_markdowns"
 
@@ -49,7 +58,19 @@ OUT_DIR = Path(__file__).resolve().parent.parent / "output_markdowns"
 # ---------------------------------------------------------------------- #
 # code_review
 # ---------------------------------------------------------------------- #
+DEFAULT_REQUEST = (
+    "Write a Python module with a class LRUCache(capacity, ttl_seconds=None). get(key) returns None "
+    "when the key is missing or expired and otherwise marks it most recently used; put(key, value) "
+    "evicts the least recently used key when over capacity; __contains__ must not change recency; "
+    "__len__ counts only unexpired keys. Raise ValueError for a capacity below 1. Every operation "
+    "must be O(1) and safe to call from several threads. Include type hints and docstrings, and end "
+    "with a short self-check under `if __name__ == '__main__'`."
+)
+
+
 def code_review() -> None:
+    request = ask("Feature request", DEFAULT_REQUEST)
+
     def builder_pre(task_description: str | None = None, *, review_feedback: dict | None = None) -> str:
         if review_feedback is not None:
             return (
@@ -80,9 +101,8 @@ def code_review() -> None:
     reviewer = BasicAgent(
         name="CodeReviewer",
         description=(
-            'Inputs: draft_code and criteria (a string). Returns {"approval_status": "Rebuild"|"Acceptable"|'
-            '"Outstanding", "feedback": <critique>}. On "Rebuild", pass the whole result to '
-            "CodeBuilderAgent's review_feedback argument. Acceptable or Outstanding means stop."
+            "Reviews a code draft against a set of criteria. Returns an approval_status "
+            '("Rebuild", "Acceptable" or "Outstanding") and written feedback.'
         ),
         llm_engine=sub_agent_llm,
         instructions=(
@@ -110,18 +130,16 @@ def code_review() -> None:
 
     orchestrator = ReActAgent(
         name="AgenticOrchestrator",
-        description="Runs a build, review, revise loop between a code builder and a code reviewer.",
+        description="Gets code built to a request and reviewed until the reviewer accepts it.",
         llm_engine=llm_engine,
         statements_limit=10,
         record_enabled=True,
         instructions=(
-            "You run a build and review loop with the provided tools.\n"
-            "1. Strictly alternate: builder, reviewer, builder, reviewer. Never call one twice in a row.\n"
-            "2. Call CodeReviewer with the latest draft as draft_code and a criteria string capturing "
-            "every requirement of the user's task. Keep the criteria the same each round.\n"
-            "3. If approval_status is 'Acceptable' or 'Outstanding', return the latest draft.\n"
-            "4. Otherwise call CodeBuilderAgent with the reviewer's whole result as review_feedback.\n"
-            "Only approval_status decides whether to continue; never judge the code yourself."
+            "You manage a build-and-review loop between a code builder and a code reviewer. The reviewer "
+            "checks each draft against every requirement of the user's request, the same ones each time. "
+            "When the reviewer asks for a rebuild, the builder gets the reviewer's whole critique; when "
+            "the reviewer accepts, the accepted code is your final answer. Only the reviewer decides "
+            "whether the code is good enough; never judge it yourself."
         ),
     )
     # Truncated previews push the model to refer to a result by name instead of retyping it.
@@ -129,15 +147,7 @@ def code_review() -> None:
     orchestrator.sandbox.register_tool(builder)
     orchestrator.sandbox.register_tool(reviewer)
 
-    task = (
-        "Write a Python module with a class LRUCache(capacity, ttl_seconds=None). get(key) returns None "
-        "when the key is missing or expired and otherwise marks it most recently used; put(key, value) "
-        "evicts the least recently used key when over capacity; __contains__ must not change recency; "
-        "__len__ counts only unexpired keys. Raise ValueError for a capacity below 1. Every operation "
-        "must be O(1) and safe to call from several threads. Include type hints and docstrings, and end "
-        "with a short self-check under `if __name__ == '__main__'`."
-    )
-    result = orchestrator.invoke({"prompt": task})
+    result = orchestrator.invoke({"prompt": request})
     record = orchestrator.get_conversation().records[-1]
 
     print(f"\nRounds (statements) used: {len(record.statements)}")
@@ -175,16 +185,14 @@ def check_service_health(service: str) -> dict:
 
 
 def check_dependencies(service: str) -> list:
-    """Return the upstream services this service depends on (empty if none). Check the health of
-    EACH one too: the real root cause may be upstream, not the service you started with."""
+    """Return the upstream services this service depends on (empty if none)."""
     if service not in _SERVICES:
         raise KeyError(f"{service!r} is not a monitored service.")
     return list(_SERVICES[service]["depends_on"])
 
 
 def restart_service(service: str) -> str:
-    """Restart a service. Raises RuntimeError when: its own health or a dependency's health has
-    not been checked this run, or it was restarted too recently and is cooling down."""
+    """Restart a service. Raises RuntimeError if the restart is refused."""
     if service not in _SERVICES:
         raise KeyError(f"{service!r} is not a monitored service.")
     unchecked = [s for s in [service, *_SERVICES[service]["depends_on"]] if s not in _HEALTH_CHECKED]
@@ -214,11 +222,8 @@ def incident() -> None:
     responder.sandbox.register_tools([check_service_health, check_dependencies, restart_service, page_oncall])
     task = (
         "The service 'checkout-api' is reporting errors. Investigate and resolve the issue if you can, "
-        "or escalate to the on-call engineer if you can't.\n"
-        "Check the reported service's health first. If it is not healthy, check EACH DEPENDENCY: the "
-        "real problem may be upstream. Restart a service only once you know which one is unhealthy. "
-        "If a restart fails, do not retry it: page the on-call engineer with what you found.\n"
-        "When done, `return` one plain sentence of your own summarizing what was wrong and what you did."
+        "or escalate to the on-call engineer if you can't. When you are done, answer with one plain "
+        "sentence summarizing what was wrong and what you did."
     )
     result = responder.invoke({"prompt": task})
     record = responder.get_conversation().records[-1]
@@ -235,20 +240,19 @@ def incident() -> None:
 def math_case() -> None:
     agent = ReActAgent(
         name="MathOrchestrator",
-        description="Solves multi-step arithmetic with math and console tools.",
+        description="Solves multi-step arithmetic with math tools.",
         llm_engine=llm_engine,
         statements_limit=15,  # the last statement must be a return
         record_enabled=True,
     )
-    for tools in (BASIC_MATH_TOOLS, CONSOLE_TOOLS, EXPONENT_TOOLS):
+    for tools in (BASIC_MATH_TOOLS, EXPONENT_TOOLS):
         agent.sandbox.register_tools(tools)
     agent.get_conversation().remember("PI", math.pi, "The mathematical constant pi.", readonly=True)
     task = (
-        "Solve EACH question and print '<question>: <answer>' after solving it:\n"
-        "1) The area of a circle with radius 5 (pi * r^2).\n"
+        "Answer ONLY these questions and print each result as '<question #>) <answer>':\n"
+        "1) The area of a circle with radius 5.\n"
         "2) The hypotenuse of a triangle with legs 3 and 4.\n"
-        "3) The volume of a cylinder with radius 2 and height 10.\n"
-        "Stop once all three are answered. Return None."
+        "3) The volume of a cylinder with radius 2 and height 10."
     )
     agent.invoke({"prompt": task})
     print("\nExecuted statements:\n")
@@ -258,6 +262,4 @@ def math_case() -> None:
 CASES = {"code_review": code_review, "incident": incident, "math": math_case}
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or ["code_review"]:
-        print(f"\n{'=' * 20} {name} {'=' * 20}")
-        CASES[name]()
+    run_cases(CASES, "code_review")

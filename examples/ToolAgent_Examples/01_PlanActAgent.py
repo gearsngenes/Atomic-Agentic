@@ -13,9 +13,14 @@ Run a case by name (the first one runs by default):
 
 Cases
 -----
-delegator  A super planner splits one task between two sub-planners (a haiku
-           planner and a math planner), each with its own tools. The sub-planners
-           are registered as tools of the super planner, so one plan calls both.
+delegator  One task, two kinds of work. A haiku planner and a math planner, each
+           with its own tools, are registered as tools of a super planner, which
+           routes each part of the task to the right one.
+story      An outliner, a writer and a reviewer are tools of a story director.
+           The plan spells out every review-and-revise cycle, so the tool-call
+           budget grows with the number of cycles (2 * cycles + 2). Asks for the
+           story idea and the cycle count; Enter takes the default. Prints the
+           executed plan.
 builtin    No tools at all: the task is solved with arithmetic and the allowed
            builtins. Prints the executed script (``record.render_as_code()``).
 async      Independent statements may run at the same time
@@ -23,6 +28,10 @@ async      Independent statements may run at the same time
            seconds, or about 15 when limited to one at a time.
 repair     A tool raises inside the plan. With ``replanning_limit`` the model is
            shown what completed and what failed, and writes a plan for the rest.
+
+The sub-agents of ``delegator`` and ``story`` run on a fixed OpenAI engine, so
+OPENAI_API_KEY is needed even when AA_AGENT_PROVIDER selects another provider
+for the agent under test.
 """
 import logging
 import math
@@ -38,6 +47,15 @@ from atomic_agentic.llm import OpenAIEngine
 
 from prebuilt_tools import BASIC_MATH_TOOLS, EXPONENT_TOOLS, STAT_TOOLS
 from shared_engine import llm_engine
+from shared_helpers import run_cases
+from story_agents import (
+    DIRECTOR_INSTRUCTIONS,
+    ask_story_inputs,
+    build_story_agents,
+    print_story_state,
+    save_story,
+    seed_story_state,
+)
 
 logging.basicConfig(level=logging.WARNING)
 
@@ -59,36 +77,28 @@ def delegator() -> None:
         ),
     )
 
-    def print_haiku(haiku_topic: str, haiku: str) -> None:
-        print(f"---\n**{haiku_topic}**\n{haiku}\n---")
-
-    def print_math_solution(problem: str, solution: str) -> None:
-        print(f"Question: {problem}\nAnswer: {solution}")
-
     haiku_planner = PlanActAgent(
         name="BatchHaikuPlanner",
-        description="Writes a haiku for each topic it is given and prints it.",
+        description="Writes a haiku for each topic it is given and returns them.",
         llm_engine=sub_agent_llm,
         replanning_limit=2,
     )
     haiku_planner.sandbox.register_tool(haiku_writer)
-    haiku_planner.sandbox.register_tool(print_haiku, description="Print a haiku with its topic as the title.")
 
     math_planner = PlanActAgent(
         name="BatchMathPlanner",
-        description="Solves each math problem it is given with the math tools and prints it.",
+        description="Solves each math problem it is given with the math tools and returns the solutions.",
         llm_engine=sub_agent_llm,
         replanning_limit=2,
     )
     for tools in (BASIC_MATH_TOOLS, EXPONENT_TOOLS, STAT_TOOLS):
         math_planner.sandbox.register_tools(tools)
-    math_planner.sandbox.register_tool(print_math_solution, description="Print a math problem and its solution.")
 
-    # The agent under test: it never touches a haiku or a sum itself; its plan
-    # only decides who gets which part.
+    # The agent under test: it never writes a haiku or solves a sum itself; it
+    # routes each part of the task to the sub-planner that can do it.
     super_planner = PlanActAgent(
         name="SuperPlanner",
-        description="Splits a task between sub-planners.",
+        description="Handles a request that mixes creative writing and math.",
         llm_engine=llm_engine,
         replanning_limit=2,
     )
@@ -98,15 +108,43 @@ def delegator() -> None:
     topics = ["A frog jumps in a pond", "Autumn leaves falling", "Snow on a mountain peak"]
     problems = ["12 * 8 + 5", "(3 + 4) * 2", "maximum of [3, 7, 2, 9, 4]"]
     task = (
-        f"Give BatchHaikuPlanner this task, word for word:\n"
-        f"'For each of these topics, write a haiku with HaikuWriter and print it with print_haiku: {topics}'\n\n"
-        f"Give BatchMathPlanner this task, word for word:\n"
-        f"'Solve each of these problems and print each with print_math_solution: {problems}'\n\n"
-        "Print and return nothing yourself; the sub-planners do the printing."
+        f"Write a haiku for each of these topics: {topics}\n"
+        f"Solve each of these math problems: {problems}\n"
+        "Give me all of the results."
     )
     result = super_planner.invoke({"prompt": task})
-    print(f"\nDone in {result.elapsed_time:.1f}s. Plan:")
+    print(f"\nResult: {result.result}")
+    print(f"\nDone in {result.elapsed_time:.1f}s. The super planner's plan:")
     print(super_planner.get_conversation().records[-1].render_as_code())
+    for planner in (haiku_planner, math_planner):
+        print(f"\n{planner.name}'s plan:")
+        print(planner.get_conversation().records[-1].render_as_code())
+
+
+def story() -> None:
+    story_idea, loops = ask_story_inputs()
+    outliner, writer, reviewer = build_story_agents()
+
+    director = PlanActAgent(
+        name="StoryDirector",
+        description="Directs an outliner, a writer and a reviewer to turn a story idea into a polished story.",
+        llm_engine=llm_engine,
+        record_enabled=True,
+        replanning_limit=1,
+        tool_calls_limit=2 * loops + 2,  # outline + first draft + cycles * (review + rewrite)
+        pre_invoke=lambda story_idea: f"Write a story based on the following idea: {story_idea!r}",
+        instructions=DIRECTOR_INSTRUCTIONS,
+    )
+    for tool in (outliner, writer, reviewer):
+        director.sandbox.register_tool(tool)
+    conversation = director.get_conversation()
+    seed_story_state(conversation)
+
+    result = director.invoke({"story_idea": story_idea, "loops": loops})
+    print(f"\nExecuted plan ({loops} cycle(s), {result.usage_report.total_dispatched} tool calls):")
+    print(conversation.records[-1].render_as_code())
+    print_story_state(conversation)
+    save_story(str(result.result), "planact_story.md")
 
 
 def builtin() -> None:
@@ -121,7 +159,7 @@ def builtin() -> None:
     # plan cannot change it.
     agent.get_conversation().remember("PI", math.pi, "The mathematical constant pi.", readonly=True)
     task = (
-        "Answer ONLY these questions and call 'print' on each result as '<question #>) <answer>':\n"
+        "Answer ONLY these questions and print each result as '<question #>) <answer>':\n"
         "1) The area of a circle with radius 5.\n"
         "2) The hypotenuse of a triangle with legs 3 and 4.\n"
         "3) The volume of a cylinder with radius 2 and height 10."
@@ -143,9 +181,7 @@ def async_dispatch() -> None:
         replanning_limit=2,
     )
     agent.sandbox.register_tool(to_tool(delay_print, name="DelayPrint", description="Delay for 3 seconds."))
-    # A bare call runs alone, so each call is assigned to its own name:
-    # independent assignments may then overlap.
-    prompt = "Call 'DelayPrint' exactly five times, assigning each call's result to its own name (r1 to r5)."
+    prompt = "Call 'DelayPrint' five times."
     for label, limit in (("one at a time", 1), ("concurrent", None)):
         agent.statement_concurrency_limit = limit
         start = time.time()
@@ -189,9 +225,7 @@ def repair() -> None:
         print(f"Failed: {statement.source}  ->  {failed.error!r}")
 
 
-CASES = {"delegator": delegator, "builtin": builtin, "async": async_dispatch, "repair": repair}
+CASES = {"delegator": delegator, "story": story, "builtin": builtin, "async": async_dispatch, "repair": repair}
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or ["delegator"]:
-        print(f"\n{'=' * 20} {name} {'=' * 20}")
-        CASES[name]()
+    run_cases(CASES, "delegator")

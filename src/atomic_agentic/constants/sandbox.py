@@ -30,16 +30,14 @@ value-in/value-out functions, never a blocklist over ``dir(builtins)`` (which
 also holds ``__loader__``, ``__spec__`` and the like). Read by the sandbox
 (``agents/sandbox.py``) and, through it, the parse-time check in
 utils/script.py's _build_call_step and the builtin gate made by
-agents/tools.py's make_builtin_gate (runtime enforcement, the authoritative
+agents/statement_gates.py's make_builtin_gate (runtime enforcement, the authoritative
 gate; the parse-time check exists so a real-but-disallowed builtin name gets a
 specific regen-repair message instead of the generic "unregistered tool" one).
 ``type`` is single-argument only (enforced at dispatch)."""
 
-_INT_METHODS: frozenset[str] = frozenset({"bit_length", "to_bytes"})
-
 # What a script may use on a value of each builtin type, in three kinds: accessors
 # (return a value, leave the object unchanged), mutators (change it in place) and
-# attributes. The attribute gate made by agents.tools.make_attr_gate resolves the
+# attributes. The attribute gate made by agents.statement_gates.make_attr_gate resolves the
 # receiver's most specific class in the sandbox's table (walking its MRO, so a
 # subclass resolves to its nearest table class) and calls the method off
 # that class itself, never off the instance. ``format``/``format_map`` are

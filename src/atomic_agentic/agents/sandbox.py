@@ -57,7 +57,7 @@ from ..models.agents.sandbox import TypeMembers
 from ..utils.core import normalize_name_key, validate_name
 from ..utils.rendering import render_sandbox
 from ..utils.script import check_script_tool_name
-from .tools import make_attr_gate, make_builtin_gate
+from .statement_gates import make_attr_gate, make_builtin_gate
 
 __all__ = ["Sandbox"]
 
