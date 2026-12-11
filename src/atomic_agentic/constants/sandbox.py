@@ -214,21 +214,38 @@ _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", 
 # the deadline); __class_getitem__, __instancecheck__, __subclasscheck__, __subclasshook__,
 # __prepare__ (only useful with metaclasses or generics, which are not available); __dir__,
 # __sizeof__, __slots__ (no use in a script); __doc__, __module__, __qualname__ (Python sets them).
-CLASS_DUNDERS: frozenset[str] = frozenset({
-    "__init__", "__new__", "__repr__", "__str__", "__format__", "__bytes__", "__hash__", "__bool__",
-    "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
+# Both groups are permitted; the split records who can invoke the method, for the docs and for a
+# later per-group knob. Nothing reads the groups separately yet.
+#
+# Framework-reachable: the framework itself can call these on a script object, outside the
+# script's deadline (the copy of a saved value, a preview or log line, a dict or set lookup).
+# Each runs script code at a time the timeout does not cover; the cost is documented.
+#   __getattr__ (probes during copy and display), __new__ (copy reconstruction), __hash__ and
+#   __eq__ (memo and container lookups), __repr__ and __str__ (previews, logs, the answer's text).
+FRAMEWORK_REACHABLE_DUNDERS: frozenset[str] = frozenset({
+    "__getattr__", "__new__", "__hash__", "__eq__", "__repr__", "__str__",
+})
+"""Class dunders the framework can invoke on a script object after the script's deadline."""
+
+# Script-only: invoked by the script's own syntax (operators, indexing, iteration, `with`, calls).
+SCRIPT_ONLY_DUNDERS: frozenset[str] = frozenset({
+    "__init__", "__format__", "__bytes__", "__bool__",
+    "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
     "__len__", "__length_hint__", "__getitem__", "__setitem__", "__delitem__", "__contains__",
     "__iter__", "__next__", "__reversed__", "__missing__", "__call__",
     "__enter__", "__exit__", "__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__",
     "__neg__", "__pos__", "__abs__", "__invert__", "__int__", "__float__", "__complex__",
     "__index__", "__round__",
-    "__getattr__", "__setattr__", "__delattr__", "__get__", "__set__", "__delete__",
+    "__setattr__", "__delattr__", "__get__", "__set__", "__delete__",
 }) | {
     f"__{prefix}{stem}__"
     for stem in _OPERATOR_STEMS
     for prefix in ("", "r", "i")
     if not (prefix == "i" and stem == "divmod")
 }
+"""Class dunders only the script's own syntax invokes."""
+
+CLASS_DUNDERS: frozenset[str] = FRAMEWORK_REACHABLE_DUNDERS | SCRIPT_ONLY_DUNDERS
 """The dunder names a script class may define (see the comment above for what is refused)."""
 
 __all__ = [
@@ -249,4 +266,6 @@ __all__ = [
     "CODE_FILE_ATTRS",
     "CODE_NODES",
     "CLASS_DUNDERS",
+    "FRAMEWORK_REACHABLE_DUNDERS",
+    "SCRIPT_ONLY_DUNDERS",
 ]

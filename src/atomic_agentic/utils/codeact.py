@@ -13,6 +13,7 @@ early feedback, deliberately loose, and the run-time gates are the authority.
 from __future__ import annotations
 
 import ast
+import symtable
 import builtins
 import traceback
 from collections.abc import Iterable, Iterator
@@ -94,6 +95,35 @@ def _class_body_bindings(node: ast.AST, in_class: bool = False) -> Iterator[tupl
         )
 
 
+def _local_result_lines(source: str) -> list[int]:
+    """Line numbers of the functions, methods and class bodies that assign
+    ``__result__`` as a local (no ``global __result__`` there), when the module
+    itself never assigns it: only a module-level binding is the script's
+    result, so the answer would be lost. Comprehension scopes are skipped: they
+    bind the enclosing scope."""
+    top = symtable.symtable(source, _FILENAME, "exec")
+    try:
+        if top.lookup(SCRIPT_RESULT_NAME).is_assigned():
+            return []
+    except KeyError:
+        pass
+    found: list[int] = []
+
+    def walk(table: symtable.SymbolTable) -> None:
+        for child in table.get_children():
+            if child.get_name() not in {"listcomp", "setcomp", "dictcomp", "genexpr"}:
+                try:
+                    symbol = child.lookup(SCRIPT_RESULT_NAME)
+                except KeyError:
+                    symbol = None
+                if symbol is not None and symbol.is_assigned() and not symbol.is_global():
+                    found.append(child.get_lineno())
+            walk(child)
+
+    walk(top)
+    return found
+
+
 def vet_script(
     source: str,
     sandbox: Sandbox,
@@ -153,6 +183,12 @@ def vet_script(
         else:
             continue
         problems.add((node.lineno, text))
+    for lineno in _local_result_lines(source):
+        problems.add((lineno, (
+            f"you define {SCRIPT_RESULT_NAME} locally here but never assign it at top level, "
+            f"so it will be lost after execution; assign it at top level "
+            f"(for example `{SCRIPT_RESULT_NAME} = main()`) or declare `global {SCRIPT_RESULT_NAME}` first."
+        )))
     for node, name in _class_body_bindings(tree):
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))

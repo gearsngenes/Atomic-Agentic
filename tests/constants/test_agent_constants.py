@@ -312,3 +312,11 @@ class TestClassDunders:
         assert {"__add__", "__radd__", "__iadd__", "__divmod__", "__rdivmod__", "__ror__", "__imatmul__"} <= CLASS_DUNDERS
         assert "__idivmod__" not in CLASS_DUNDERS
 
+
+class TestClassDunderGroups:
+    def test_the_groups_partition_the_allowed_set(self) -> None:
+        from atomic_agentic.constants.sandbox import CLASS_DUNDERS, FRAMEWORK_REACHABLE_DUNDERS, SCRIPT_ONLY_DUNDERS
+
+        assert FRAMEWORK_REACHABLE_DUNDERS | SCRIPT_ONLY_DUNDERS == CLASS_DUNDERS
+        assert not FRAMEWORK_REACHABLE_DUNDERS & SCRIPT_ONLY_DUNDERS
+        assert {"__getattr__", "__new__", "__hash__", "__eq__", "__repr__", "__str__"} == FRAMEWORK_REACHABLE_DUNDERS

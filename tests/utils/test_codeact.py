@@ -98,6 +98,42 @@ class TestVetClassDunders:
         assert not {"Import", "ImportFrom", "alias", "MatchClass"} & CODE_NODES
 
 
+class TestVetResultScope:
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def main():\n    __result__ = 1\nmain()",
+            "class A:\n    def go(self):\n        __result__ = 1\nA().go()",
+            "class A:\n    __result__ = 1",
+                        "def outer():\n    def inner():\n        __result__ = 1\n    inner()",
+        ],
+    )
+    def test_a_local_result_assignment_is_rejected(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="never assign it at top level"):
+            vet(source)
+
+    def test_the_message_names_the_line_of_the_scope(self) -> None:
+        with pytest.raises(BlackboardParseError, match="line 2: you define __result__ locally"):
+            vet("x = 1\ndef main():\n    __result__ = x\nmain()")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def main():\n    global __result__\n    __result__ = 1\nmain()",
+            "def main():\n    return 1\n__result__ = main()",
+            "def main():\n    return __result__\n__result__ = 1\nmain()",
+            "def total():\n    __result__ = []\n    return __result__\n__result__ = total()",
+            "__result__ = None\ndef main():\n    __result__ = 1\nmain()",
+            "if True:\n    __result__ = 1",
+            "try:\n    __result__ = 1\nexcept Exception:\n    __result__ = None",
+            "__result__ = [n for n in range(3)]",
+            "__result__ = [y := n for n in range(3)]",
+        ],
+    )
+    def test_top_level_and_global_assignments_pass(self, source: str) -> None:
+        assert isinstance(vet(source), ast.Module)
+
+
 class TestVetAccepts:
     @pytest.mark.parametrize(
         "source",

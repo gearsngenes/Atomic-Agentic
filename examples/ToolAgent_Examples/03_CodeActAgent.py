@@ -165,7 +165,7 @@ def story(story_idea: str = "A lighthouse keeper discovers the light has been gu
         timeout=600,
         pre_invoke=lambda story_idea: (
             f"Write a story based on the following idea: {story_idea!r}\n"
-            "Return the writer's final draft as output."
+            "Return the writer's final draft string as output."
         ),
         instructions=DIRECTOR_INSTRUCTIONS,
     )

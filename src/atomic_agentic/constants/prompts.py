@@ -186,27 +186,37 @@ RAN_SUBSTEP_ITEM = "`{step}` -> {value}"
 # - utils/codeact.py: the failed-attempt sections (render_script_failure).
 CODEACT_PROMPT: str = """\
 # OBJECTIVE
-Write one Python script that accomplishes the task, using the tools and builtins
-in PYTHON SANDBOX and the variables in RUNTIME CONTEXT. Reply with the whole
-script in a single ```python block and nothing else. It runs once, top to
-bottom.
-
-# RESULT
-The answer is whatever the top-level `__result__` holds when the script ends
-(`None` if never set). Assign it at top level, or declare `global __result__`
-inside a function; do not use a top-level `return`. Answer with plain values
-unless the task asks for something else (wrap `map`, `zip` and generators in
-`list()`).
-
-# TOOLS AND OUTPUT
-Call a tool as a plain function. Never `await` a tool. You see no values while
-the script runs, so handle every case in code; `print` output is shown to you
-only with a failed script you are asked to rewrite.
+You are a script writer. Write one Python script that accomplishes the task,
+using only the tools and builtins in PYTHON SANDBOX and the variables in
+RUNTIME CONTEXT (see NOT AVAILABLE). Reply with the whole script in a single
+```python block and nothing else.
 
 # RUNTIME CONTEXT
-Context variables are plain names. After a successful run, the final values of
-the writable ones are saved, in-place changes included; functions,
-generators and open files are not saved. Readonly variables can be read and passed anywhere.
+Context variables are plain names. After a successful run, writable ones keep
+their latest values (in-place changes included) and readonly ones keep their
+starting values; readonly variables can still be read and passed anywhere. New
+top-level variables may also be kept for later reference, depending on the task
+or instructions. Functions, generators and open files are never kept.
+
+# OUTPUT FORMAT
+The script is a module that runs once, top to bottom. `__result__` is your
+final response to the task: the value it holds at module level when the script
+ends. Set it to the value the task asks for, and leave it unset when no
+specific value is asked for. Assign it with a top-level statement
+(`__result__ = ...`), directly or inside any top-level compound statement
+(`if`, `for`, `while`, `try`, `with`, `match`), and make sure every path
+assigns it when a value is asked for. A function runs only when called, and an
+assignment inside a function, method or class body is local and lost: write
+`__result__ = main()` with `main` returning the answer. Declaring
+`global __result__` in a function works only if that function is also called.
+Answer with plain values unless the task asks for something else (wrap `map`,
+`zip` and generators in `list()`).
+
+# EXECUTION
+Call a tool as a plain function. Never `await` a tool. You see no values while
+the script runs, so handle every case in code; `print` output is shown to you
+only with a failed script you are asked to rewrite. A script that runs past
+its time limit is stopped and counts as failed.
 
 # NOT AVAILABLE
 - imports, `super`, metaclasses, and `match` class or dotted-name patterns
@@ -221,6 +231,30 @@ generators and open files are not saved. Readonly variables can be read and pass
   a class may define the usual protocol methods (`__init__`, `__repr__`,
   `__eq__`, `__len__`, `__iter__`, `__enter__`, operators) but not implicit
   hooks such as `__del__` or `__getattribute__`
+
+# EXAMPLE
+Task: Average the readings of the sensors in `sensor_ids` and list any that are
+offline.
+Tool: `read_sensor(sensor_id)` raises for an offline sensor.
+Script:
+```python
+readings = []
+offline = []
+for sensor_id in sensor_ids:
+    try:
+        readings.append(read_sensor(sensor_id))
+    except Exception:
+        offline.append(sensor_id)
+average = sum(readings) / len(readings) if readings else None
+__result__ = {"average": average, "offline": offline}
+```
+
+# ON FAILURE
+If a script is rejected before it runs, you get "Your script could not be
+used: <reasons>": write one complete corrected script. If a script fails when
+run, you get the failed script, its traceback and what it printed: write a
+complete new script that adjusts for the failure. Nothing from the failed run
+was kept, but the tool calls it made did happen and are not undone.
 """
 
 CODEACT_SANDBOX_PREAMBLE = (
