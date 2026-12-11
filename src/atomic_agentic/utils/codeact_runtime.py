@@ -28,7 +28,7 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.statement_models import Step
-from .agents import best_effort_copy
+from .core import best_effort_copy
 from .codeact import _FILENAME
 from .core import run_coro_sync
 

@@ -37,8 +37,7 @@ from ..constants.agents import (
 )
 from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE, EMPTY_MESSAGE
 from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.agents import best_effort_copy
-from ..utils.core import find_non_data, is_reserved_name, normalize_name_key, validate_name
+from ..utils.core import best_effort_copy, find_non_data, is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
     semantically_identical,
     insert_by_category,

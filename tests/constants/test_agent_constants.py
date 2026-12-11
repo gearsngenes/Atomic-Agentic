@@ -304,6 +304,7 @@ class TestClassDunders:
             "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "__class_getitem__",
             "__instancecheck__", "__subclasscheck__", "__prepare__", "__slots__", "__doc__",
             "__module__", "__qualname__", "__dir__", "__sizeof__",
+            "__getattr__", "__setattr__", "__delattr__",
         }
 
     def test_the_operator_families_are_generated(self) -> None:
@@ -319,4 +320,4 @@ class TestClassDunderGroups:
 
         assert FRAMEWORK_REACHABLE_DUNDERS | SCRIPT_ONLY_DUNDERS == CLASS_DUNDERS
         assert not FRAMEWORK_REACHABLE_DUNDERS & SCRIPT_ONLY_DUNDERS
-        assert {"__getattr__", "__new__", "__hash__", "__eq__", "__repr__", "__str__"} == FRAMEWORK_REACHABLE_DUNDERS
+        assert {"__new__", "__hash__", "__eq__", "__repr__", "__str__", "__getitem__"} == FRAMEWORK_REACHABLE_DUNDERS

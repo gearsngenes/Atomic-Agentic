@@ -81,10 +81,15 @@ class TestVetClassDunders:
     @pytest.mark.parametrize(
         "name",
         ["__init__", "__eq__", "__len__", "__iter__", "__enter__", "__add__", "__radd__", "__iadd__",
-         "__getattr__", "__get__", "__call__", "__hash__"],
+         "__get__", "__set__", "__call__", "__hash__", "__getitem__"],
     )
     def test_protocol_dunders_are_accepted_in_a_class(self, name: str) -> None:
         vet(f"class A:\n    def {name}(self, *a):\n        pass")
+
+    @pytest.mark.parametrize("name", ["__getattr__", "__setattr__", "__delattr__"])
+    def test_attribute_hooks_are_refused_in_a_class(self, name: str) -> None:
+        with pytest.raises(BlackboardParseError, match=f"defining '{name}'"):
+            vet(f"class A:\n    def {name}(self, *a):\n        pass")
 
     def test_dunder_shaped_names_outside_a_class_body_are_not_checked(self) -> None:
         vet("__result__ = 1\ndef f():\n    __x__ = 1\nclass A:\n    def go(self):\n        __y__ = 1\n        return __y__")
@@ -99,6 +104,10 @@ class TestVetClassDunders:
 
 
 class TestVetResultScope:
+    def test_a_user_function_named_like_a_comprehension_scope_is_still_checked(self) -> None:
+        with pytest.raises(BlackboardParseError, match="never assign it at top level"):
+            vet("def genexpr():\n    __result__ = 1\ngenexpr()")
+
     @pytest.mark.parametrize(
         "source",
         [

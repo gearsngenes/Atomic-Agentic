@@ -24,7 +24,7 @@ from ..llm.base import LLMEngine
 from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import PlanAskTask
 from ..models.agents.thoughts import QAThought
-from ..utils.agents import check_text_list
+from ..utils.core import check_text_list
 from ..utils.rendering import frame_content, render_qa_thoughts
 
 

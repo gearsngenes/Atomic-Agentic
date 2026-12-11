@@ -289,7 +289,7 @@ class TestToolAgentConstruction:
 # Abstract contract
 # --------------------------------------------------------------------------- #
 _HOOKS = (
-    "think", "async_think", "prepare", "async_prepare",
+    "think", "async_think",
     "act", "async_act", "_render_steps", "_render_directive",
 )
 
@@ -305,7 +305,7 @@ class TestToolAgentAbstractContract:
                 name="a", description="d", llm_engine=FakeLLMEngine([]),
             )
 
-    def test_toolagent_abstract_set_is_exactly_the_eight_hooks(self) -> None:
+    def test_toolagent_abstract_set_is_exactly_the_six_hooks(self) -> None:
         assert ToolAgent.__abstractmethods__ == frozenset(_HOOKS)
 
     def test_stub_implements_every_required_hook(self) -> None:

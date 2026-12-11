@@ -402,7 +402,12 @@ not treat it as a boundary against a hostile author.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
-- A saved class or a returned function keeps access to the tools of its run.
+- A saved class or a returned function keeps access to the tools of its run, also in another agent that
+  receives it through context; those later calls are not counted in that agent's `usage_report`.
+- No family interrupts a tool call that is slow. `PlanActAgent` and `ReActAgent` run no loops of the
+  model's own, so only a tool, or a constant the parser folds (`10**10**7`), can make them wait.
+- A script class's `__new__`, `__hash__`, `__eq__`, `__repr__`, `__str__` and `__getitem__` can also run
+  when the framework copies, previews or indexes a saved value or the answer, outside the timeout.
 - A returned object, function or generator keeps running the model's code with no timeout, wherever it
   is used: your own `str(result)` or `result.method()`, and the history render of the next turn (a
   `__str__` that loops or raises there hangs or fails that turn).

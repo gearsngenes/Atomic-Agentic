@@ -94,14 +94,6 @@ class ToolStatementAgent(ToolAgent, ABC):
         )
         return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues)) if issues else None
 
-    def prepare(self, task: ToolStatementTask) -> ToolStatementTask:
-        """No-op: arguments are resolved inside ``run_statement``."""
-        return task
-
-    async def async_prepare(self, task: ToolStatementTask) -> ToolStatementTask:
-        """Direct passthrough to ``prepare``."""
-        return self.prepare(task)
-
     def _exhaustion_detail(self, task: ToolStatementTask) -> str:
         """The failed round's statements for the budget-exhausted error."""
         if not task.round_failures:

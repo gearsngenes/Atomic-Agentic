@@ -128,6 +128,15 @@ class TestThink:
         assert "Exception classes" in system and "Be brief." in system
 
     @pytest.mark.parametrize("mode", MODES)
+    def test_a_script_nested_too_deeply_is_rejected_and_regenerated(self, mode: str) -> None:
+        agent = make("__result__ = " + "+".join(["1"] * 1500), "__result__ = 2")
+
+        result = run(agent, mode)
+
+        assert result.result == 2 and result.regenerations_used == 1
+        assert "nested too deeply" in agent.llm_engine.sent[1][-1]["content"]
+
+    @pytest.mark.parametrize("mode", MODES)
     def test_a_rejected_draft_is_explained_and_regenerated(self, mode: str) -> None:
         agent = make("import os", "__result__ = 2")
 

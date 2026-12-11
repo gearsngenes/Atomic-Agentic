@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import ast
 import copy
-import logging
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Optional
-
+from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import (
     ATTR_ALIAS,
@@ -25,23 +23,17 @@ from ..models.results.agents import ToolUsageRecord, ToolUsageReport
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
 
-logger = logging.getLogger(__name__)
-
 __all__ = [
     "evaluate_expr",
     "extract_identifiers",
     "reject_unsupported_forms",
     "strip_code_fence",
-    "tool_identity",
     "step_source",
     "counts_as_call",
     "is_attr_read",
     "build_usage_report",
     "resolve_statement_args",
     "check_call_bindings",
-    "check_text",
-    "check_text_list",
-    "best_effort_copy",
 ]
 
 
@@ -52,7 +44,7 @@ def extract_identifiers(
     Walk any ``ast.Name`` reference in ``source`` and return every referenced
     identifier, deduplicated in first-seen order (not a set: multiplicity
     isn't meaningful for a dependency list, but a list keeps a stable,
-    orderable contract). Used by ``PlanActAgent`` (``utils/script.py``) to
+    orderable contract). Used by the statement parser (``utils/script.py``) to
     find a statement's real dependencies from its parsed argument tree.
 
     Accepts a single parsed expression node, a step's ``kwargs`` dict, or a
@@ -91,7 +83,7 @@ def strip_code_fence(raw_text: str) -> str:
     present. ``PlanActAgent`` and ``CodeActAgent`` ask for a single fenced
     block; this also tolerates a missing or one-sided fence and prose around
     the block. Generic to any language tag (or none) on the opening fence line.
-    Used by ``PlanActAgent``'s statement parsing (``utils/script.py``) and
+    Used by the statement parser (``utils/script.py``) and
     ``CodeActAgent``'s vet step.
 
     1. A fully matched pair wrapping the whole text (``CODE_FENCE_PATTERN``)
@@ -119,7 +111,7 @@ def strip_code_fence(raw_text: str) -> str:
 def evaluate_expr(node: ast.expr, namespace: dict[str, Any]) -> Any:
     """
     Evaluate one parsed expression node against a namespace, with no
-    builtins available. Used by ``PlanActAgent`` (``utils/script.py``, safe
+    builtins available. Used by the statement parser (``utils/script.py``, safe
     because every arg reaching this function is guaranteed Call-free by its
     hoisting rule) -- nothing reachable through ``namespace`` can itself be
     invoked.
@@ -148,7 +140,7 @@ def reject_unsupported_forms(node: ast.expr) -> None:
     conditional expression, comprehension or lambda
     (``UNSUPPORTED_EXPR_LABELS``) anywhere, or an ``ast.Attribute`` whose
     ``.attr`` matches ``DUNDER_ATTRIBUTE_PATTERN`` anywhere -- the exact set
-    ``PlanActAgent`` (``utils/script.py``) needs.
+    the statement parser (``utils/script.py``) needs.
 
     Raises before any hoisting/unparsing proceeds -- every check here is
     unconditional over the whole tree passed in, at any depth, regardless
@@ -175,11 +167,6 @@ def reject_unsupported_forms(node: ast.expr) -> None:
                 f"dunder (double-underscore) attribute access is not permitted: "
                 f"{ast.unparse(candidate)!r}."
             )
-
-
-def tool_identity(step: Step) -> str:
-    """The registered tool name of a counted step (see ``counts_as_call``)."""
-    return step.tool
 
 
 def step_source(statement: Statement, step: Step) -> str:
@@ -229,7 +216,7 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
     for step in steps:
         if not counts_as_call(step) or step.status == "not_run":
             continue
-        identity = tool_identity(step)
+        identity = step.tool
         counts[identity] = counts.get(identity, 0) + 1
         total_failed += step.status == "failed"
     by_tool = tuple(ToolUsageRecord(tool_name=name, call_count=n) for name, n in counts.items())
@@ -238,109 +225,6 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
         total_dispatched=sum(counts.values()),
         total_failed=total_failed,
     )
-
-
-def best_effort_copy(name: str, value: Any, memo: dict[int, Any]) -> Any:
-    """
-    A copy of a context value for a task to work on, so the original is never
-    changed in place. Never raises.
-
-    1. ``copy.deepcopy(value, memo)``; the ``memo`` is shared across a task's
-       variables, so two names holding one object still share it in the task.
-    2. On any ``Exception``: the entries the failed attempt added to ``memo``
-       are removed (a half-built object is never reused by a later variable)
-       and the containers are rebuilt around the uncopyable object
-       (``_rebuild``); only that object is shared, with a warning naming
-       ``name``. The rebuilt copy is entered in ``memo``.
-    """
-    before = len(memo)
-    try:
-        return copy.deepcopy(value, memo)
-    except Exception as error:
-        for key in list(memo)[before:]:
-            del memo[key]
-        logger.debug(
-            f"context variable {name!r} could not be deep-copied "
-            f"({type(error).__name__}); rebuilding its containers"
-        )
-    rebuilt = _rebuild(name, value, {}, {})
-    memo[id(value)] = rebuilt
-    return rebuilt
-
-
-def _rebuild(name: str, value: Any, local: dict[int, Any], cycles: dict[int, Any]) -> Any:
-    """
-    The fallback copy of ``best_effort_copy``, applied recursively. ``local`` is
-    the deep-copy memo of this rebuild; ``cycles`` maps ``id(container)`` to its
-    new shell so a container that holds itself ends.
-
-    1. ``copy.deepcopy(value, local)``; returned when it works (a copyable
-       sibling of an uncopyable object is still deep-copied).
-    2. A tuple is rebuilt from its rebuilt items (a named tuple stays one); a
-       dict, list or set is shallow-copied and refilled with rebuilt items.
-    3. Anything else is ``copy.copy``-ed; if that fails too it is shared, with
-       a warning.
-    """
-    before = len(local)
-    try:
-        return copy.deepcopy(value, local)
-    except Exception:
-        for key in list(local)[before:]:
-            del local[key]
-    if id(value) in cycles:
-        return cycles[id(value)]
-    if isinstance(value, tuple):
-        make = getattr(type(value), "_make", tuple)
-        return make([_rebuild(name, item, local, cycles) for item in value])
-    if isinstance(value, (dict, list, set)):
-        try:
-            shell = copy.copy(value)
-        except Exception:
-            shell = None
-        if shell is not None:
-            cycles[id(value)] = shell
-            if isinstance(value, dict):
-                for key, item in list(dict.items(shell)):
-                    shell[key] = _rebuild(name, item, local, cycles)
-            elif isinstance(value, list):
-                shell[:] = [_rebuild(name, item, local, cycles) for item in shell]
-            return shell
-    try:
-        return copy.copy(value)
-    except Exception as error:
-        logger.warning(
-            f"context variable {name!r} could not be copied "
-            f"({type(error).__name__}); the task works on the original"
-        )
-    return value
-
-
-def check_text(value: Any, label: str) -> str:
-    """
-    Check one question, answer or response text and return it stripped.
-
-    A non-``str`` raises ``TypeError``; text that is empty after ``.strip()``
-    raises ``ValueError``. ``label`` names the value in the message.
-    """
-    if not isinstance(value, str):
-        raise TypeError(f"{label} must be a str, got {type(value).__name__}.")
-    text = value.strip()
-    if not text:
-        raise ValueError(f"{label} must not be blank.")
-    return text
-
-
-def check_text_list(value: Any, label: str) -> tuple[str, ...]:
-    """
-    Check a list or tuple of texts and return them stripped, as a tuple.
-
-    Anything else (a bare ``str`` included) raises ``TypeError``; the first bad
-    item raises through ``check_text`` with its position in the label. An empty
-    list is allowed: the caller decides what empty means.
-    """
-    if not isinstance(value, (list, tuple)):
-        raise TypeError(f"{label} must be a list or tuple of str, got {type(value).__name__}.")
-    return tuple(check_text(item, f"{label}[{i}]") for i, item in enumerate(value))
 
 
 def resolve_statement_args(

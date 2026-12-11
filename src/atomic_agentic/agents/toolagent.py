@@ -58,8 +58,7 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
-from ..utils.agents import best_effort_copy
-from ..utils.core import find_non_data
+from ..utils.core import best_effort_copy, find_non_data
 from ..utils.rendering import frame_content
 from ..utils.script import script_context_clashes, script_reserved_context_names
 from .sandbox import Sandbox
@@ -498,8 +497,9 @@ class ToolAgent(Agent, ABC):
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
-            # RULE: context is data only, so no later turn or agent receives a
-            # function or other capability this way; that turn gets no entry
+            # RULE: context is data only, so no task result carries a function or
+            # other capability into a later turn; that turn gets no entry (a class
+            # a script saves into context is still passed on: see README "Limits")
             if find_non_data(value) is not None:
                 continue
             name = f"{TASK_RESULT_PREFIX}{i}"
@@ -538,17 +538,6 @@ class ToolAgent(Agent, ABC):
     @abstractmethod
     async def async_think(self, task: AgentTask) -> AgentTask:
         """Async mirror of ``think``. No default — real I/O of its own."""
-        ...
-
-    @abstractmethod
-    def prepare(self, task: AgentTask) -> AgentTask:
-        """A no-op in both families: arguments resolve inside
-        ``run_statement``. Left abstract so a future family decides."""
-        ...
-
-    @abstractmethod
-    async def async_prepare(self, task: AgentTask) -> AgentTask:
-        """Async mirror of ``prepare``."""
         ...
 
     @abstractmethod

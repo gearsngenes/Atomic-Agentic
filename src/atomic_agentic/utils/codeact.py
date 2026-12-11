@@ -95,6 +95,18 @@ def _class_body_bindings(node: ast.AST, in_class: bool = False) -> Iterator[tupl
         )
 
 
+def _is_comprehension(parent: symtable.SymbolTable, child: symtable.SymbolTable) -> bool:
+    """Whether ``child`` is a comprehension's own scope: it has a comprehension's reserved name
+    and the script defines no function or class of that name in ``parent``."""
+    name = child.get_name()
+    if name not in {"listcomp", "setcomp", "dictcomp", "genexpr"}:
+        return False
+    try:
+        return not parent.lookup(name).is_namespace()
+    except KeyError:
+        return True
+
+
 def _local_result_lines(source: str) -> list[int]:
     """Line numbers of the functions, methods and class bodies that assign
     ``__result__`` as a local (no ``global __result__`` there), when the module
@@ -111,7 +123,7 @@ def _local_result_lines(source: str) -> list[int]:
 
     def walk(table: symtable.SymbolTable) -> None:
         for child in table.get_children():
-            if child.get_name() not in {"listcomp", "setcomp", "dictcomp", "genexpr"}:
+            if not _is_comprehension(table, child):
                 try:
                     symbol = child.lookup(SCRIPT_RESULT_NAME)
                 except KeyError:

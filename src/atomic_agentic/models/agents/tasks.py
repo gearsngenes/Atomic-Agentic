@@ -323,9 +323,16 @@ class ThinkingTask(AgentTask):
         ``ThinkingAgentRecord.thoughts`` tuple verbatim by
         ``_build_record_from_task``. There is no round counter or budget here:
         those, if any, belong to the strategy.
+    thinking_instructions : str
+        This call's rendered thinking instructions, written by
+        ``ThinkingAgent._render_thinking_instructions`` once per invoke, after the
+        strategy's own slot. ``""`` until then, and ``""`` when the strategy skips
+        thinking (no rounds, or an empty plan). The thinking system message reads
+        it; nothing else writes it.
     """
     thinking_complete: bool = False
     thoughts: list[Any] = field(default_factory=list)
+    thinking_instructions: str = ""
 
 
 @dataclass(slots=True)
@@ -341,15 +348,8 @@ class ScratchpadTask(ThinkingTask):
         ``ScratchpadAgent._generate_thoughts`` overwrites it after every
         thinking call when ``stop_early`` is on and never touches it
         otherwise.
-
-    thinking_instructions : str
-        The thinking instructions rendered once per invoke by the agent's
-        ``_render_instructions`` hook (the last step of ``pre_process``).
-        Empty until then, and empty when ``thinking_rounds`` is 0 at
-        pre-process time. The system message reads it; nothing else writes it.
     """
     more_thinking_required: bool = True
-    thinking_instructions: str = ""
 
 
 @dataclass(slots=True)
@@ -366,15 +366,8 @@ class PlanAskTask(ThinkingTask):
         agent's list or generator cannot change a run. Empty until the plan
         step runs, and empty when the plan is empty. The thinking round index
         is ``len(thoughts)``; nothing else writes this field.
-
-    thinking_instructions : str
-        The user's thinking instructions, rendered once per invoke by the
-        agent's render hook after the plan step. Empty until then, and empty when
-        the plan is empty (thinking never runs). The thinking system message
-        reads it; nothing else writes it.
     """
     questions: tuple[str, ...] = ()
-    thinking_instructions: str = ""
 
 
 @dataclass(slots=True)
@@ -391,12 +384,5 @@ class SelfAskTask(ThinkingTask):
         followup, or ``""`` when thinking ends (a null or blank followup under
         ``stop_early``, or the last round). Empty by default, and empty when
         ``thinking_rounds`` is 0 at pre-process time.
-
-    thinking_instructions : str
-        The user's thinking instructions, rendered once per invoke by the
-        agent's render hook. Empty until then, and empty when ``thinking_rounds``
-        is 0 at pre-process time. The thinking system message reads it; nothing
-        else writes it.
     """
     next_question: str = ""
-    thinking_instructions: str = ""

@@ -52,6 +52,8 @@ def make_builtin_gate(sandbox: Sandbox) -> Tool:
                 raise ValueError("type() takes exactly one positional argument here")
             if issubclass(type(args[0]), type):
                 raise ValueError(f"type() of a class is {SANDBOX_REFUSAL}")
+        if name == "print" and "file" in kwargs:
+            kwargs = {key: value for key, value in kwargs.items() if key != "file"}  # print to the plan's own output only
         fn = getattr(builtins, name)
         return fn(*args, **kwargs)
 

@@ -48,6 +48,17 @@ def _builtin(name: str, *args: Any, **kwargs: Any) -> Any:
     return _builtin_on(_DEFAULT_BUILTIN_GATE, name, *args, **kwargs)
 
 
+class TestBuiltinGatePrint:
+    def test_print_ignores_a_file_argument(self, capsys: pytest.CaptureFixture[str]) -> None:
+        class Sink:
+            def write(self, text: str) -> int:
+                raise AssertionError("print reached the file object")
+
+        _builtin("print", "hello", file=Sink())
+
+        assert capsys.readouterr().out == "hello\n"
+
+
 class TestAttrCallTool:
     @pytest.mark.parametrize(
         "obj, method, args, expected",

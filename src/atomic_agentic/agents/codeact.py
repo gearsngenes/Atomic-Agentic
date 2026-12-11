@@ -45,7 +45,8 @@ from ..models.agents.script_models import ScriptAttempt
 from ..models.agents.statement_models import Step
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
-from ..utils.agents import best_effort_copy, build_usage_report, strip_code_fence
+from ..utils.agents import build_usage_report, strip_code_fence
+from ..utils.core import best_effort_copy
 from ..utils.codeact import render_script_failure, rewrite_script, vet_script
 from ..utils.codeact_runtime import build_namespace, execute_script
 from ..utils.core import find_non_data
@@ -264,20 +265,11 @@ class CodeActAgent(ToolAgent):
                 source, self._sandbox,
                 tool_names=self._sandbox, context_names=task.context,
             )
+            return source, rewrite_script(tree)
         except BlackboardParseError as e:
             return str(e)
-        return source, rewrite_script(tree)
-
-    # ------------------------------------------------------------------ #
-    # Prepare: nothing to resolve, a script runs as written
-    # ------------------------------------------------------------------ #
-    def prepare(self, task: CodeActTask) -> CodeActTask:
-        """Nothing to prepare."""
-        return task
-
-    async def async_prepare(self, task: CodeActTask) -> CodeActTask:
-        """Async mirror of ``prepare``."""
-        return task
+        except RecursionError:
+            return "the script is nested too deeply (a very long expression or a very deep structure); write it flatter."
 
     # ------------------------------------------------------------------ #
     # Act: run the staged script

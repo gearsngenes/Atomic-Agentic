@@ -213,17 +213,22 @@ _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", 
 # __reduce_ex__, __getstate__, __setstate__ (the framework's copy of context runs them outside
 # the deadline); __class_getitem__, __instancecheck__, __subclasscheck__, __subclasshook__,
 # __prepare__ (only useful with metaclasses or generics, which are not available); __dir__,
-# __sizeof__, __slots__ (no use in a script); __doc__, __module__, __qualname__ (Python sets them).
+# __sizeof__, __slots__ (no use in a script); __doc__, __module__, __qualname__ (Python sets them);
+# __getattr__, __setattr__, __delattr__ (no use in the sandbox: names must be known before the
+# script runs, and `super` and `__dict__` are unavailable, so a `__setattr__` or `__delattr__`
+# cannot store or remove anything without calling itself; and the framework's own copy of a value
+# looks up `__deepcopy__` on it, which would run a `__getattr__` outside the deadline).
 # Both groups are permitted; the split records who can invoke the method, for the docs and for a
 # later per-group knob. Nothing reads the groups separately yet.
 #
 # Framework-reachable: the framework itself can call these on a script object, outside the
 # script's deadline (the copy of a saved value, a preview or log line, a dict or set lookup).
 # Each runs script code at a time the timeout does not cover; the cost is documented.
-#   __getattr__ (probes during copy and display), __new__ (copy reconstruction), __hash__ and
-#   __eq__ (memo and container lookups), __repr__ and __str__ (previews, logs, the answer's text).
+#   __new__ (copy reconstruction), __hash__ and __eq__ (memo and container lookups), __repr__ and
+#   __str__ (previews, logs, the answer's text), __getitem__ (a `response_to_context` or
+#   `response_to_post` selector indexes the answer).
 FRAMEWORK_REACHABLE_DUNDERS: frozenset[str] = frozenset({
-    "__getattr__", "__new__", "__hash__", "__eq__", "__repr__", "__str__",
+    "__new__", "__hash__", "__eq__", "__repr__", "__str__", "__getitem__",
 })
 """Class dunders the framework can invoke on a script object after the script's deadline."""
 
@@ -231,12 +236,12 @@ FRAMEWORK_REACHABLE_DUNDERS: frozenset[str] = frozenset({
 SCRIPT_ONLY_DUNDERS: frozenset[str] = frozenset({
     "__init__", "__format__", "__bytes__", "__bool__",
     "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
-    "__len__", "__length_hint__", "__getitem__", "__setitem__", "__delitem__", "__contains__",
+    "__len__", "__length_hint__", "__setitem__", "__delitem__", "__contains__",
     "__iter__", "__next__", "__reversed__", "__missing__", "__call__",
     "__enter__", "__exit__", "__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__",
     "__neg__", "__pos__", "__abs__", "__invert__", "__int__", "__float__", "__complex__",
     "__index__", "__round__",
-    "__setattr__", "__delattr__", "__get__", "__set__", "__delete__",
+    "__get__", "__set__", "__delete__",
 }) | {
     f"__{prefix}{stem}__"
     for stem in _OPERATOR_STEMS

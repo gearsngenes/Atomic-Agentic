@@ -118,12 +118,30 @@ from that outline, then run exactly {loops} review-and-revise cycle(s) as a
 loop. Each cycle sends the current draft to the reviewer and hands ONLY the
 reviewer's notes to the writer, who remembers its own draft: never resend the
 outline, the idea or the draft. Keep `outline`, `latest_review` and
-`latest_draft` current as you go, and finish with `__result__ = latest_draft`,
+`latest_draft` current as you go, and give `latest_draft` as your final response,
 never the outline, the critique or a summary of the process.
 """.strip()
 
 
-def story(story_idea: str = "A lighthouse keeper discovers the light has been guiding something other than ships.", loops: int = 2) -> None:
+DEFAULT_IDEA = "A lighthouse keeper discovers the light has been guiding something other than ships."
+
+
+def ask_story_inputs() -> tuple[str, int]:
+    """Ask for the story idea and the number of review cycles; Enter takes the default.
+    With no input available (a piped or scheduled run) the defaults are used."""
+    try:
+        idea = input(f"{chr(10)}Story idea [{DEFAULT_IDEA}]: ").strip() or DEFAULT_IDEA
+        loops_raw = input("How many review/revision cycles? [2]: ").strip()
+    except EOFError:
+        return DEFAULT_IDEA, 2
+    loops = int(loops_raw) if loops_raw else 2
+    if loops <= 0:
+        raise ValueError("loops must be > 0")
+    return idea, loops
+
+
+def story() -> None:
+    story_idea, loops = ask_story_inputs()
     outliner = BasicAgent(
         name="StoryOutliner",
         description="Generate a structured outline from a one-sentence idea.",
@@ -180,6 +198,8 @@ def story(story_idea: str = "A lighthouse keeper discovers the light has been gu
     result = director.invoke({"story_idea": story_idea, "loops": loops})
     show_attempts(director, result)
 
+    print("\n=== STORY OUTLINE (context variable) ===\n")
+    print(conversation.context["outline"].value)
     print("\n=== LATEST REVIEW (context variable) ===\n")
     print(conversation.context["latest_review"].value)
     print("\n=== LATEST DRAFT (context variable) ===\n")

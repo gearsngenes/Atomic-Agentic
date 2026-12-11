@@ -35,7 +35,7 @@ from ..llm.base import LLMEngine
 from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import SelfAskTask
 from ..models.agents.thoughts import QAThought
-from ..utils.agents import check_text
+from ..utils.core import check_text
 from ..utils.rendering import frame_content, render_qa_thoughts
 
 
