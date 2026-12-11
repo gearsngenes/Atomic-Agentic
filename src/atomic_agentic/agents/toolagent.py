@@ -94,9 +94,8 @@ class ToolAgent(Agent, ABC):
       visible prior turn (``render_turn`` labels the history with the same
       names), then the context-name checks (no tool id, no reserved name).
     - ``result_payload_from_task``: the base payload plus
-      ``regenerations_used``; the other ``ToolAgentResult`` fields belong to
-      the family ancestor (``ToolStatementAgent`` fills ``usage_report`` and
-      ``failed_call_count``).
+      ``regenerations_used``; each family fills ``usage_report`` (and the
+      statement family ``failed_call_count``) itself.
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``

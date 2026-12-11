@@ -10,6 +10,7 @@ from atomic_agentic.models.results.agents import (
     AgentResult,
     ThinkingAgentResult,
     ToolAgentResult,
+    ToolStatementAgentResult,
     ToolUsageRecord,
     ToolUsageReport,
 )
@@ -212,6 +213,37 @@ class TestAgentResult:
             result.llm_model_data = make_model_data()  # type: ignore[misc]
 
 
+# ── TestToolStatementAgentResult ──────────────────────────────────────────────
+
+class TestToolStatementAgentResult:
+    def _make(self, **extra: Any) -> ToolStatementAgentResult:
+        started_at = datetime.now(timezone.utc)
+        return ToolStatementAgentResult(
+            result="done",
+            invoker_id="agent-1",
+            run_id="run-1",
+            started_at=started_at,
+            ended_at=started_at + timedelta(seconds=1),
+            llm_token_usage=(make_token_usage(),),
+            llm_model_data=make_model_data(),
+            **extra,
+        )
+
+    def test_is_tool_agent_result(self) -> None:
+        assert isinstance(self._make(), ToolAgentResult)
+
+    def test_failed_call_count_defaults_to_zero(self) -> None:
+        assert self._make().failed_call_count == 0
+
+    def test_failed_call_count_stored_and_serialized(self) -> None:
+        result = self._make(failed_call_count=3, regenerations_used=1)
+        d = result.to_dict()
+        assert result.failed_call_count == 3
+        assert d["failed_call_count"] == 3
+        assert d["regenerations_used"] == 1
+        assert d["usage_report"] is None
+
+
 # ── TestToolAgentResult ───────────────────────────────────────────────────────
 
 class TestToolAgentResult:
@@ -219,7 +251,6 @@ class TestToolAgentResult:
         self,
         *,
         usage_report: ToolUsageReport | None = None,
-        failed_call_count: int = 0,
         regenerations_used: int = 0,
     ) -> ToolAgentResult:
         started_at = datetime.now(timezone.utc)
@@ -234,7 +265,6 @@ class TestToolAgentResult:
             usage_report=usage_report
             if usage_report is not None
             else ToolUsageReport(by_tool=(), total_dispatched=0, total_failed=0),
-            failed_call_count=failed_call_count,
             regenerations_used=regenerations_used,
         )
 
@@ -256,7 +286,7 @@ class TestToolAgentResult:
     def test_to_dict_includes_usage_report(self) -> None:
         rec = ToolUsageRecord(tool_name="Tool.x", call_count=1)
         report = ToolUsageReport(by_tool=(rec,), total_dispatched=1, total_failed=0)
-        result = self._make_result(usage_report=report, failed_call_count=0, regenerations_used=2)
+        result = self._make_result(usage_report=report, regenerations_used=2)
         d = result.to_dict()
         assert d["usage_report"] == {
             "by_tool": [{"tool_name": "Tool.x", "call_count": 1}],
@@ -264,7 +294,7 @@ class TestToolAgentResult:
             "total_failed": 0,
         }
         assert "llm_token_usage" in d
-        assert d["failed_call_count"] == 0
+        assert "failed_call_count" not in d
         assert d["regenerations_used"] == 2
 
     def _make_bare_result(self) -> ToolAgentResult:
@@ -285,7 +315,6 @@ class TestToolAgentResult:
     def test_to_dict_emits_none_when_usage_report_is_none(self) -> None:
         d = self._make_bare_result().to_dict()
         assert d["usage_report"] is None
-        assert d["failed_call_count"] == 0
         assert d["regenerations_used"] == 0
 
     def test_rejects_non_usage_report(self) -> None:
@@ -307,13 +336,8 @@ class TestToolAgentResult:
         with pytest.raises(FrozenInstanceError):
             result.usage_report = ToolUsageReport(by_tool=(), total_dispatched=0, total_failed=0)  # type: ignore[misc]
 
-    def test_failed_call_count_defaults_to_zero(self) -> None:
-        result = self._make_result()
-        assert result.failed_call_count == 0
-
-    def test_failed_call_count_stored(self) -> None:
-        result = self._make_result(failed_call_count=3)
-        assert result.failed_call_count == 3
+    def test_has_no_statement_fields(self) -> None:
+        assert not hasattr(self._make_result(), "failed_call_count")
 
     def test_regenerations_used_defaults_to_zero(self) -> None:
         result = self._make_result()

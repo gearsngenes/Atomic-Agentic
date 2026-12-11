@@ -21,12 +21,13 @@ from __future__ import annotations
 
 from abc import ABC
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from .toolagent import ToolAgent
 from ..models.agents.records import ToolStatementAgentRecord
 from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
+from ..models.results.agents import ToolStatementAgentResult
 from ..utils.agents import build_usage_report
 from ..utils.statements import check_statements, render_statements
 
@@ -51,6 +52,7 @@ class ToolStatementAgent(ToolAgent, ABC):
 
     _IS_CODEACT = False
     _RECORD_CLS: type[ToolStatementAgentRecord] = ToolStatementAgentRecord
+    result_cls: ClassVar[type[ToolStatementAgentResult]] = ToolStatementAgentResult
 
     def _extra_record_fields(self, task: ToolStatementTask) -> dict[str, Any]:
         """Fields a family adds to its record; none by default."""

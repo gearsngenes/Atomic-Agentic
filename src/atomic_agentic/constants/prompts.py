@@ -467,7 +467,8 @@ Each statement is one of:
 - `<var> = <expr>` (`<var>` one bare name: no tuple unpacking, `+=` or
   chained assignment)
 - `return` (returns `None`) or `return <expr>`
-- a bare quoted string: an inert reasoning note; write as many as help
+- a bare quoted string: an inert reasoning note, never the answer (the answer
+  goes in `return`); write as many as help
 
 End the plan with `return <expr>` giving the final response the task expects,
 or `return None` when none is expected; leaving out `return` means the same

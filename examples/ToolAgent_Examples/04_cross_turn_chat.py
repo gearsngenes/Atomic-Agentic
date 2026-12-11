@@ -34,7 +34,7 @@ from shared_engine import llm_engine
 
 logging.basicConfig(level=logging.WARNING)
 
-AGENT = "planact"  # planact, react or codeact; a command-line word overrides it
+AGENT = "react"  # planact, react or codeact; a command-line word overrides it
 
 # The six primary trig functions are enough; the hyperbolic ones add prompt
 # size without adding anything these turns test.

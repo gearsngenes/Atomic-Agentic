@@ -12,6 +12,7 @@ __all__ = [
     "ToolUsageReport",
     "AgentResult",
     "ToolAgentResult",
+    "ToolStatementAgentResult",
     "PlanActAgentResult",
     "CodeActAgentResult",
     "ThinkingAgentResult",
@@ -194,36 +195,22 @@ class AgentResult(AtomicResult):
 @dataclass(frozen=True, slots=True)
 class ToolAgentResult(AgentResult):
     """
-    Successful ToolAgent invocation result. Shared directly by
-    ``ReActAgent``, and the base class of ``PlanActAgentResult``.
-
-    Extends ``AgentResult`` with per-tool call-count accounting and a
-    lightweight failure summary when a statement failed and the run continued.
+    Successful ToolAgent invocation result: the fields every tool agent has.
+    The statement family's ``ToolStatementAgentResult`` and
+    ``CodeActAgentResult`` extend it.
 
     Fields
     ------
     usage_report:
         ``ToolUsageReport`` summarizing per-tool call counts plus
-        ``total_dispatched``/``total_failed`` for the invocation. Set by the
-        statement agents (``ToolStatementAgent.result_payload_from_task``, via
-        ``utils.agents.build_usage_report`` over the task's statements) and by
-        a trace-recording agent later; ``None`` when the agent did not trace
-        tool usage.
-
-    failed_call_count:
-        Count of calls whose dispatch actually raised this run -- a cheap
-        "did anything fail, how much" summary only; the rich per-failure
-        detail (identifier, tool, args, the actual exception) lives on
-        ``record.failed_statements`` instead. ``0`` when nothing failed.
-        Filled by the statement agents only; any other agent leaves ``0`` and
-        reports failed calls in ``usage_report.total_failed``.
-
+        ``total_dispatched``/``total_failed`` for the invocation (built by
+        ``utils.agents.build_usage_report``); ``None`` when the agent did not
+        trace tool usage.
     regenerations_used:
         Threaded from ``record.regenerations_used`` verbatim.
     """
 
     usage_report: Optional[ToolUsageReport] = None
-    failed_call_count: int = 0
     regenerations_used: int = 0
 
     def __post_init__(self) -> None:
@@ -238,22 +225,43 @@ class ToolAgentResult(AgentResult):
         """Return the explicit serialized dictionary representation."""
         data = AgentResult.to_dict(self)
         data["usage_report"] = None if self.usage_report is None else self.usage_report.to_dict()
-        data["failed_call_count"] = self.failed_call_count
         data["regenerations_used"] = self.regenerations_used
         return data
 
 
 @dataclass(frozen=True, slots=True)
-class PlanActAgentResult(ToolAgentResult):
+class ToolStatementAgentResult(ToolAgentResult):
     """
-    Successful PlanActAgent invocation result, a ``ToolAgentResult``
-    subclass. ``usage_report``/``failed_call_count``/``regenerations_used``
-    are all real, inherited fields -- ``agents/planact.py``'s
-    ``result_payload_from_task`` populates ``usage_report``/
-    ``failed_call_count`` via ``build_usage_report``/
-    ``len(task.failed_statements)``, mirroring ``PlanActAgent``'s/
-    ``ReActAgent``'s own pattern. Only ``repair_rounds_used`` remains
-    genuinely ``PlanActAgent``-specific.
+    Successful statement-family result (``ReActAgent`` uses it directly;
+    ``PlanActAgentResult`` extends it).
+
+    Fields
+    ------
+    failed_call_count:
+        Count of statements that failed this run -- a cheap "did anything
+        fail, how much" summary; the per-failure detail (the steps and the
+        actual exception) lives on ``record.failed_statements``. ``0`` when
+        nothing failed.
+    """
+
+    failed_call_count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """``ToolAgentResult.to_dict()`` plus ``failed_call_count``."""
+        # Explicit two-argument super() -- slotted-dataclass gotcha, see
+        # PlanActAgentResult.to_dict.
+        data = super(ToolStatementAgentResult, self).to_dict()
+        data["failed_call_count"] = self.failed_call_count
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class PlanActAgentResult(ToolStatementAgentResult):
+    """
+    Successful PlanActAgent invocation result, a ``ToolStatementAgentResult``
+    subclass; ``usage_report``, ``failed_call_count`` and
+    ``regenerations_used`` are inherited. Only ``repair_rounds_used`` is
+    ``PlanActAgent``-specific.
 
     Fields
     ------

@@ -343,9 +343,12 @@ Neither agent needs tools to be useful: allowed Python builtins such as
 `print`, `len` and `sorted` are available, and context variables set with
 `agent.get_conversation().remember(...)` can be referenced by name. See
 `examples/ToolAgent_Examples/`: `01_PlanActAgent.py` (delegation between
-planners, builtin-only planning, concurrent statements, repair rounds),
-`02_ReActAgent.py` (a build and review loop, incident response, math) and
-`04_cross_turn_chat.py` (a chat with any of the three tool agents), plus
+planners, a story builder, builtin-only planning, concurrent statements,
+repair rounds), `02_ReActAgent.py` (a build and review loop, incident
+response, math), `03_CodeActAgent.py` (a story script, orchestration with a
+rewrite, a saved class) and `04_cross_turn_chat.py` (a chat with any of the
+three tool agents). Pick cases by name on the command line; shared pieces live
+in `examples/shared_helpers.py` and `examples/story_agents.py`. Plus
 `examples/MCP_Examples/` for MCP tools.
 
 ------------------------------------------------------------------------
@@ -395,8 +398,8 @@ wrote, hold its name in context and register its attributes with
 The sandbox is an allowlist inside your process, **not** OS-level isolation. Do
 not treat it as a boundary against a hostile author.
 
-- Memory is not capped. The timeout stops a script between its own lines only, so one long
-  builtin call (`sum(range(10**9))`, `10**10**7`, `list(iter(int, 1))`) runs to its end, or forever, and a
+- Memory is not capped. The timeout is checked between a script's own lines only; it cannot
+  interrupt a line that is already running, so one long builtin or tool call (`sum(range(10**9))`, `10**10**7`, `list(iter(int, 1))`) runs to its end, or forever, and a
   script can outlast the timeout (`finally: continue`).
 - `getattr`, `eval` and the other builtins that get around the gates are never allowed at any level.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.

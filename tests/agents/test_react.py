@@ -20,7 +20,7 @@ from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
 from atomic_agentic.models.agents.statement_models import Statement
-from atomic_agentic.models.results.agents import ToolAgentResult
+from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
 from .conftest import FakeLLMEngine, make_react_agent
 
@@ -780,8 +780,8 @@ class TestReActRecordAndResult:
         agent = make_react_agent(["return 42"], record_enabled=True)
         result = agent.invoke({"prompt": "go"})
 
-        assert ReActAgent.result_cls is ToolAgentResult
-        assert type(result) is ToolAgentResult
+        assert ReActAgent.result_cls is ToolStatementAgentResult
+        assert type(result) is ToolStatementAgentResult
         assert result.run_id == agent.get_conversation().records[-1].run_id
 
     def test_zero_action_run_has_an_empty_usage_report(self) -> None:

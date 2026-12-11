@@ -4,6 +4,7 @@ from .atomic import AtomicResult
 from .agents import (
     AgentResult,
     ToolAgentResult,
+    ToolStatementAgentResult,
     PlanActAgentResult,
     CodeActAgentResult,
     ThinkingAgentResult,
@@ -49,6 +50,7 @@ __all__ = [
     "ToolUsageReport",
     "AgentResult",
     "ToolAgentResult",
+    "ToolStatementAgentResult",
     "PlanActAgentResult",
     "CodeActAgentResult",
     "ThinkingAgentResult",

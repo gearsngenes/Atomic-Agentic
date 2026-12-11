@@ -1370,11 +1370,11 @@ class TestToolAgentInvokeSmoke:
 
 class TestResultClassWiring:
     def test_each_family_selects_its_result_class(self) -> None:
-        from atomic_agentic.models.results.agents import PlanActAgentResult, ToolAgentResult
+        from atomic_agentic.models.results.agents import PlanActAgentResult, ToolAgentResult, ToolStatementAgentResult
 
         assert ToolAgent.result_cls is ToolAgentResult
         assert PlanActAgent.result_cls is PlanActAgentResult
-        assert ReActAgent.result_cls is ToolAgentResult
+        assert ReActAgent.result_cls is ToolStatementAgentResult
 
     def test_no_family_defines_build_result_from_task(self) -> None:
         for cls in (ToolAgent, PlanActAgent, ReActAgent):
