@@ -300,7 +300,6 @@ class TestAskPromptStructure:
     NO_FIELD_PROMPTS = (
         "PLAN_ASK_PROMPT",
         "SELF_ASK_PROMPT",
-        "SELF_ASK_STOP_EARLY_SECTION",
         "SELF_ASK_LAST_QUESTION_LINE",
         "THINKING_INSTRUCTIONS_PRECEDENCE",
         "DEFAULT_ASK_THINKING_INSTRUCTIONS",
@@ -323,6 +322,18 @@ class TestAskPromptStructure:
     @pytest.mark.parametrize("name", NO_FIELD_PROMPTS)
     def test_no_other_ask_prompt_has_a_format_field(self, name: str) -> None:
         assert self._fields(getattr(prompt_constants, name)) == set()
+
+    def test_the_stop_section_is_never_formatted_and_its_examples_are_valid_json(self) -> None:
+        import json
+        import re
+
+        text = prompt_constants.SELF_ASK_STOP_EARLY_SECTION
+        examples = re.findall(r"^(?:Continuing|Stopping): (\{.*\})$", text, re.M)
+
+        assert len(examples) == 2
+        parsed = [json.loads(example) for example in examples]
+        assert isinstance(parsed[0]["followup"], str) and parsed[1]["followup"] is None
+        assert "{remaining}" not in text
 
     def test_the_prompts_name_the_label_and_the_reply_keys_the_code_reads(self) -> None:
         self_ask = prompt_constants.SELF_ASK_PROMPT

@@ -335,21 +335,28 @@ SELF_ASK_PROMPT = (
     "the task."
 )
 SELF_ASK_STOP_EARLY_SECTION = (
-    "Be strict about stopping. Ask a followup only if its answer would "
-    "materially change how the task should be approached. If no such question "
-    "remains, set followup to the JSON value null, written without quotes, "
-    "even if you could think of more questions: being able to ask more is "
-    "never a reason to ask. A simple task needs few questions, often only the "
-    "first: answer it and set followup to null in the same reply. This "
-    "applies whatever the instructions below say about further questions. "
-    "Null is the only way to stop. Anything else in followup, whether a word, "
-    "a sentence, or a statement that nothing more is needed, is still text "
-    "and will be asked as a question. Do not pad up to the limit."
+    "Each non-final reply either asks one more question or ends thinking. "
+    "End thinking by setting followup to the JSON value null, written without "
+    "quotes, as soon as you could now give a good final reply to the task from "
+    "the THOUGHTS above plus the answer you are giving now. Being able to think "
+    "of more questions is never a reason to ask: an open-ended topic always has "
+    "more to explore, which is expected and not a reason to continue. "
+    "The limit is a ceiling, not a target. A simple task may need no more "
+    "than the first question. "
+    "This whole stop rule applies whatever the instructions below say.\n\n"
+    "Null is the only way to stop. Any text in followup, even a statement that "
+    "nothing more is needed, is asked as a question.\n\n"
+    "Continuing: "
+    '{"response": "<your answer>", "followup": "<your next question>"}\n'
+    "Stopping: "
+    '{"response": "<your answer>", "followup": null}\n'
+    "Text in angle brackets is a placeholder: replace it, brackets included."
 )
 SELF_ASK_AT_MOST_REMAINING_LINE = (
-    "At most {remaining} more question(s) after this one; this is a limit, not "
-    "a target. If your answer leaves nothing the task still needs, set "
-    "followup to null."
+    "At most {remaining} more question(s) after this one; this is a ceiling, "
+    "not a target. If you could now give a good final reply from the THOUGHTS "
+    "above plus your answer here, set followup to null. An open-ended topic "
+    "always has more to explore; that is not a reason to continue."
 )
 SELF_ASK_LAST_QUESTION_LINE = "This is the last question. Answer it; reply with response only."
 
