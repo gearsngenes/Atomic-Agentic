@@ -240,22 +240,32 @@ class TestCommitBindsNonData:
 
         assert agent._commit(_new_task(agent), [_statement(source, agent)]) == []
 
+    def test_a_result_assignment_is_filed_but_never_bound(self) -> None:
+        agent = make_stub_tool_statement_agent(sandbox=[add])
+        task = _new_task(agent)
+
+        failed = agent._commit(task, [_statement("__result__ = add(1, 2)", agent)])
+
+        assert failed == []
+        assert [s.source for s in task.completed] == ["__result__ = add(1, 2)"]
+        assert "__result__" not in task.context
+
     def test_a_non_data_return_is_kept(self) -> None:
         agent = make_stub_tool_statement_agent()
         task = _new_task(agent)
 
-        assert agent._commit(task, [_statement("return zip([1], [2])", agent)]) == []
+        assert agent._commit(task, [_statement("__result__ = zip([1], [2])", agent)]) == []
         assert list(task.completed[0].value) == [(1, 2)]
 
     def test_planact_answers_with_non_data_and_the_next_turn_still_runs(self) -> None:
-        engine = FakeLLMEngine(["return iter([1])", "return 2"])
+        engine = FakeLLMEngine(["__result__ = iter([1])", "__result__ = 2"])
         agent = PlanActAgent(name="p", description="d", llm_engine=engine)
 
         assert list(agent.invoke({"prompt": "go"}).result) == [1]
         assert agent.invoke({"prompt": "again"}).result == 2
 
     def test_react_binds_a_non_data_value_and_uses_it_next_round(self) -> None:
-        engine = FakeLLMEngine(["m = iter([1, 2])", "return list(m)"])
+        engine = FakeLLMEngine(["m = iter([1, 2])", "__result__ = list(m)"])
         agent = ReActAgent(name="r", description="d", llm_engine=engine)
 
         result = agent.invoke({"prompt": "go"})
@@ -267,8 +277,8 @@ class TestCommitBindsNonData:
 class TestInPlaceChangesPersist:
     @pytest.mark.parametrize("agent_cls", [PlanActAgent, ReActAgent])
     def test_an_in_place_change_to_a_held_variable_is_saved(self, agent_cls: Any) -> None:
-        replies = ["items.append(4)\nreturn len(items)"] if agent_cls is PlanActAgent else [
-            "items.append(4)", "return len(items)"
+        replies = ["items.append(4)\n__result__ = len(items)"] if agent_cls is PlanActAgent else [
+            "items.append(4)", "__result__ = len(items)"
         ]
         engine = FakeLLMEngine(replies)
         agent = agent_cls(name="a", description="d", llm_engine=engine)
@@ -278,7 +288,7 @@ class TestInPlaceChangesPersist:
         assert agent.get_conversation().context["items"].value == [1, 2, 4]
 
     def test_a_scratch_name_is_not_saved(self) -> None:
-        engine = FakeLLMEngine(["tmp = [1]", "return len(tmp)"])
+        engine = FakeLLMEngine(["tmp = [1]", "__result__ = len(tmp)"])
         agent = ReActAgent(name="r", description="d", llm_engine=engine)
 
         assert agent.invoke({"prompt": "go"}).result == 1

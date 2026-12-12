@@ -158,11 +158,9 @@ class Statement:
         Position among the statements of the run.
     source : str
         The statement as written (``ast.unparse`` of the parsed node).
-    kind : str
-        ``"assign"`` (binds ``target``), ``"call"`` (a bare call) or
-        ``"return"``.
     target : str | None
-        The name an assignment binds; ``None`` for a bare call or a return.
+        The name an assignment binds; ``None`` for a bare call.
+        ``__result__`` marks the statement that ends the work.
     steps : tuple[Step, ...]
 
     Derived from the steps (never stored)
@@ -176,7 +174,6 @@ class Statement:
 
     ordinal: int
     source: str
-    kind: str
     target: Optional[str]
     steps: tuple[Step, ...]
 
@@ -195,7 +192,6 @@ class Statement:
         return {
             "ordinal": self.ordinal,
             "source": self.source,
-            "kind": self.kind,
             "target": self.target,
             "steps": [step.to_dict() for step in self.steps],
             "status": self.status,

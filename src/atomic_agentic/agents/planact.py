@@ -5,13 +5,13 @@ The model writes a whole plan in one reply (a single fenced ``python`` block).
 The agent compiles it to ``Statement``s on the shared statement core
 (``utils/statements.py``: compile, check, run, count, render), vets the whole
 plan, and schedules it with ``plan_batches``. The grammar is ReAct's:
-``<tool>(...)``, ``<var> = <expr>``, a bare call, ``return`` and
-``return <expr>``; calls nest and run innermost first; there are no
+``<tool>(...)``, ``<var> = <expr>``, a bare call and
+``__result__ = <expr>`` (the last statement); calls nest and run innermost first; there are no
 conditionals, loops or comprehensions.
 
 Scheduling: statements are packed contiguously in source order into batches of
 statements that may run at once (no read/write overlap; a method call writes
-its receiver). A bare call is an ordinary statement; a ``return`` always runs
+its receiver). A bare call is an ordinary statement; the ``__result__`` statement always runs
 alone. ``statement_concurrency_limit`` caps a batch (``1``, the default, is
 sequential). Arguments are resolved inside ``run_statement`` against a snapshot
 of the context, so a resolution failure is a failed step like a tool failure.
@@ -25,11 +25,11 @@ dropped (it is neither shown to the model nor recorded). With the repair budget
 spent (``replanning_limit``, default ``0``) the failure is raised as a
 ``ToolAgentError`` chained from the first failed step's error. Otherwise a repair
 round shows the model the work completed so far and this round's failures, and
-asks for a new plan for what is left. A plan with no ``return``, or an empty
+asks for a new plan for what is left. A plan with no ``__result__`` assignment, or an empty
 plan, finishes as ``None`` once it drains cleanly.
 
 Cost: ``tool_calls_limit`` counts registered-tool calls only. A builtin or
-method call, a plain assignment and a bare return spend nothing; a failed tool
+method call, a plain assignment and the ``__result__`` assignment spend nothing; a failed tool
 call counts. The limit is checked against the
 whole plan at generation. An invalid plan is regenerated as its own exchange
 under ``regeneration_limit``.
@@ -57,6 +57,7 @@ from ..a2a.a2a_client_hub import A2AClientHub
 
 from .sandbox import Sandbox
 from .toolstatementagent import ToolStatementAgent
+from ..constants.agents import SCRIPT_RESULT_NAME
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     NOTHING_COMPLETED,
@@ -430,9 +431,9 @@ class PlanActAgent(ToolStatementAgent):
         task.repair_rounds_used += 1  # STATE; NEXT: think plans again
 
     def _conclude(self, task: PlanActTask, results: Sequence[Statement]) -> None:
-        """A clean batch: a ``return`` finishes with its value, a drained plan with ``None``."""
+        """A clean batch: a ``__result__`` assignment finishes with its value, a drained plan with ``None``."""
         for statement in results:
-            if statement.kind == "return":
+            if statement.target == SCRIPT_RESULT_NAME:
                 self._finish(task, statement.value)
                 return
         if not task.pending:
@@ -440,6 +441,6 @@ class PlanActAgent(ToolStatementAgent):
         # NEXT: otherwise the next act runs the next batch
 
     def _finish(self, task: PlanActTask, value: Any = None) -> None:
-        """Set the response (``None`` when no ``return`` ran) and complete the task."""
+        """Set the response (``None`` when no ``__result__`` was assigned) and complete the task."""
         task.generated_response = value  # STATE
         task.complete = True  # STATE

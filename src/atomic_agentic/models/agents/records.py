@@ -245,7 +245,7 @@ class ToolStatementAgentRecord(ToolAgentRecord):
     ------
     statements : tuple[Statement, ...]
         Every statement the task's ``completed`` accumulated this run
-        (status ``done``, ``return`` included once it ran).
+        (status ``done``, the ``__result__`` assignment included once it ran).
 
     failed_statements : tuple[Statement, ...]
         Every statement that failed this run (status ``failed``), with the

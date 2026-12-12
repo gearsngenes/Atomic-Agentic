@@ -115,9 +115,9 @@ class ToolAgent(Agent, ABC):
     - ``act``: run the staged statements through the statement core, commit
       them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
       (``_conclude``), which sets ``task.generated_response`` and
-      ``task.complete`` on a ``return``.
-    - Every assignment target is written to ``task.context``; nothing is
-      stored twice.
+      ``task.complete`` on a ``__result__`` assignment.
+    - Every assignment target (except ``__result__``, the answer) is written
+      to ``task.context``; nothing is stored twice.
     - Build-once: a phase's messages are built on its first ``render_task``
       call and reused by its retries; the family clears ``task.task_messages``
       at the end of each round (a forgotten clear shows a stale frame).

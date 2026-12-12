@@ -64,18 +64,18 @@ def _react(responses: list[str]) -> ReActAgent:
 
 class TestPlanAct:
     def test_decomposed_tool_and_variable_run(self) -> None:
-        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\nreturn {DEC}_v"])
+        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\n__result__ = {DEC}_v"])
         assert agent.invoke({"prompt": "run"}).result == 3
 
     def test_prompt_carries_only_the_composed_name(self) -> None:
-        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\nreturn {DEC}_v"])
+        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\n__result__ = {DEC}_v"])
         agent.invoke({"prompt": "run"})
         messages = [m["content"] for m in agent._llm_engine.calls[0]]
         assert any(COMP in text for text in messages)
         assert not any(DEC in text for text in messages)
 
     def test_context_variable_in_script(self) -> None:
-        agent = _planact(["return 7", f"return {DEC}_n + 1"], response_to_context=f"{DEC}_n")
+        agent = _planact(["__result__ = 7", f"__result__ = {DEC}_n + 1"], response_to_context=f"{DEC}_n")
         assert agent.invoke({"prompt": "first"}).result == 7
         assert list(agent.get_conversation().context) == [f"{COMP}_n"]
         assert agent.invoke({"prompt": "second"}).result == 8
@@ -83,11 +83,11 @@ class TestPlanAct:
 
 class TestReAct:
     def test_decomposed_tool_call_runs(self) -> None:
-        agent = _react([f"return {DEC}(1, 2)"])
+        agent = _react([f"__result__ = {DEC}(1, 2)"])
         assert agent.invoke({"prompt": "run"}).result == 3
 
     def test_prompt_carries_the_composed_name(self) -> None:
-        agent = _react([f"return {DEC}(1, 2)"])
+        agent = _react([f"__result__ = {DEC}(1, 2)"])
         agent.invoke({"prompt": "run"})
         messages = [m["content"] for m in agent._llm_engine.calls[0]]
         assert any(COMP in text for text in messages)
@@ -141,7 +141,7 @@ class TestKeywordsStillRejected:
             ParamSpec(name="class", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
 
     def test_keyword_context_variable(self) -> None:
-        agent = _planact(["return 1"])
+        agent = _planact(["__result__ = 1"])
         with pytest.raises(ValueError, match="keyword"):
             agent.get_conversation().remember("class", 1)
 

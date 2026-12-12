@@ -53,7 +53,7 @@ class TestParseStatementAssignment:
     def test_plain_assignment_produces_an_eval_step(self) -> None:
         statement = parse_statement("x = 5")
 
-        assert statement.kind == "assign" and statement.target == "x"
+        assert statement.target == "x"
         assert statement.source == "x = 5"
         assert len(statement.steps) == 1
         step = _own(statement)
@@ -81,7 +81,7 @@ class TestParseStatementAssignment:
     @pytest.mark.parametrize(
         "source",
         ["_SUB_0 = 1", "y = _SUB_0", "y = f(_SUB_0)", "y = _SUB_0.upper()", "_SUB_0(1)",
-         "return _SUB_1"],
+         "__result__ = _SUB_1"],
     )
     def test_sub_name_anywhere_in_a_statement_raises(self, source: str) -> None:
         with pytest.raises(BlackboardParseError, match="_SUB_"):
@@ -138,38 +138,65 @@ class TestParseStatementCallShapes:
         statement = parse_statement("y = add(1, 2)")
         step = _own(statement)
 
-        assert statement.kind == "assign" and statement.target == "y"
+        assert statement.target == "y"
         assert step.kind == "tool" and step.tool == "add" and step.name is None
         assert [a.value for a in step.args] == [1, 2]
 
     def test_bare_unassigned_call(self) -> None:
         statement = parse_statement("add(1, 2)")
 
-        assert statement.kind == "call" and statement.target is None
+        assert statement.target is None
         assert len(statement.steps) == 1 and _own(statement).tool == "add"
 
-    def test_return_with_value(self) -> None:
-        statement = parse_statement("return 5")
+    def test_result_assignment_with_value(self) -> None:
+        statement = parse_statement("__result__ = 5")
         step = _own(statement)
 
-        assert statement.kind == "return" and statement.target is None
+        assert statement.target == "__result__"
         assert step.kind == "eval" and step.args[0].value == 5
 
-    def test_bare_return_treated_as_return_none(self) -> None:
-        step = _own(parse_statement("return"))
+    def test_result_assignment_of_none(self) -> None:
+        statement = parse_statement("__result__ = None")
+        step = _own(statement)
 
+        assert statement.target == "__result__"
         assert isinstance(step.args[0], ast.Constant) and step.args[0].value is None
 
-    def test_return_of_a_call_hoists_it(self) -> None:
-        statement = parse_statement("return add(1, 2)")
+    def test_result_assignment_of_a_call_hoists_it(self) -> None:
+        statement = parse_statement("__result__ = add(1, 2)")
 
-        assert statement.kind == "return"
-        assert [s.kind for s in statement.steps] == ["tool", "eval"]
-        assert statement.steps[0].name == "_SUB_0"
+        assert statement.target == "__result__"
+        assert [s.kind for s in statement.steps] == ["tool"]
+        assert _own(statement).tool == "add"
 
-    def test_return_of_constant_that_fails_to_evaluate_raises(self) -> None:
+    @pytest.mark.parametrize("source", ["return", "return 1", "return add(1, 2)"])
+    def test_return_is_rejected_with_the_result_hint(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="__result__ ="):
+            parse_statement(source)
+
+    def test_generic_rejection_no_longer_mentions_return(self) -> None:
         with pytest.raises(BlackboardParseError) as exc_info:
-            parse_statement("return 1 / 0")
+            parse_statement("x += 1")
+
+        assert "return" not in str(exc_info.value)
+
+    @pytest.mark.parametrize("source", ["__build_class__ = 1", "py_builtin = 1", "__attr__ = 1"])
+    def test_other_framework_names_stay_rejected_as_targets(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError, match="reserved"):
+            parse_statement(source)
+
+    @pytest.mark.parametrize(
+        "source",
+        ["__result__(1)", "y = __result__(1)", "__result__, y = 1, 2", "__result__: int = 1",
+         "__result__ = y = 1", "__result__ += 1"],
+    )
+    def test_result_name_stays_rejected_in_other_roles(self, source: str) -> None:
+        with pytest.raises(BlackboardParseError):
+            parse_statement(source)
+
+    def test_result_assignment_of_constant_that_fails_to_evaluate_raises(self) -> None:
+        with pytest.raises(BlackboardParseError) as exc_info:
+            parse_statement("__result__ = 1 / 0")
 
         assert isinstance(exc_info.value.__cause__, ZeroDivisionError)
 
@@ -423,7 +450,7 @@ class TestParseStatementRejectedForms:
 
 class TestParseFirstStatement:
     def test_returns_the_first_statement_and_the_dropped_count(self) -> None:
-        statement, dropped = parse_first_statement("a = add(1, 2)\nb = add(3, 4)\nreturn b")
+        statement, dropped = parse_first_statement("a = add(1, 2)\nb = add(3, 4)\n__result__ = b")
 
         assert statement.source == "a = add(1, 2)" and dropped == 2
 
@@ -459,18 +486,18 @@ class TestParseFirstStatement:
 
 class TestParseGeneration:
     """
-    A flat list of ``Statement``s; a ``return`` terminates the generation and an
+    A flat list of ``Statement``s; an assignment to ``__result__`` terminates the generation and an
     ``ast.If`` always raises (there is no silent-truncation tolerance).
     """
 
     def test_return_terminates_the_generation(self) -> None:
-        statements = parse_generation("x = add(1, 2)\nreturn x")
+        statements = parse_generation("x = add(1, 2)\n__result__ = x")
 
         assert len(statements) == 2
-        assert statements[-1].kind == "return"
+        assert statements[-1].target == "__result__"
 
     def test_ordinals_run_from_start_ordinal(self) -> None:
-        statements = parse_generation("x = add(1, 2)\nreturn x", start_ordinal=4)
+        statements = parse_generation("x = add(1, 2)\n__result__ = x", start_ordinal=4)
 
         assert [s.ordinal for s in statements] == [4, 5]
 
@@ -480,10 +507,15 @@ class TestParseGeneration:
         names = [s.name for st in statements for s in st.steps if s.name is not None]
         assert len(names) == len(set(names)) == 2
 
-    def test_return_terminates_before_anything_that_follows_is_processed(self) -> None:
-        statements = parse_generation("return 1\nif True:\n    y = 1")
+    def test_result_assignment_terminates_before_anything_that_follows_is_processed(self) -> None:
+        statements = parse_generation("__result__ = 1\nif True:\n    y = 1")
 
         assert len(statements) == 1
+
+    def test_parse_stops_after_the_result_statement_even_when_a_later_one_is_invalid(self) -> None:
+        statements = parse_generation("x = add(1, 2)\n__result__ = x\nreturn 5\nif x:\n    y = 1")
+
+        assert [st.target for st in statements] == ["x", "__result__"]
 
     def test_reasoning_string_anywhere_is_skipped(self) -> None:
         statements = parse_generation('"thinking about this"\nx = add(1, 2)')
@@ -505,31 +537,31 @@ class TestParseGeneration:
         statements = parse_generation("x = add(1, 2)\ny = add(x, 1)")
 
         assert len(statements) == 2
-        assert all(st.kind != "return" for st in statements)
+        assert all(st.target != "__result__" for st in statements)
 
     def test_fence_wrapped_generation_parses_like_unfenced(self) -> None:
-        statements = parse_generation("```python\nx = add(1, 2)\nreturn x\n```")
+        statements = parse_generation("```python\nx = add(1, 2)\n__result__ = x\n```")
 
         assert len(statements) == 2
 
     def test_unmatched_leading_fence_is_still_stripped(self) -> None:
-        assert len(parse_generation("```python\nx = add(1, 2)\nreturn x")) == 2
+        assert len(parse_generation("```python\nx = add(1, 2)\n__result__ = x")) == 2
 
     def test_prose_around_a_single_fenced_block_is_ignored(self) -> None:
-        text = "Here is the plan:\n```python\nx = add(1, 2)\nreturn x\n```\nHope that helps!"
+        text = "Here is the plan:\n```python\nx = add(1, 2)\n__result__ = x\n```\nHope that helps!"
         statements = parse_generation(text)
 
         assert len(statements) == 2
-        assert statements[-1].kind == "return"
+        assert statements[-1].target == "__result__"
 
     def test_two_fenced_blocks_are_rejected_not_merged(self) -> None:
-        text = "```python\nx = add(1, 2)\n```\nthen\n```python\nreturn x\n```"
+        text = "```python\nx = add(1, 2)\n```\nthen\n```python\n__result__ = x\n```"
 
         with pytest.raises(BlackboardParseError):
             parse_generation(text)
 
     def test_backticks_inside_a_string_do_not_close_the_fence(self) -> None:
-        text = "```python\nx = add('```', 2)\nreturn x\n```"
+        text = "```python\nx = add('```', 2)\n__result__ = x\n```"
 
         assert len(parse_generation(text)) == 2
 
@@ -555,8 +587,8 @@ class TestParseGeneration:
         with pytest.raises(BlackboardParseError, match=r"line 2: .*__debug__"):
             parse_generation("x = add(1, 2)\n__debug__ = 1")
 
-    def test_error_after_return_is_not_reported(self) -> None:
-        assert len(parse_generation("return 1\nz += 1\nx = add(a=1, a=2)")) == 1
+    def test_error_after_result_assignment_is_not_reported(self) -> None:
+        assert len(parse_generation("__result__ = 1\nz += 1\nx = add(a=1, a=2)")) == 1
 
     def test_compile_gate_skipped_when_a_statement_error_exists(self) -> None:
         text = "await add(1, 2)\nx = add(a=1, a=2)"
@@ -639,8 +671,8 @@ class TestToolNameAndContextChecks:
             check_script_tool_name("_SUB_x")
 
 
-def _stmt(kind: str, target, *steps: Step) -> Statement:
-    return Statement(ordinal=0, source="", kind=kind, target=target, steps=steps)
+def _stmt(target, *steps: Step) -> Statement:
+    return Statement(ordinal=0, source="", target=target, steps=steps)
 
 
 def _eval(expr: ast.expr) -> Step:
@@ -655,7 +687,7 @@ def _issues(statements, tools=(), context=(), readonly=()) -> list[str]:
 
 class TestValidateReferences:
     def test_unregistered_tool_reference_is_an_issue(self) -> None:
-        st = _stmt("assign", "y", Step(kind="tool", tool="unknown_tool"))
+        st = _stmt("y", Step(kind="tool", tool="unknown_tool"))
 
         issues = _issues([st])
 
@@ -663,7 +695,7 @@ class TestValidateReferences:
         assert "unregistered tool" in issues[0] and "unknown_tool" in issues[0]
 
     def test_undefined_name_reference_is_an_issue(self) -> None:
-        st = _stmt("assign", "y", Step(kind="tool", tool="add", args=(_name("z"),)))
+        st = _stmt("y", Step(kind="tool", tool="add", args=(_name("z"),)))
 
         issues = _issues([st], tools={"add"})
 
@@ -671,8 +703,8 @@ class TestValidateReferences:
         assert "undefined name 'z'" in issues[0]
 
     def test_reference_to_an_earlier_target_is_fine(self) -> None:
-        first = _stmt("assign", "x", _eval(_const(1)))
-        second = _stmt("assign", "y", Step(kind="tool", tool="add", args=(_name("x"),)))
+        first = _stmt("x", _eval(_const(1)))
+        second = _stmt("y", Step(kind="tool", tool="add", args=(_name("x"),)))
 
         assert _issues([first, second], tools={"add"}) == []
 
@@ -680,48 +712,48 @@ class TestValidateReferences:
         hoisted = Step(kind="tool", tool="inner", name="_SUB_0")
         own = Step(kind="tool", tool="add", args=(_name("_SUB_0"),))
 
-        assert _issues([_stmt("assign", "y", hoisted, own)], tools={"add", "inner"}) == []
+        assert _issues([_stmt("y", hoisted, own)], tools={"add", "inner"}) == []
 
     def test_reference_to_a_context_name_is_fine(self) -> None:
-        st = _stmt("assign", "y", Step(kind="tool", tool="add", args=(_name("PI"), _name("task_result_0"))))
+        st = _stmt("y", Step(kind="tool", tool="add", args=(_name("PI"), _name("task_result_0"))))
 
         assert _issues([st], tools={"add"}, context={"PI", "task_result_0"}, readonly={"PI"}) == []
 
     def test_assigning_to_a_readonly_context_name_is_rejected(self) -> None:
-        issues = _issues([_stmt("assign", "PI", _eval(_const(1)))], context={"PI"}, readonly={"PI"})
+        issues = _issues([_stmt("PI", _eval(_const(1)))], context={"PI"}, readonly={"PI"})
 
         assert len(issues) == 1 and "readonly variable" in issues[0]
 
     def test_assigning_to_a_tool_id_is_rejected(self) -> None:
-        issues = _issues([_stmt("assign", "add", _eval(_const(1)))], tools={"add"})
+        issues = _issues([_stmt("add", _eval(_const(1)))], tools={"add"})
 
         assert len(issues) == 1 and "registered tool" in issues[0]
 
     def test_assigning_to_a_writable_context_name_is_allowed(self) -> None:
-        assert _issues([_stmt("assign", "notes", _eval(_const(1)))], context={"notes"}) == []
+        assert _issues([_stmt("notes", _eval(_const(1)))], context={"notes"}) == []
 
     def test_disallowed_builtin_is_reported_specifically(self) -> None:
-        issues = _issues([_stmt("assign", "y", Step(kind="tool", tool="eval"))])
+        issues = _issues([_stmt("y", Step(kind="tool", tool="eval"))])
 
         assert len(issues) == 1 and "not in the currently available sandbox" in issues[0]
 
     def test_builtin_and_method_steps_are_not_checked_against_the_sandbox(self) -> None:
-        st = _stmt("assign", "y", Step(kind="tool", tool=PY_BUILTIN_ALIAS, args=("len", _const(1))))
+        st = _stmt("y", Step(kind="tool", tool=PY_BUILTIN_ALIAS, args=("len", _const(1))))
 
         assert _issues([st]) == []
 
     def test_registered_tool_name_used_as_a_value_is_rejected(self) -> None:
         step = Step(kind="tool", tool=ATTR_ALIAS, args=(_name("sometool"), "attr"), kwargs={})
 
-        issues = _issues([_stmt("assign", "y", step)], tools={"sometool"})
+        issues = _issues([_stmt("y", step)], tools={"sometool"})
 
         assert len(issues) == 1
         assert "as a value" in issues[0] and "sometool" in issues[0]
 
     def test_comprehensive_not_fail_fast(self) -> None:
         statements = [
-            _stmt("assign", "y", Step(kind="tool", tool="unknown_tool", args=(_name("z"),))),
-            _stmt("assign", "w", Step(kind="tool", tool="add", args=(_name("q"),))),
+            _stmt("y", Step(kind="tool", tool="unknown_tool", args=(_name("z"),))),
+            _stmt("w", Step(kind="tool", tool="add", args=(_name("q"),))),
         ]
 
         issues = _issues(statements, tools={"add"})
@@ -731,7 +763,7 @@ class TestValidateReferences:
         assert any("undefined name 'q'" in i for i in issues)
 
     def test_an_unassigned_statement_is_labelled_as_such(self) -> None:
-        issues = _issues([_stmt("call", None, Step(kind="tool", tool="nope"))])
+        issues = _issues([_stmt(None, Step(kind="tool", tool="nope"))])
 
         assert "(unassigned)" in issues[0]
 
@@ -816,7 +848,7 @@ class TestParserReadsSandbox:
         box = _sandbox(unknown=["zfill"])
 
         first, _ = parse_first_statement("z = s.zfill(5)", box)
-        statements = parse_generation("a = s.zfill(5)\nreturn a", box)
+        statements = parse_generation("a = s.zfill(5)\n__result__ = a", box)
 
         assert _own(first).tool == ATTR_ALIAS
         assert _own(statements[0]).tool == ATTR_ALIAS
@@ -850,7 +882,7 @@ class TestAttrNamePossible:
 
 class TestValidateReferencesReadSentinel:
     def test_a_read_step_is_not_an_unregistered_tool(self) -> None:
-        st = _stmt("assign", "y", Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None))
+        st = _stmt("y", Step(kind="tool", tool=ATTR_ALIAS, args=(_name("x"), "y"), kwargs=None))
 
         assert _issues([st], context={"x"}) == []
 

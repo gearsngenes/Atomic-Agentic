@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..constants.agents import ATTR_ALIAS
+from ..constants.agents import ATTR_ALIAS, SCRIPT_RESULT_NAME
 from ..constants.prompts import (
     FAILED_STATEMENT_NOTE,
     FAILED_SUBSTEP_NOTE,
@@ -243,8 +243,8 @@ def plan_batches(
     run concurrently.
 
     A statement joins the open (last) batch unless the batch is full
-    (``concurrency``; ``None`` is unbounded), it is a ``return`` or the open
-    batch holds one (a return always runs alone), or it conflicts with a
+    (``concurrency``; ``None`` is unbounded), it assigns ``__result__`` or the open
+    batch holds one (the ``__result__`` statement always runs alone), or it conflicts with a
     statement already in the batch: its reads against their writes, its writes
     against their reads, or writes against writes. A bare call is an ordinary
     statement.
@@ -254,9 +254,9 @@ def plan_batches(
     open_alone = False
     for statement in statements:
         reads, writes = _reads_writes(statement)
-        alone = statement.kind == "return"
+        alone = statement.target == SCRIPT_RESULT_NAME
         # RULE: join the open batch only if it exists, has room, is not a lone
-        # return, this is not a return, and nothing in it conflicts.
+        # ``__result__`` statement, this is not the ``__result__`` statement, and nothing in it conflicts.
         joins = (
             bool(batches)
             and not alone

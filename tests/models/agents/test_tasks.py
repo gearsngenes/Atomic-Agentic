@@ -16,13 +16,13 @@ from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.agents.context import ContextVariable
 
 
-def _statement(kind: str = "assign", target: str | None = "x", *steps: Step, status: str = "ran") -> Statement:
+def _statement(target: str | None = "x", *steps: Step, status: str = "ran") -> Statement:
     """A one-step statement: a tool step by default, ``status`` applied to every step."""
     from dataclasses import replace
 
     steps = steps or (Step(kind="tool", tool="add"),)
     return Statement(
-        ordinal=0, source="", kind=kind, target=target,
+        ordinal=0, source="", target=target,
         steps=tuple(replace(step, status=status) for step in steps),
     )
 
@@ -235,13 +235,13 @@ class TestPlanActTask:
         assert isinstance(PlanActTask.__dict__["tool_calls_used"], property)
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
         composed = _statement(
-            "assign", "x",
+            "x",
             Step(kind="tool", tool="inner", name="_SUB_0"), Step(kind="tool", tool="add"),
         )
         task.completed.append(composed)                                              # 2 calls
-        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))  # assignment: 0
-        task.completed.append(_statement("return", None, Step(kind="eval", args=())))  # return: 0
-        task.failed_statements.append(_statement("call", None, status="failed"))     # failed call: 1
+        task.completed.append(_statement("y", Step(kind="eval", args=())))  # assignment: 0
+        task.completed.append(_statement("__result__", Step(kind="eval", args=())))  # return: 0
+        task.failed_statements.append(_statement(None, status="failed"))     # failed call: 1
 
         assert task.tool_calls_used == 3
 
@@ -268,9 +268,9 @@ class TestReActTask:
 
     def test_statements_used_counts_completed_and_failed(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
-        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))
-        task.completed.append(_statement("call", None))
-        task.failed_statements.append(_statement("call", None, status="failed"))
+        task.completed.append(_statement("y", Step(kind="eval", args=())))
+        task.completed.append(_statement(None))
+        task.failed_statements.append(_statement(None, status="failed"))
 
         assert task.statements_used == 3
         assert not hasattr(task, "cache")

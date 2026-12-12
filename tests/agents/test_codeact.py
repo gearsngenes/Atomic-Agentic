@@ -336,7 +336,7 @@ class TestContext:
     def test_a_statement_agent_continues_a_conversation_with_a_function_answer(self) -> None:
         coder = make("__result__ = len")
         coder.invoke({"prompt": "go"})
-        planner = PlanActAgent(name="p", description="d", llm_engine=FakeLLMEngine(["```python\nreturn 1\n```"]))
+        planner = PlanActAgent(name="p", description="d", llm_engine=FakeLLMEngine(["```python\n__result__ = 1\n```"]))
         planner.import_conversation(coder.get_conversation(), name="shared")
         planner.switch_conversation("shared")
 

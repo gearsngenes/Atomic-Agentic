@@ -234,7 +234,7 @@ class PlanActTask(ToolStatementTask):
         """
         Tool calls spent this run, derived: ``calls_used`` over ``completed``
         and ``failed_statements`` (steps of kind "tool" that ran or failed). A
-        plain assignment or a bare return spends nothing; a failed call counts.
+        plain assignment or the ``__result__`` assignment spends nothing; a failed call counts.
         """
         from ...utils.statements import calls_used
         return calls_used([*self.completed, *self.failed_statements])

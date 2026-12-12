@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 import string
 
 import pytest
@@ -21,7 +22,10 @@ from atomic_agentic.constants.prompts import (
     SANDBOX_TYPES,
     SANDBOX_TYPES_READ_ONLY,
     SANDBOX_USER_TYPES,
+    LAST_STATEMENT_ISSUE,
     LAST_STATEMENT_NOTICE,
+    STATEMENT_DIRECTIVE,
+    STATEMENT_RETRY_DIRECTIVE,
     PLAN_COMPLETED_HEADING,
     PLAN_REJECTION_NOTICE,
     PLAN_ROUND_HEADING,
@@ -229,13 +233,27 @@ class TestFamilyPromptContent:
     def test_teaches_builtin_assignment_ban(self, prompt: str, rule: str) -> None:
         assert rule in " ".join(prompt.split())
 
-    def test_reactor_teaches_rounds_budget_and_last_return(self) -> None:
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_teaches_result_and_never_the_return_statement(self, prompt: str) -> None:
+        assert "__result__" in prompt
+        assert "`return" not in prompt
+        assert "return <" not in prompt and "return None" not in prompt
+        assert not re.search(r"^\s*return\b", prompt, re.MULTILINE)
+
+    def test_fixed_directives_say_result_not_return(self) -> None:
+        constants = (STATEMENT_DIRECTIVE, STATEMENT_RETRY_DIRECTIVE, LAST_STATEMENT_NOTICE, LAST_STATEMENT_ISSUE)
+        for text in constants:
+            assert "return" not in text
+        for text in (STATEMENT_DIRECTIVE, LAST_STATEMENT_NOTICE, LAST_STATEMENT_ISSUE):
+            assert "__result__" in text
+
+    def test_reactor_teaches_rounds_budget_and_last_result(self) -> None:
         assert "Statements remaining: R of L" in REACTOR_PROMPT
         assert LAST_STATEMENT_NOTICE.strip() in REACTOR_PROMPT
         assert "round" in REACTOR_PROMPT
 
-    def test_planner_teaches_return_rule_and_tool_call_budget(self) -> None:
-        assert "return None" in ONESHOT_PLANNER_PROMPT
+    def test_planner_teaches_result_rule_and_tool_call_budget(self) -> None:
+        assert "__result__" in ONESHOT_PLANNER_PROMPT
         assert "tool call" in ONESHOT_PLANNER_PROMPT
         assert "not a barrier" in ONESHOT_PLANNER_PROMPT
 

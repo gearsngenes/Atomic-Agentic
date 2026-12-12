@@ -65,7 +65,7 @@ def test_step_and_statement_are_frozen():
     s = _step()
     with pytest.raises(FrozenInstanceError):
         s.status = "ran"
-    st = Statement(ordinal=0, source="x = add(1, x)", kind="assign", target="x", steps=(s,))
+    st = Statement(ordinal=0, source="x = add(1, x)", target="x", steps=(s,))
     with pytest.raises(FrozenInstanceError):
         st.ordinal = 1
 
@@ -97,16 +97,22 @@ def test_step_to_dict_renders_ast_values_error_and_no_val():
 
 def test_statement_to_dict_nests_steps():
     s = _step(kind="eval", output=7, status="ran")
-    st = Statement(ordinal=2, source="x = add(1, x)", kind="assign", target="x", steps=(s,))
+    st = Statement(ordinal=2, source="x = add(1, x)", target="x", steps=(s,))
     d = st.to_dict()
     assert d["ordinal"] == 2 and d["target"] == "x" and d["value"] == 7
     assert d["steps"][0]["tool"] == "add"
 
 
+def test_statement_has_no_kind():
+    st = Statement(ordinal=0, source="x = 1", target="x", steps=(_step(kind="eval"),))
+    assert not hasattr(st, "kind")
+    assert "kind" not in st.to_dict()
+
+
 def test_statement_status_and_value_are_derived_from_steps():
     hoisted = _step(name="_SUB_0", kind="eval")
     own = _step(kind="eval")
-    st = Statement(ordinal=0, source="x = add(add(1, x), 1)", kind="assign", target="x", steps=(hoisted, own))
+    st = Statement(ordinal=0, source="x = add(add(1, x), 1)", target="x", steps=(hoisted, own))
     assert st.status == "not_run" and st.value is NO_VAL
 
     done = replace(st, steps=(replace(hoisted, status="ran", output=2), replace(own, status="ran", output=3)))

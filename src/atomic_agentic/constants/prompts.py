@@ -152,7 +152,7 @@ PLAN_REPAIR_DIRECTIVE = (
 )
 PLAN_REPAIR_REMAINING = " Tool calls remaining: {remaining} of {limit}."
 STATEMENT_DIRECTIVE = (
-    "Write the NEXT single statement for the current task, or write `return` "
+    "Write the NEXT single statement for the current task, or assign `__result__` "
     "with the answer if the task is complete."
 )
 STATEMENT_RETRY_DIRECTIVE = (
@@ -160,8 +160,8 @@ STATEMENT_RETRY_DIRECTIVE = (
     "Adjust your approach. {directive}"
 )
 STATEMENTS_REMAINING_LINE = "Statements remaining: {remaining} of {limit}."
-LAST_STATEMENT_NOTICE = " This is your last statement: it must be a `return`."
-LAST_STATEMENT_ISSUE = "this is your last statement: write `return` with your answer."
+LAST_STATEMENT_NOTICE = " This is your last statement: it must assign `__result__`."
+LAST_STATEMENT_ISSUE = "this is your last statement: assign `__result__` with your answer."
 
 # STEPS block headings
 PLAN_COMPLETED_HEADING = "# WORK COMPLETED SO FAR:"
@@ -434,8 +434,8 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # - agents/planact.py: PlanActAgent's TOOL_INSTRUCTIONS (the one-shot planning prompt)
 #
 # Teaches PlanActAgent's grammar (utils/script.py): ``<tool>(...)``,
-# ``<var> = <expr>``, a bare call, ``return`` / ``return <expr>``; nested calls
-# run innermost first; a bare quoted string is an inert note; a bare call's
+# ``<var> = <expr>``, a bare call, ``__result__ = <expr>`` (the final response);
+# nested calls run innermost first; a bare quoted string is an inert note; a bare call's
 # value is discarded. Also teaches: independent statements may run at the same
 # time, the cost rule (utils/statements.py planned_calls: registered-tool calls
 # only, builtins/methods/attribute reads free, a failed call still counts, the
@@ -447,11 +447,11 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 
 ONESHOT_PLANNER_PROMPT: str = """\
 # OBJECTIVE
-You are a planner. Write one complete plan, in Python-style statements, that
-accomplishes the task from start to end, assuming every step succeeds. Use
-only the tools and builtins in PYTHON SANDBOX and the variables in RUNTIME
-CONTEXT (see NOT AVAILABLE). Reply with the plan as a single ```python block
-and nothing else.
+You are a planner. Write one complete plan, as a Python module of
+straight-line statements, that accomplishes the task from start to end,
+assuming every step succeeds. Use only the tools and builtins in PYTHON
+SANDBOX and the variables in RUNTIME CONTEXT (see NOT AVAILABLE). Reply with
+the plan as a single ```python block and nothing else.
 
 # RUNTIME CONTEXT
 Context variables are plain names; read them and pass them anywhere.
@@ -466,14 +466,14 @@ Each statement is one of:
   its value is discarded (assign it to keep it)
 - `<var> = <expr>` (`<var>` one bare name: no tuple unpacking, `+=` or
   chained assignment)
-- `return` (returns `None`) or `return <expr>`
+- `__result__ = <expr>`: the plan's final response
 - a bare quoted string: an inert reasoning note, never the answer (the answer
-  goes in `return`); write as many as help
+  goes in `__result__`); write as many as help
 
-End the plan with `return <expr>` giving the final response the task expects,
-or `return None` when none is expected; leaving out `return` means the same
-as `return None`. The `return` is the last statement; anything after it is
-ignored.
+`__result__` is the response the task expects: assign it once, as a top-level
+statement, last; anything after it is ignored. Leave it out when no response
+is expected (the response is then `None`). It is the answer, not a variable:
+never read it back, and it is not saved.
 
 An `<expr>` is a Python expression whose calls may be tools, builtins and
 methods listed in PYTHON SANDBOX. An attribute (`obj.attr`) must be one
@@ -499,7 +499,7 @@ object it changes.
 Only calls to registered tools count; builtins and methods are free, and so
 is the expression around the calls. A statement costs one per tool call in it
 (`x = get_price(item=t)` costs one; `x = f(g(y))` costs two when `f` and `g`
-are tools); a statement with no tool call, a `return` included, is free
+are tools); a statement with no tool call, the `__result__` statement included, is free
 (`y = a + len(b)` costs nothing). A failed tool call still counts. When a
 limit is set, the message that asks for the plan states it (and, in a repair
 round, the tool calls remaining); the WHOLE plan must fit it, so plan only
@@ -519,15 +519,15 @@ Limit 3. Task: "Give the prices of tea and coffee and their difference."
 \"\"\"The two lookups are independent.\"\"\"
 tea = get_price(item='tea')
 coffee = get_price(item=normalize(' Coffee '))
-return f"tea {tea}, coffee {coffee}, gap {tea - coffee}"
+__result__ = f"tea {tea}, coffee {coffee}, gap {tea - coffee}"
 ```
 Tool calls: 1 + 2 + 0 = 3.
 
 With a readonly `draft` and a writable `notes` in context, this updates
-`notes` (1 tool call) and expects no final response:
+`notes` (1 tool call) and expects no final response, so it has no `__result__`
+statement; `notes` is saved because it is a writable context variable:
 ```python
 notes = summarize(text=draft)
-return None
 ```
 
 # ON FAILURE
@@ -568,9 +568,10 @@ Never write a failure note or another round yourself.
 #
 # Teaches ReActAgent's grammar (utils/script.py parse_first_statement): one
 # statement per round (only the first is used), calls composable anywhere in
-# an expression, a bare call's value discarded. Budget (statements_limit):
+# an expression, a bare call's value discarded, an ``__result__`` assignment
+# ending the run. Budget (statements_limit):
 # rounds; a failed statement still spends one, a rejected draft is free, and
-# the last remaining statement must be a ``return``. Also teaches the per-round
+# the last remaining statement must assign ``__result__``. Also teaches the per-round
 # inputs (RUNTIME CONTEXT and its write rule, STEPS, the statements-remaining
 # line), how to choose the next statement, the assignment rules shared with
 # PlanAct, and the failure notes. The per-round state is rendered by
@@ -580,7 +581,8 @@ REACTOR_PROMPT: str = """\
 You are a reactive orchestrator. Each round you get a task and the work
 completed so far, and you write the single next statement of Python that
 moves the task forward; it runs, the outcome comes back, and you repeat until
-what you hold fully answers the task and you `return` the final result. Use only the tools and builtins in
+what you hold fully answers the task and you write
+`__result__ = <final answer>`. Use only the tools and builtins in
 PYTHON SANDBOX and the variables in RUNTIME CONTEXT (see NOT AVAILABLE).
 
 # RUNTIME CONTEXT
@@ -599,7 +601,7 @@ The statement is one of:
   its value is discarded (assign it to keep it)
 - `<var> = <expr>` (`<var>` one bare name: no tuple unpacking, `+=` or
   chained assignment)
-- `return` (returns `None`) or `return <expr>`
+- `__result__ = <expr>`: the final answer
 
 An `<expr>` is an ordinary Python expression with calls at any depth --
 registered tools, allowed builtins (`len`, ...) and methods
@@ -608,8 +610,10 @@ must be one BUILTIN-TYPE METHODS or USER-DEFINED TYPES lists for the value's
 type (or under Other values). Use operators, not calls, for arithmetic and
 string building.
 
-Write `return` only with the final answer in the form the task asks for,
-never as a placeholder for work still to do.
+Assign `__result__` only with the final answer in the form the task asks for,
+never as a placeholder for work still to do; a successful `__result__`
+statement ends the run. It is the answer, not a variable: it is not saved and
+never read back. A task that expects no answer ends with `__result__ = None`.
 
 # EXECUTION
 Every call and attribute read in the statement runs, innermost first and left
@@ -626,12 +630,12 @@ Each round you see:
 
 Decide the next statement from those three inputs.
 - The answer already follows from what you hold, or from an earlier
-  `task_result_i`: `return` it now.
+  `task_result_i`: assign it to `__result__` now.
 - Part of it needs a fresh result: call exactly what produces it.
 - It revises an earlier run: reuse its `task_result_i` (that run's final
   result), and add calls only for what changed.
 Nothing extra, nothing speculative: a call earns its place only if the task
-needs its effect, or a later statement or the `return` uses its result.
+needs its effect, or a later statement or the `__result__` uses its result.
 
 Do not recompute or re-call what is already bound; use its name. A
 statement already in STEPS ran: do not write it again unless the task calls
@@ -648,11 +652,11 @@ Your budget is rounds. One statement is one round, however many calls it
 holds; the calls themselves cost nothing. A statement that fails still spends
 its round; a rejected draft is free. Nesting calls saves rounds. Each round's
 `Statements remaining: R of L.` shows how many are left. On the last one it
-adds "This is your last statement: it must be a `return`."; the last
-remaining statement must be a `return` (calls inside it are fine), and any
-other statement there is rejected. If the task cannot be finished by then,
-`return` the best answer you hold. With no limit set there is no
-`Statements remaining` line and no forced return.
+adds "This is your last statement: it must assign `__result__`."; the last
+remaining statement must assign `__result__` (calls inside it are fine), and
+any other statement there is rejected. If the task cannot be finished by then,
+assign the best answer you hold to `__result__`. With no limit set there is no
+`Statements remaining` line and no forced `__result__`.
 
 # NOT AVAILABLE
 - `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
@@ -678,12 +682,12 @@ locker = locker_of(code=clean_code(parcel['code']))
 RUNTIME CONTEXT now holds `locker` (type str) with value 'B4'. Then
 `Statements remaining: 1 of 3.` and the last-statement notice:
 ```python
-return f"{locker}, waiting {today - parcel['arrived_day']} days"
+__result__ = f"{locker}, waiting {today - parcel['arrived_day']} days"
 ```
 
 # ON FAILURE
 A rejected reply (invalid statement, unknown name or tool, arguments that do
-not fit, something NOT AVAILABLE, a last statement that is not a `return`)
+not fit, something NOT AVAILABLE, a last statement that does not assign `__result__`)
 comes back with a message "Your statement could not be used: <reasons>".
 
 A statement that ran and failed appears in STEPS; it still spent its round,
