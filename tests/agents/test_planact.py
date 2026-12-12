@@ -227,12 +227,6 @@ class TestPlanActBatching:
         assert agent.think(task).pending is pending
         assert agent._llm_engine.call_count == 1
 
-    def test_prepare_is_a_noop(self) -> None:
-        agent = make_planact_agent([self.INDEPENDENT])
-        task = agent.think(new_task(agent))
-        assert agent.prepare(task) is task
-        assert asyncio.run(agent.async_prepare(task)) is task
-
     def test_limit_one_runs_one_statement_per_act(self) -> None:
         agent = make_planact_agent([self.INDEPENDENT])
         task = agent.think(new_task(agent))

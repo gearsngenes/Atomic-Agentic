@@ -46,12 +46,6 @@ class TestToolStatementAgentContract:
     def test_abstract_set_is_exactly_the_six_hooks(self) -> None:
         assert ToolStatementAgent.__abstractmethods__ == frozenset(_HOOKS)
 
-    def test_prepare_defaults_to_a_no_op(self) -> None:
-        agent = make_stub_tool_statement_agent()
-        task = _new_task(agent)
-
-        assert agent.prepare(task) is task
-
     def test_the_stub_implements_every_hook(self) -> None:
         assert StubToolStatementAgent.__abstractmethods__ == frozenset()
 

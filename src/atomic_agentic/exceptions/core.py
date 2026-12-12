@@ -60,8 +60,7 @@ class BlackboardParseError(RuntimeError):
 
 
 class DependencyFailedError(Exception):
-    """Raised (by a future prepare()-phase caller, not by this release's own
-    utils) when a Step's argument depends on another step whose
+    """Raised when a Step's argument depends on another step whose
     own resolution failed.
 
     Does not forward the upstream exception instance verbatim -- wraps it so

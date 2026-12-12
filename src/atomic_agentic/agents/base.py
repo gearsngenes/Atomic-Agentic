@@ -64,8 +64,8 @@ class Agent(AtomicInvokable, ABC):
     named, public steps (``create_task``, ``summarize``, ``pre_process``,
     ``post_process``, ``record``) so a caller can assemble their own
     lifecycle by hand, but delegates the actual LLM work to the ``think``/
-    ``prepare``/``act`` abstract-or-overridable hooks that concrete
-    subclasses implement. A family varies ``create_task`` only through the
+    ``act`` hooks (``think`` is an overridable no-op, ``act`` is abstract)
+    that concrete subclasses implement. A family varies ``create_task`` only through the
     ``_TASK_CLS`` class attribute and the ``_seed_task`` hook --
     ``create_task`` itself is never overridden.
 
@@ -82,7 +82,6 @@ class Agent(AtomicInvokable, ABC):
         task = self.pre_process(task)
         while not task.complete:
             task = self.think(task)
-            task = self.prepare(task)
             task = self.act(task)
         payload = self.post_process(task)
         self.record(task)
@@ -637,8 +636,8 @@ class Agent(AtomicInvokable, ABC):
     # Every step of invoke()/async_invoke() is a public method (see invoke's
     # docstring for the sequence). create_task is concrete and never
     # overridden; a family varies it only through _TASK_CLS and the
-    # _seed_task hook. think/prepare ship as
-    # no-ops; act stays hard-abstract -- every subclass's advance-by-one-round
+    # _seed_task hook. think ships as a
+    # no-op; act stays hard-abstract -- every subclass's advance-by-one-round
     # execution logic genuinely differs.
     def create_task(self, inputs: Mapping[str, Any]) -> AgentTask:
         """Build this invocation's task from the filtered ``inputs``.
@@ -845,25 +844,13 @@ class Agent(AtomicInvokable, ABC):
         A family that overrides ``think`` must override this too."""
         return task
 
-    def prepare(self, task: AgentTask) -> AgentTask:
-        """Advance ``task``'s preparation phase by one round.
-
-        Concrete no-op passthrough, same rationale as ``think``.
-        """
-        return task
-
-    async def async_prepare(self, task: AgentTask) -> AgentTask:
-        """Async mirror of ``prepare``; the default is a no-op, so it runs inline.
-        A family that overrides ``prepare`` must override this too."""
-        return task
-
     @abstractmethod
     def act(self, task: AgentTask) -> AgentTask:
         """Advance ``task``'s execution phase by one round; may set
         ``task.complete``.
 
         The base lifecycle loop in ``invoke()``/``async_invoke()`` is
-        ``task = think(task); task = prepare(task); task = act(task)``,
+        ``task = think(task); task = act(task)``,
         repeated until ``task.complete``. Implementations must set
         ``task.generated_response`` and ``task.complete = True`` on the
         round that finishes the invocation. Hard-abstract — every concrete
@@ -1295,26 +1282,25 @@ class Agent(AtomicInvokable, ABC):
 
     def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Run the lifecycle (class docstring) and return the result payload."""
-        # 1. seed and prepare the task
+        # 1. seed and pre-process the task
         task = self.create_task(inputs)
         task = self.summarize(task)
         task = self.pre_process(task)
 
-        # 2-3. the think/prepare/act loop
+        # 2. the think/act loop
         logger.debug(f"Agent.{self.name} performing logic")
         while not task.complete:
             task = self.think(task)
-            task = self.prepare(task)
             task = self.act(task)
 
-        # 4-6. payload, then record; a raise before record stores nothing
+        # 3-5. payload, then record; a raise before record stores nothing
         payload = self.post_process(task)
         self.record(task)
         return payload
 
     async def _async_invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Async twin: ``async_summarize``/``async_pre_process``/``async_think``/
-        ``async_prepare``/``async_act``/``async_post_process``; ``create_task`` and
+        ``async_act``/``async_post_process``; ``create_task`` and
         ``record`` are sync."""
         task = self.create_task(inputs)
         task = await self.async_summarize(task)
@@ -1323,7 +1309,6 @@ class Agent(AtomicInvokable, ABC):
         logger.debug(f"Agent.{self.name} performing async logic")
         while not task.complete:
             task = await self.async_think(task)
-            task = await self.async_prepare(task)
             task = await self.async_act(task)
 
         payload = await self.async_post_process(task)

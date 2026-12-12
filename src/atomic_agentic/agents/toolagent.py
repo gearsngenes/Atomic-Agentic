@@ -22,7 +22,7 @@ assistant message framed as ``STEPS``, then a closing user directive. The
 family supplies only the two string hooks (``_render_steps``,
 ``_render_directive``); the ``think``/``act`` (+ async mirror) hooks stay
 ``@abstractmethod``, since each family's generation and dispatch logic
-genuinely differs (``prepare`` is ``Agent``'s no-op, which no family changes).
+genuinely differs.
 
 Failure policy and the draft loops stay in the subclasses: each family owns its
 budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
@@ -112,8 +112,6 @@ class ToolAgent(Agent, ABC):
     - ``think``: every model call of the round, including validation and
       regeneration retries; ends with the staged statements or script; no
       tool effects.
-    - ``prepare``: inherited no-op (statement arguments resolve inside
-      ``run_statement``, so a resolution failure is a failed step).
     - ``act``: run the staged statements through the statement core, commit
       them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
       (``_conclude``), which sets ``task.generated_response`` and
@@ -531,7 +529,7 @@ class ToolAgent(Agent, ABC):
     @abstractmethod
     def think(self, task: AgentTask) -> AgentTask:
         """Every model call of the round, including validation/regeneration
-        retries; ends with staged work for ``prepare``; no tool effects.
+        retries; ends with staged work for ``act``; no tool effects.
         Hard-abstract -- every family has genuine generation work here."""
         ...
 

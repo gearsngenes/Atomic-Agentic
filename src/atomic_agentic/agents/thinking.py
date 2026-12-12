@@ -41,7 +41,7 @@ class ThinkingAgent(BasicAgent):
 
     Lifecycle (one ``invoke``): ``create_task``, then the base loop. Each pass
     runs ``think`` (set the flag from ``_thinking_done``, then generate if it is
-    still false), ``prepare`` (no-op) and ``act`` (no-op until the flag is true).
+    still false), and ``act`` (no-op until the flag is true).
     The flag therefore turns true on the pass after the last thought is
     generated, and ``act`` replies in that same pass. ``_thinking_done`` is only
     ever called on a complete task, after ``summarize`` and ``pre_process``.

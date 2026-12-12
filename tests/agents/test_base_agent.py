@@ -38,7 +38,7 @@ class _MinimalAgent(Agent):
     ``act`` performs a single engine call and completes the task; tests
     that never call invoke() don't need this to run. No ``create_task``
     override -- Agent's concrete base implementation (bare AgentTask) is
-    sufficient. ``think``/``prepare`` stay inherited no-ops.
+    sufficient. ``think`` stays an inherited no-op.
     """
 
     def __init__(self, *, sources: Any = (), **kwargs: Any) -> None:
@@ -156,10 +156,10 @@ class _EchoAgent(Agent):
 
 
 class _LifecycleOrderAgent(Agent):
-    """Stub instrumenting think/prepare/act separately to verify the base
+    """Stub instrumenting think/act separately to verify the base
     loop's exact per-round call order and repeat-until-complete behavior --
     something a single old-style ``_progress`` override could never
-    express, since it fused all three phases into one call."""
+    express, since it fused both phases into one call."""
 
     def __init__(self, *, rounds: int, **kwargs: Any) -> None:
         self._rounds_remaining = rounds
@@ -178,15 +178,8 @@ class _LifecycleOrderAgent(Agent):
         self.call_log.append("think")
         return task
 
-    def prepare(self, task: AgentTask) -> AgentTask:
-        self.call_log.append("prepare")
-        return task
-
     async def async_think(self, task: AgentTask) -> AgentTask:
         return self.think(task)
-
-    async def async_prepare(self, task: AgentTask) -> AgentTask:
-        return self.prepare(task)
 
     def act(self, task: AgentTask) -> AgentTask:
         self.call_log.append("act")
@@ -342,13 +335,13 @@ def make_agent(
 # Test classes
 # ─────────────────────────────────────────────────────────────────────────────
 class TestBaseLoopOrder:
-    """New 1f coverage: think/prepare/act are called in strict order, every
+    """New 1f coverage: think/act are called in strict order, every
     round, unconditionally, until task.complete -- the shape 1a introduced
     to replace the old single ``_progress`` hook. A single fused hook could
-    never express "was think called before prepare, before act" as a
-    separate assertion; instrumenting all three separately is the point."""
+    never express "was think called before act" as a
+    separate assertion; instrumenting both separately is the point."""
 
-    def test_think_prepare_act_called_in_order_each_round_until_complete(self) -> None:
+    def test_think_act_called_in_order_each_round_until_complete(self) -> None:
         agent = _LifecycleOrderAgent(
             rounds=3,
             name="a", description="d",
@@ -357,9 +350,9 @@ class TestBaseLoopOrder:
 
         agent.invoke({"prompt": "hi"})
 
-        assert agent.call_log == ["think", "prepare", "act"] * 3
+        assert agent.call_log == ["think", "act"] * 3
 
-    def test_async_think_prepare_act_called_in_order_each_round_until_complete(self) -> None:
+    def test_async_think_act_called_in_order_each_round_until_complete(self) -> None:
         agent = _LifecycleOrderAgent(
             rounds=2,
             name="a", description="d",
@@ -368,7 +361,7 @@ class TestBaseLoopOrder:
 
         asyncio.run(agent.async_invoke({"prompt": "hi"}))
 
-        assert agent.call_log == ["think", "prepare", "act"] * 2
+        assert agent.call_log == ["think", "act"] * 2
 
 
 class TestAgentPipeline:
@@ -2030,7 +2023,6 @@ def _run_until_post(agent: Agent, inputs: Mapping[str, Any]) -> tuple[AgentTask,
     task = agent.pre_process(task)
     while not task.complete:
         task = agent.think(task)
-        task = agent.prepare(task)
         task = agent.act(task)
     return task, agent.post_process(task)
 
@@ -3084,7 +3076,7 @@ class TestPostStageBinding:
         assert task.post_inputs == {"tag": "T"}
         task = agent.pre_process(task)
         while not task.complete:
-            task = agent.act(agent.prepare(agent.think(task)))
+            task = agent.act(agent.think(task))
         agent.post_process(task)
 
         # The sliced piece lands on the task's post inputs; a context-only

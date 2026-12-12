@@ -30,7 +30,7 @@ class AgentTask:
     Base run-task contract for one Agent invocation.
 
     Drives an invocation through ``create_task`` then
-    ``think``/``prepare``/``act`` each round. ``BasicAgent`` uses this base
+    ``think``/``act`` each round. ``BasicAgent`` uses this base
     class directly; it needs nothing beyond these fields.
 
     Fields
@@ -70,7 +70,7 @@ class AgentTask:
 
     complete : bool
         Loop termination flag. The base lifecycle loop is
-        ``while not task.complete: task = think(task); task = prepare(task);
+        ``while not task.complete: task = think(task);
         task = act(task)``.
 
     generated_response : Any

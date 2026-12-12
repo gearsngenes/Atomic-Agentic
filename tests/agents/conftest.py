@@ -310,12 +310,6 @@ class _StubFamily:
     async def async_think(self, task):
         return task
 
-    def prepare(self, task):
-        return task
-
-    async def async_prepare(self, task):
-        return task
-
     def act(self, task):
         task.generated_response = "done"
         task.complete = True

@@ -30,7 +30,7 @@ def fenced(code: str) -> str:
 
 
 def run_round(agent: ReActAgent, task: Any) -> Any:
-    return agent.act(agent.prepare(agent.think(task)))
+    return agent.act(agent.think(task))
 
 
 def new_task(agent: ReActAgent, prompt: str = "run") -> Any:
@@ -171,14 +171,6 @@ class TestReActThinkActHandoff:
         task = agent.think(new_task(agent))
         assert task.task_messages == []
 
-    def test_prepare_is_a_noop(self) -> None:
-        agent = make_react_agent(["x = add(1, 2)"])
-        task = agent.think(new_task(agent))
-
-        assert agent.prepare(task) is task
-        assert asyncio.run(agent.async_prepare(task)) is task
-        assert task.statement is not None
-
     def test_act_commits_the_statement_and_clears_it(self) -> None:
         agent = make_react_agent(["x = add(1, 2)"])
         task = run_round(agent, new_task(agent))
@@ -215,7 +207,7 @@ class TestReActThinkActHandoff:
 
         async def go() -> Any:
             task_ = await agent.async_think(task)
-            return await agent.async_act(await agent.async_prepare(task_))
+            return await agent.async_act(task_)
 
         task = asyncio.run(go())
         assert task.context["x"].value == 3
@@ -595,7 +587,7 @@ class TestReActExecutionFailure:
         agent = make_react_agent(["return missing_value + 1"], statements_limit=1)
         agent.get_conversation().remember("missing_value", 1)
         task = new_task(agent)
-        task = agent.prepare(agent.think(task))
+        task = agent.think(task)
         del task.context["missing_value"]
 
         with pytest.raises(ToolAgentError) as info:

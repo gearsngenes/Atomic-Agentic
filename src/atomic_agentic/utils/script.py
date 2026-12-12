@@ -199,7 +199,7 @@ def _build_call_step(
         # category gets in _process_call_args -- without this, a guaranteed-
         # bad constant object expression (e.g. `(1/0).to_bytes(...)`) isn't
         # caught here at parse time; it instead surfaces later as an opaque
-        # resolution failure in prepare().
+        # resolution failure at run time.
         obj_deps = extract_identifiers(obj_expr)
         if not obj_deps:
             try:
