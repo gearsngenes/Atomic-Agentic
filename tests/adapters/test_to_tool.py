@@ -9,8 +9,7 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.exceptions import A2AProxyError, MCPToolError, ToolDefinitionError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
-from atomic_agentic.models.parameters import Param
-from atomic_agentic.constants.core import NO_VAL
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
@@ -49,21 +48,21 @@ class CallableWithEmptyName:
         return value
 
 
+_REQUIRED = object()
+
+
 def make_param(
     name: str,
     index: int,
     *,
     kind: str = Param.POSITIONAL_OR_KEYWORD,
     type_: str = "Any",
-    default: Any = NO_VAL,
+    default: Any = _REQUIRED,
 ) -> Param:
-    return Param(
-        name=name,
-        index=index,
-        kind=kind,
-        type=type_,
-        default=default,
-    )
+    fields = dict(name=name, index=index, kind=kind, type=type_)
+    if default is _REQUIRED:
+        return Param(**fields)
+    return OptionalParam(**fields, default=default)
 
 
 class EchoInvokable(AtomicInvokable):
@@ -645,9 +644,10 @@ class TestToToolDecoratorForm:
         with pytest.raises(ToolDefinitionError, match="unsupported `component` type"):
             to_tool(42)  # type: ignore[arg-type]
 
-    def test_explicit_none_is_not_a_decorator(self) -> None:
-        with pytest.raises(ToolDefinitionError):
-            to_tool(None)  # type: ignore[arg-type]
+    def test_explicit_none_is_the_decorator_form(self) -> None:
+        tool = to_tool(None)(add)
+
+        assert tool.name == "add"
 
     def test_decorated_function_registers_on_tool_agent(self) -> None:
         agent = make_stub_tool_agent()
@@ -657,9 +657,8 @@ class TestToToolDecoratorForm:
 
 
 class TestToToolInvalidInputs:
-    def test_to_tool_none_raises_tool_definition_error(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="expected a non-empty"):
-            to_tool(None)  # type: ignore[arg-type]
+    def test_to_tool_none_returns_a_decorator(self) -> None:
+        assert callable(to_tool(None))
 
     def test_to_tool_unsupported_component_type_raises(self) -> None:
         with pytest.raises(ToolDefinitionError, match="unsupported"):

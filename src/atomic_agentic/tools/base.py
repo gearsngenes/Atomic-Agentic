@@ -60,8 +60,8 @@ class Tool(AtomicInvokable):
     - ``kind``: one of ``POSITIONAL_ONLY``, ``POSITIONAL_OR_KEYWORD``,
       ``KEYWORD_ONLY``, ``VAR_POSITIONAL``, or ``VAR_KEYWORD``
     - ``type``: human-readable type name, such as ``"int"``
-    - ``default``: default value, or the shared ``NO_VAL`` sentinel when no
-      default is present
+    - ``default``: the default value, present only on an ``OptionalParam``
+      (``has_default``)
 
     Execution
     ---------

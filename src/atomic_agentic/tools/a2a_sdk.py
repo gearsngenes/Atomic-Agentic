@@ -5,9 +5,8 @@ from typing import Any, ClassVar, Dict, Mapping, Optional
 
 from ..a2a.a2a_client_hub import A2AClientHub
 from ..constants.a2a_sdk import GENERIC_METADATA_DESCRIPTION, GENERIC_PARTS_DESCRIPTION
-from ..constants.core import NO_VAL
 from ..exceptions import ToolInvocationError
-from ..models.parameters import Param
+from ..models.parameters import OptionalParam, Param
 from ..models.results.tools import A2AProxyToolResult
 from ..utils.a2a import _dict_to_part, _part_to_dict
 from ..utils.core import validate_name
@@ -120,10 +119,9 @@ class A2AProxyTool(Tool):
                     index=0,
                     kind=Param.POSITIONAL_OR_KEYWORD,
                     type=("list",),
-                    default=NO_VAL,
                     description=GENERIC_PARTS_DESCRIPTION,
                 ),
-                Param(
+                OptionalParam(
                     name="metadata",
                     index=1,
                     kind=Param.KEYWORD_ONLY,

@@ -12,7 +12,6 @@ import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement, Step
@@ -214,7 +213,7 @@ def test_builtin_and_method_calls_run():
 
 def test_mid_statement_failure_keeps_what_ran_and_stops():
     out = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
-    assert out.status == "failed" and out.value is NO_VAL
+    assert out.status == "failed" and out.value is None
     statuses = [s.status for s in out.steps]
     assert statuses == ["ran", "failed", "not_run"]
     assert out.steps[0].value == 6 and out.steps[0].result is not None

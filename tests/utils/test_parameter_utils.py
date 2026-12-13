@@ -8,7 +8,7 @@ import pytest
 
 from atomic_agentic.exceptions import SchemaError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.models.parameters import ParameterReport, Param
+from atomic_agentic.models.parameters import OptionalParam, ParameterReport, Param
 from atomic_agentic.utils.parameters import (
     _insertion_category,
     _normalize_prompt_template,
@@ -28,7 +28,9 @@ from atomic_agentic.utils.parameters import (
     semantically_identical,
     to_parameter_list,
 )
-from atomic_agentic.constants.core import NO_VAL
+
+
+_REQUIRED = object()
 
 
 def make_param(
@@ -37,15 +39,12 @@ def make_param(
     kind: str = Param.POSITIONAL_OR_KEYWORD,
     *,
     type_: str = "Any",
-    default: Any = NO_VAL,
+    default: Any = _REQUIRED,
 ) -> Param:
-    return Param(
-        name=name,
-        index=index,
-        kind=kind,
-        type=type_,
-        default=default,
-    )
+    fields = dict(name=name, index=index, kind=kind, type=type_)
+    if default is _REQUIRED:
+        return Param(**fields)
+    return OptionalParam(**fields, default=default)
 
 
 class _AddInvokable(AtomicInvokable):
@@ -92,8 +91,18 @@ class TestExtractIO:
             Param.POSITIONAL_OR_KEYWORD,
         ]
         assert [param.type for param in parameters] == [("int",), ("str",)]
-        assert parameters[0].default is NO_VAL
+        assert not parameters[0].has_default
         assert parameters[1].default == "default"
+
+    def test_extract_io_required_and_optional_classes(self) -> None:
+        def sample(a, b=None, c=3):
+            return a
+
+        a, b, c = extract_io(sample)[0]
+
+        assert type(a) is Param and not a.has_default
+        assert type(b) is OptionalParam and b.default is None
+        assert type(c) is OptionalParam and c.default == 3
 
     def test_extract_io_infers_type_from_default_when_annotation_missing(self) -> None:
         def sample(limit=10):
@@ -311,8 +320,8 @@ class TestToParameterList:
         parameters = to_parameter_list(original)
 
         assert parameters is not original
-        assert [(param.name, param.index, param.type, param.default) for param in parameters] == [
-            ("x", 0, ("int",), NO_VAL),
+        assert [(param.name, param.index, param.type, getattr(param, "default", "<required>")) for param in parameters] == [
+            ("x", 0, ("int",), "<required>"),
             ("y", 1, ("str",), "hello"),
         ]
         assert parameters[0] is not original[0]
@@ -790,7 +799,7 @@ class TestSemanticallyCompatible:
 
 class TestSemanticallyIdentical:
     def _base(self) -> Param:
-        return Param(
+        return OptionalParam(
             name="x",
             index=0,
             kind=Param.KEYWORD_ONLY,
@@ -829,6 +838,17 @@ class TestSemanticallyIdentical:
         a = self._base()
         b = replace(self._base(), description="a different description")
         assert semantically_identical(a, b) is False
+
+    def test_required_versus_optional_breaks_identity(self) -> None:
+        a = self._base()
+        b = a.without_default()
+        assert semantically_identical(a, b) is False
+        assert semantically_identical(b, a) is False
+
+    def test_two_required_specs_are_identical(self) -> None:
+        a = self._base().without_default()
+        b = self._base().without_default()
+        assert semantically_identical(a, b) is True
 
     def test_name_mismatch_breaks_identity(self) -> None:
         a = self._base()
@@ -1050,7 +1070,7 @@ class TestParamTypeConstruction:
             Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int", 5))  # type: ignore[arg-type]
 
     def test_to_dict_from_dict_round_trips_multi_member_type(self) -> None:
-        spec = Param(
+        spec = OptionalParam(
             name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int", "str"), default=1,
         )
         rebuilt = Param.from_dict(spec.to_dict())

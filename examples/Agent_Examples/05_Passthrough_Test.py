@@ -27,7 +27,6 @@ from dotenv import load_dotenv
 
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.llm import OpenAIEngine
-from atomic_agentic.constants.core import NO_VAL
 
 
 load_dotenv()
@@ -92,7 +91,7 @@ def main() -> None:
     # Show the composed schema so the auto-grafting is visible.
     print("\n=== Agent schema (auto-grafted parameters shown) ===\n")
     for param in agent.parameters:
-        default = "(required)" if param.default is NO_VAL else repr(param.default)
+        default = repr(param.default) if param.has_default else "(required)"
         print(f"  {param.name:<20} {param.kind:<25} default={default}")
 
     # Invoke with a custom output_label — passed as a regular input.

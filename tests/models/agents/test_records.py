@@ -21,7 +21,6 @@ from atomic_agentic.models.agents.records import (
 )
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.models.results.agents import ToolUsageRecord
 
@@ -584,7 +583,7 @@ def _statement(
     args: tuple = (), error: Exception | None = None,
 ) -> Statement:
     """A one-step tool statement in the given status (a failed one carries ``error``)."""
-    output = SimpleNamespace(result=1, to_dict=lambda: {"result": 1}) if status == "ran" else NO_VAL
+    output = SimpleNamespace(result=1, to_dict=lambda: {"result": 1}) if status == "ran" else None
     step = Step(kind="tool", tool=tool, args=args, output=output, status=status, error=error)
     return Statement(ordinal=ordinal, source="", target=target, steps=(step,))
 

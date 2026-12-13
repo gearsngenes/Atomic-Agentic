@@ -16,8 +16,7 @@ from typing import (
 
 # ~~~Local Imports~~~
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..constants.core import NO_VAL
-from ..models.parameters import Param
+from ..models.parameters import OptionalParam, Param
 from ..exceptions import LLMEngineError
 from ..models.results import (
     LLMModelData,
@@ -197,7 +196,6 @@ class LLMEngine(AtomicInvokable, ABC):
                           index=0,
                           kind=Param.POSITIONAL_OR_KEYWORD,
                           type="list[dict[str, str]]",
-                          default=NO_VAL,
                           description=(
                               "A non-empty list of chat-message mappings. "
                               "Each mapping must have a string 'role' key "
@@ -206,7 +204,7 @@ class LLMEngine(AtomicInvokable, ABC):
                               "At least one message must have role 'user'. "
                               "Content must not be blank."
                           )),
-                Param(name="output_structure",
+                OptionalParam(name="output_structure",
                           index=1,
                           kind=Param.KEYWORD_ONLY,
                           type=("None", "dict[str, Any]"),

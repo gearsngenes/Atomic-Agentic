@@ -17,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar, Mapping
 
-from ..constants.core import NO_VAL
 from ..constants.parameters import (
     POSITIONAL_ONLY,
     POSITIONAL_OR_KEYWORD,
@@ -27,7 +26,7 @@ from ..constants.parameters import (
     VALID_KINDS,
 )
 
-__all__ = ["Param", "ParameterReport", "normalize_type_tuple"]
+__all__ = ["Param", "OptionalParam", "ParameterReport", "normalize_type_tuple"]
 
 
 def normalize_type_tuple(
@@ -81,7 +80,11 @@ class Param:
     - ``index``: parameter position in signature order
     - ``kind``: parameter kind, e.g. ``POSITIONAL_ONLY`` or ``KEYWORD_ONLY``
     - ``type``: human-readable type annotation string
-    - ``default``: explicit default value, or ``NO_VAL`` when no default exists
+    - ``description``: optional description text
+
+    A required ``Param`` has no ``default`` attribute and ``has_default`` is
+    ``False``. ``OptionalParam`` adds a keyword-only ``default`` (which may be
+    ``None``) and ``has_default`` is ``True``.
 
     Contract
     --------
@@ -91,7 +94,6 @@ class Param:
         spec.index
         spec.kind
         spec.type
-        spec.default
 
     It does not support mapping-style access. Use :meth:`to_dict` when a concrete
     dictionary representation is needed, and :meth:`from_dict` when rebuilding a
@@ -99,12 +101,12 @@ class Param:
 
     Defaults
     --------
-    ``default`` is shared by reference, exactly like a Python function default:
-    no copy is made anywhere, so a mutable default is the same object on every
-    call. The spec stays frozen and has no setter; an invokable changes a default
-    by swapping in a ``dataclasses.replace`` copy (see
-    ``AtomicInvokable.set_defaults``), so other invokables holding the original
-    spec are unaffected.
+    An ``OptionalParam`` shares its ``default`` by reference, exactly like a
+    Python function default: no copy is made anywhere, so a mutable default is
+    the same object on every call. The spec stays frozen and has no setter; an
+    invokable changes defaults by swapping in a ``with_default`` /
+    ``without_default`` copy (see ``AtomicInvokable.set_defaults``), so other
+    invokables holding the original spec are unaffected.
     """
 
     # Shims onto constants/parameters.py -- that module is the real source of
@@ -124,8 +126,8 @@ class Param:
     index: int
     kind: str
     type: tuple[str, ...]
-    default: Any = NO_VAL
     description: str | None = None
+    has_default: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         """Validate and normalize dataclass fields after initialization."""
@@ -191,6 +193,17 @@ class Param:
 
         return cleaned_name, index, kind, cleaned_type, description
 
+    def with_default(self, value: Any) -> "OptionalParam":
+        """Return an ``OptionalParam`` with this spec's fields and ``default=value``."""
+        return OptionalParam(
+            name=self.name,
+            index=self.index,
+            kind=self.kind,
+            type=self.type,
+            description=self.description,
+            default=value,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation."""
         d: dict[str, Any] = {
@@ -199,19 +212,19 @@ class Param:
             "kind": self.kind,
             "type": list(self.type),
         }
-        if self.default is not NO_VAL:
+        if self.has_default:
             d["default"] = self.default
         if self.description is not None:
             d["description"] = self.description
         return d
 
     @classmethod
-    def from_dict(cls, d: Mapping[str, Any]) -> Param:
-        """Create a Param from a serialized mapping.
+    def from_dict(cls, d: Mapping[str, Any]) -> "Param | OptionalParam":
+        """Create a Param or OptionalParam from a serialized mapping.
 
         The mapping must contain ``name`` (str), ``index`` (int), ``kind`` (str),
         and ``type`` (str, list[str], or tuple[str, ...]). ``default`` is
-        optional and treated as an explicit default only when present.
+        optional; its presence (even ``None``) makes an ``OptionalParam``.
         """
         if not isinstance(d, Mapping):
             raise TypeError("Param.from_dict expects a mapping")
@@ -220,7 +233,6 @@ class Param:
         idx = d.get("index")
         kind = d.get("kind")
         type_val = d.get("type")
-        default = d.get("default", NO_VAL)
         description = d.get("description", None)
 
         if not all(
@@ -236,7 +248,32 @@ class Param:
                 "'kind' (str), and 'type' (str, list[str], or tuple[str, ...])"
             )
 
-        return cls(name=name, index=idx, kind=kind, type=type_val, default=default, description=description)
+        if "default" in d:
+            return OptionalParam(
+                name=name, index=idx, kind=kind, type=type_val,
+                description=description, default=d["default"],
+            )
+        return Param(
+            name=name, index=idx, kind=kind, type=type_val, description=description
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OptionalParam(Param):
+    """A ``Param`` with a keyword-only ``default`` (which may be ``None``)."""
+
+    default: Any
+    has_default: ClassVar[bool] = True
+
+    def without_default(self) -> Param:
+        """Return a required ``Param`` with this spec's fields."""
+        return Param(
+            name=self.name,
+            index=self.index,
+            kind=self.kind,
+            type=self.type,
+            description=self.description,
+        )
 
 
 @dataclass(frozen=True, slots=True)

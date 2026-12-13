@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from dataclasses import replace
 from typing import Any, ClassVar, Iterable, Mapping, Dict
 import logging
 
-from ..constants.core import DEFAULT_LOG_LEVEL, NO_VAL
+from ..constants.core import DEFAULT_LOG_LEVEL
 from ..models.parameters import Param, normalize_type_tuple
 from ..utils.core import normalize_name_key, validate_name
 from ..utils.parameters import _validate_parameter_order
@@ -52,7 +51,7 @@ class AtomicInvokable(ABC):
         - ``VAR_KEYWORD``: accepts ``**kwargs`` (named)
 
       - ``type`` (str): human-readable type annotation, e.g. ``"int"`` or ``"List[str]"``
-      - ``default`` (Any): default value if parameter is optional; ``NO_VAL`` if required
+      - ``default`` (Any): present only when the parameter is optional (``has_default``)
 
     The list order is canonical and defines parameter sequence. ``index`` is stored for
     redundancy (enabling self-sufficiency) and should match list position.
@@ -284,7 +283,7 @@ class AtomicInvokable(ABC):
         All-or-nothing: the resulting schema is validated as a whole before
         anything changes, so a batch may set a positional parameter and the ones
         after it together. Values are shared by reference and are not type-checked;
-        ``NO_VAL`` as a value leaves that parameter with no default.
+        a ``None`` value sets a real ``None`` default.
 
         Raises ``TypeError`` for a non-mapping, ``ValueError`` for unknown or
         variadic names, and ``SchemaError`` if the result breaks parameter ordering.
@@ -314,7 +313,7 @@ class AtomicInvokable(ABC):
             )
 
         updated = [
-            replace(spec, default=defaults[spec.name]) if spec.name in defaults else spec
+            spec.with_default(defaults[spec.name]) if spec.name in defaults else spec
             for spec in self._parameters
         ]
         _validate_parameter_order(updated)  # SchemaError propagates; self unchanged
@@ -345,7 +344,7 @@ class AtomicInvokable(ABC):
             name for name in names
             if name in specs
             and specs[name].kind not in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
-            and specs[name].default is NO_VAL
+            and not specs[name].has_default
         ]
         if no_default:
             raise ValueError(
@@ -353,8 +352,27 @@ class AtomicInvokable(ABC):
                 "have no default"
             )
 
-        # Unknown and variadic names raise in set_defaults, which also validates ordering.
-        self.set_defaults({name: NO_VAL for name in names})
+        unknown = [name for name in names if name not in specs]
+        if unknown:
+            raise ValueError(
+                f"{type(self).__name__}.remove_defaults: unknown parameter(s) {unknown!r}"
+            )
+        variadic = [
+            name for name in names
+            if specs[name].kind in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
+        ]
+        if variadic:
+            raise ValueError(
+                f"{type(self).__name__}.remove_defaults: variadic parameter(s) "
+                f"{variadic!r} cannot take a default"
+            )
+
+        updated = [
+            spec.without_default() if spec.name in names else spec
+            for spec in self._parameters
+        ]
+        _validate_parameter_order(updated)  # SchemaError propagates; self unchanged
+        self._parameters = updated  # the only mutation, one rebind
 
     # ---------------------------------------------------------------- #
     # Signature helper
@@ -380,7 +398,7 @@ class AtomicInvokable(ABC):
         for spec in self._parameters:
             ptype = " | ".join(spec.type)
             default_marker = ""
-            if spec.default is not NO_VAL:
+            if spec.has_default:
                 default_marker = f" = {spec.default!r}"
 
             if spec.kind == Param.POSITIONAL_ONLY:
@@ -526,7 +544,7 @@ class AtomicInvokable(ABC):
         for param in parameters:
             if param.kind in {Param.VAR_POSITIONAL, Param.VAR_KEYWORD}:
                 continue
-            if param.name not in filtered and param.default is not NO_VAL:
+            if param.name not in filtered and param.has_default:
                 filtered[param.name] = param.default
 
         if vararg_name is not None and vararg_name in filtered:
@@ -809,7 +827,7 @@ class AtomicInvokable(ABC):
             if param.kind == Param.POSITIONAL_ONLY:
                 if param.name in data:
                     args.append(data[param.name])
-                elif param.default is not NO_VAL:
+                elif param.has_default:
                     args.append(param.default)
                 else:
                     missing.append(param.name)
@@ -818,7 +836,7 @@ class AtomicInvokable(ABC):
             if param.kind == Param.POSITIONAL_OR_KEYWORD:
                 if param.name in data:
                     value = data[param.name]
-                elif param.default is not NO_VAL:
+                elif param.has_default:
                     value = param.default
                 else:
                     missing.append(param.name)
@@ -847,7 +865,7 @@ class AtomicInvokable(ABC):
             if param.kind == Param.KEYWORD_ONLY:
                 if param.name in data:
                     kwargs[param.name] = data[param.name]
-                elif param.default is not NO_VAL:
+                elif param.has_default:
                     kwargs[param.name] = param.default
                 else:
                     missing.append(param.name)

@@ -8,8 +8,7 @@ import pytest
 
 from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.models.parameters import Param
-from atomic_agentic.constants.core import NO_VAL
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import ToolResult
 from atomic_agentic.tools.base import Tool
 
@@ -85,21 +84,21 @@ async def returns_awaitable(a: int, b: int) -> Any:
     return _add()
 
 
+_REQUIRED = object()
+
+
 def make_param(
     name: str,
     index: int,
     kind: str = Param.POSITIONAL_OR_KEYWORD,
     *,
     type_: str = "Any",
-    default: Any = NO_VAL,
+    default: Any = _REQUIRED,
 ) -> Param:
-    return Param(
-        name=name,
-        index=index,
-        kind=kind,
-        type=type_,
-        default=default,
-    )
+    fields = dict(name=name, index=index, kind=kind, type=type_)
+    if default is _REQUIRED:
+        return Param(**fields)
+    return OptionalParam(**fields, default=default)
 
 
 class _ExtraDescriptionTool(Tool):
@@ -162,8 +161,8 @@ class TestToolConstruction:
     def test_parameters_and_return_type_are_extracted(self) -> None:
         tool = Tool(function=greet, description="Greet.")
 
-        assert [(p.name, p.kind, p.default) for p in tool.parameters] == [
-            ("name", "POSITIONAL_OR_KEYWORD", NO_VAL),
+        assert [(p.name, p.kind, getattr(p, "default", "<required>")) for p in tool.parameters] == [
+            ("name", "POSITIONAL_OR_KEYWORD", "<required>"),
             ("punctuation", "POSITIONAL_OR_KEYWORD", "!"),
         ]
         assert tool.return_type == ("str",)
@@ -285,7 +284,7 @@ class TestToolBindingBasic:
 
         tool.remove_defaults(["punctuation"])
 
-        assert tool.parameters_map["punctuation"].default is NO_VAL
+        assert not tool.parameters_map["punctuation"].has_default
         with pytest.raises(TypeError, match="missing required"):
             tool.invoke({"name": "Ada"})
 
@@ -511,8 +510,8 @@ class TestToolNaturalAtomicInvokableWrapping:
     def test_schema_reuses_invokable_declared_parameters(self) -> None:
         tool = Tool(function=AddInvokable())
 
-        assert [(p.name, p.kind, p.default) for p in tool.parameters] == [
-            ("a", Param.POSITIONAL_OR_KEYWORD, NO_VAL),
+        assert [(p.name, p.kind, getattr(p, "default", "<required>")) for p in tool.parameters] == [
+            ("a", Param.POSITIONAL_OR_KEYWORD, "<required>"),
             ("b", Param.POSITIONAL_OR_KEYWORD, 0),
         ]
         assert tool.return_type == ("int",)
@@ -544,7 +543,7 @@ class TestToolNaturalAtomicInvokableWrapping:
 
         assert tool.parameters_map["a"].default == 10
         assert inner.parameters == before
-        assert inner.parameters_map["a"].default is NO_VAL
+        assert not inner.parameters_map["a"].has_default
 
 
 class TestToolInvokeHook:

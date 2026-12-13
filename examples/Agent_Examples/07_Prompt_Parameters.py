@@ -23,7 +23,6 @@ from dotenv import load_dotenv
 
 from atomic_agentic import Param
 from atomic_agentic.agents import BasicAgent
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.llm import OpenAIEngine
 
@@ -110,7 +109,7 @@ def main() -> None:
     # to show the auto-grafted, required `domain` parameter.
     print("\n=== Agent schema (shared across all three personas) ===\n")
     for param in agents[0][1].parameters:
-        default_str = "(required)" if param.default is NO_VAL else repr(param.default)
+        default_str = repr(param.default) if param.has_default else "(required)"
         print(f"  {param.name:<20} {param.kind:<25} default={default_str}")
         if param.description:
             print(f"  {'':20} {param.description}")

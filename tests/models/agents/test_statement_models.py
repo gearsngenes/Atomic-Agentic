@@ -8,7 +8,6 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.agents import Statement, Step
 
 
@@ -24,7 +23,7 @@ def _step(**kw) -> Step:
 def test_step_defaults_are_unrun():
     s = _step()
     assert s.status == "not_run"
-    assert s.output is NO_VAL and s.value is NO_VAL
+    assert s.output is None and s.value is None
     assert s.result is None and s.error is None
     assert s.name is None
 
@@ -74,7 +73,7 @@ def test_replace_returns_a_new_object_and_leaves_the_original():
     s = _step()
     ran = replace(s, kind="eval", status="ran", output=3)
     assert ran is not s
-    assert s.status == "not_run" and s.value is NO_VAL
+    assert s.status == "not_run" and s.value is None
     assert ran.status == "ran" and ran.value == 3 and ran.result is None
 
 
@@ -113,10 +112,10 @@ def test_statement_status_and_value_are_derived_from_steps():
     hoisted = _step(name="_SUB_0", kind="eval")
     own = _step(kind="eval")
     st = Statement(ordinal=0, source="x = add(add(1, x), 1)", target="x", steps=(hoisted, own))
-    assert st.status == "not_run" and st.value is NO_VAL
+    assert st.status == "not_run" and st.value is None
 
     done = replace(st, steps=(replace(hoisted, status="ran", output=2), replace(own, status="ran", output=3)))
     assert done.status == "done" and done.value == 3
 
     failed = replace(st, steps=(replace(hoisted, status="ran", output=2), replace(own, status="failed")))
-    assert failed.status == "failed" and failed.value is NO_VAL
+    assert failed.status == "failed" and failed.value is None

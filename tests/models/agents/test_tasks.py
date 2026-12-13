@@ -12,7 +12,6 @@ from atomic_agentic.models.agents.tasks import (
     ScratchpadTask,
     ThinkingTask,
 )
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.agents.context import ContextVariable
 
 
@@ -41,7 +40,7 @@ class TestAgentTask:
 
         assert first.llm_records == []
         assert first.complete is False
-        assert first.generated_response is NO_VAL
+        assert first.generated_response is None
         assert first.historic_messages == []
         assert first.task_messages == []
 

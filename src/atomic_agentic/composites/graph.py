@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
 from ..invokables.atomic_invokable import AtomicInvokable
+from ..exceptions import ToolDefinitionError
 from ..models.parameters import Param
 from ..models.results import GraphResult
 from ..adapters import to_tool
@@ -196,6 +197,10 @@ class Graph(AtomicInvokable):
         binding = normalize_binding(
             raw_binding, label=f"{graph_name} node {node_name!r} binding"
         )
+        if obj is None:
+            raise ToolDefinitionError(
+                f"node {node_name!r} of graph {graph_name!r}: expected a non-empty `component`."
+            )
         invokable = obj if isinstance(obj, AtomicInvokable) else to_tool(
             obj,
             name=node_name,
@@ -208,6 +213,10 @@ class Graph(AtomicInvokable):
         """Turn a router target into an invokable named from ``index``."""
         if isinstance(target, AtomicInvokable):
             return target
+        if target is None:
+            raise ToolDefinitionError(
+                f"router {index} of graph {graph_name!r}: expected a non-empty `component`."
+            )
         return to_tool(
             target,
             name=f"{graph_name}_router_{index}",

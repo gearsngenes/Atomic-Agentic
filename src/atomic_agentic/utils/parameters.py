@@ -65,6 +65,7 @@ from __future__ import annotations
 import inspect
 import keyword
 import warnings
+from dataclasses import replace
 from collections.abc import Set as AbstractSet
 from types import UnionType
 from typing import (
@@ -81,10 +82,9 @@ from typing import (
     get_type_hints,
 )
 
-from ..constants.core import NO_VAL
 from ..constants.parameters import KIND_PRIORITY as _KIND_PRIORITY
 from ..exceptions import SchemaError
-from ..models.parameters import ParameterReport, Param
+from ..models.parameters import OptionalParam, ParameterReport, Param
 from .core import normalize_name_key, validate_name
 
 __all__ = [
@@ -283,12 +283,11 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                     )
 
             normalized = [
-                Param(
-                    name=spec.name,
+                replace(
+                    spec,
                     index=index,
                     kind=Param.POSITIONAL_ONLY,
-                    type=spec.type,
-                    default=spec.default,
+                    description=None,
                 )
                 for index, spec in enumerate(normalized)
             ]
@@ -323,7 +322,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                     index=len(normalized),
                     kind=Param.VAR_KEYWORD,
                     type="Any",
-                    default=NO_VAL,
                 )
             )
             saw_varkwargs = True
@@ -346,7 +344,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                     index=len(normalized),
                     kind=Param.VAR_POSITIONAL,
                     type="Any",
-                    default=NO_VAL,
                 )
             )
             saw_varargs = True
@@ -372,7 +369,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                 index=len(normalized),
                 kind=kind,
                 type="Any",
-                default=NO_VAL,
             )
         )
 
@@ -459,7 +455,7 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
             if seen_varpos:
                 raise SchemaError("Only one VAR_POSITIONAL parameter is allowed")
             seen_varpos = True
-            if spec.default is not NO_VAL:
+            if spec.has_default:
                 raise SchemaError(
                     f"VAR_POSITIONAL parameter {spec.name!r} cannot have a default"
                 )
@@ -468,7 +464,7 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
             if seen_varkw:
                 raise SchemaError("Only one VAR_KEYWORD parameter is allowed")
             seen_varkw = True
-            if spec.default is not NO_VAL:
+            if spec.has_default:
                 raise SchemaError(
                     f"VAR_KEYWORD parameter {spec.name!r} cannot have a default"
                 )
@@ -491,7 +487,7 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
 
     for index, spec in enumerate(parameters):
         kind = spec.kind
-        has_default = spec.default is not NO_VAL
+        has_default = spec.has_default
 
         if kind in (Param.POSITIONAL_ONLY, Param.POSITIONAL_OR_KEYWORD):
             if has_default:
@@ -692,7 +688,6 @@ def to_parameter_list(
                 index=index,
                 kind=Param.POSITIONAL_OR_KEYWORD,
                 type=_format_annotation_tuple(base_ann),
-                default=NO_VAL,
                 description=description,
             ))
         _validate_parameter_order(normalized)
@@ -717,14 +712,7 @@ def to_parameter_list(
 
         if isinstance(schema, list) and all(isinstance(item, Param) for item in items):
             normalized = [
-                Param(
-                    name=item.name,
-                    index=index,
-                    kind=item.kind,
-                    type=item.type,
-                    default=item.default,
-                    description=item.description,
-                )
+                replace(item, index=index)
                 for index, item in enumerate(items)
             ]
             _validate_parameter_order(normalized)
@@ -816,16 +804,24 @@ def extract_io(
             raw_type = inspect._empty
 
         type_tuple  = _format_annotation_tuple(raw_type)
-        default_val = default if default is not inspect._empty else NO_VAL
 
-        parameters.append(Param(
-            name=name,
-            index=index,
-            kind=kind_name,
-            type=type_tuple,
-            default=default_val,
-            description=description,
-        ))
+        if default is not inspect._empty:
+            parameters.append(OptionalParam(
+                name=name,
+                index=index,
+                kind=kind_name,
+                type=type_tuple,
+                description=description,
+                default=default,
+            ))
+        else:
+            parameters.append(Param(
+                name=name,
+                index=index,
+                kind=kind_name,
+                type=type_tuple,
+                description=description,
+            ))
 
     # Return type: resolved hint > raw sig annotation; Annotated unwrapped.
     ret_ann = hints.get("return", sig.return_annotation)
@@ -979,7 +975,8 @@ def semantically_identical(a: Param, b: Param) -> bool:
         a.name == b.name
         and a.type == b.type
         and a.kind == b.kind
-        and a.default == b.default
+        and a.has_default == b.has_default
+        and (not a.has_default or a.default == b.default)
         and a.description == b.description
     )
 
@@ -994,7 +991,7 @@ def _insertion_category(spec: Param) -> tuple[int, int]:
     0 — default status never affects their placement validity.
     """
     positional_kinds = {Param.POSITIONAL_ONLY, Param.POSITIONAL_OR_KEYWORD}
-    default_tier = 1 if spec.kind in positional_kinds and spec.default is not NO_VAL else 0
+    default_tier = 1 if spec.kind in positional_kinds and spec.has_default else 0
     return (_KIND_PRIORITY[spec.kind], default_tier)
 
 
@@ -1020,14 +1017,7 @@ def insert_by_category(
     """
     combined = sorted(composed + items, key=_insertion_category)
     result = [
-        Param(
-            name=spec.name,
-            index=index,
-            kind=spec.kind,
-            type=spec.type,
-            default=spec.default,
-            description=spec.description,
-        )
+        replace(spec, index=index)
         for index, spec in enumerate(combined)
     ]
     _validate_parameter_order(result)
@@ -1206,13 +1196,10 @@ def apply_parameter_reports(
 
         winner = report.observations[report.winner_source]
         constructed.append(
-            Param(
-                name=report.parameter_name,
+            replace(
+                winner,
                 index=0,
-                kind=winner.kind,
                 type=tuple(sorted(report.witness_types)),
-                default=winner.default,
-                description=winner.description,
             )
         )
         if not report.is_identical:

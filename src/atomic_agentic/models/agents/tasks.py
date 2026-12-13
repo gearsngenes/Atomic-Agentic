@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from types import CodeType
 from typing import Any, Optional
 
-from ...constants.core import NO_VAL
 from .script_models import ScriptAttempt
 from .statement_models import Statement
 from .context import ContextVariable
@@ -76,8 +75,8 @@ class AgentTask:
     generated_response : Any
         The record's produced-response equivalent — raw LLM text for
         ``BasicAgent``, the executed return-tool value for ``ToolAgent``
-        and its subclasses. ``NO_VAL`` until ``act`` sets it on the round
-        that completes the task.
+        and its subclasses. ``None`` until ``act`` sets it on the round
+        that completes the task; read ``complete``.
 
     historic_messages : list[dict[str, str]]
         Rendered ``turns``, built lazily once per invoke by
@@ -136,7 +135,7 @@ class AgentTask:
     user_prompt: str = ""
     llm_records: list[LLMRecord] = field(default_factory=list)
     complete: bool = False
-    generated_response: Any = NO_VAL
+    generated_response: Any = None
     historic_messages: list[dict[str, str]] = field(default_factory=list)
     task_messages: list[dict[str, str]] = field(default_factory=list)
 

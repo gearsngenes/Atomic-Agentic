@@ -11,8 +11,7 @@ import pytest
 
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.results import AtomicResult
-from atomic_agentic.models.parameters import Param
-from atomic_agentic.constants.core import NO_VAL
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.exceptions import SchemaError
 
 
@@ -26,23 +25,22 @@ class EchoInvokable(AtomicInvokable):
         return {"result": inputs}
 
 
+_REQUIRED = object()
+
+
 def make_param(
     name: str,
     index: int,
     kind: str = Param.POSITIONAL_OR_KEYWORD,
     *,
     type_: str = "Any",
-    default: Any = NO_VAL,
+    default: Any = _REQUIRED,
     description: str | None = None,
 ) -> Param:
-    return Param(
-        name=name,
-        index=index,
-        kind=kind,
-        type=type_,
-        default=default,
-        description=description,
-    )
+    fields = dict(name=name, index=index, kind=kind, type=type_, description=description)
+    if default is _REQUIRED:
+        return Param(**fields)
+    return OptionalParam(**fields, default=default)
 
 
 def make_invokable(
@@ -773,14 +771,22 @@ class TestAtomicInvokableDefaultMutators:
 
         assert invokable.filter_inputs({})["x"] is shared
 
-    def test_set_defaults_accepts_no_val_as_no_default(self) -> None:
+    def test_set_defaults_none_is_a_real_default(self) -> None:
+        invokable = make_invokable(parameters=[make_param("a", 0, Param.KEYWORD_ONLY)])
+
+        invokable.set_defaults({"a": None})
+
+        assert invokable.parameters[0].has_default
+        assert invokable.parameters[0].default is None
+
+    def test_set_defaults_required_positional_after_optional_raises(self) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, Param.KEYWORD_ONLY, default=1),
+            make_param("a", 0),
+            make_param("b", 1),
         ])
 
-        invokable.set_defaults({"a": NO_VAL})
-
-        assert invokable.parameters[0].default is NO_VAL
+        with pytest.raises(SchemaError):
+            invokable.set_defaults({"a": 1})
 
     def test_set_defaults_keyword_only_any_order(self) -> None:
         invokable = make_invokable(parameters=[
@@ -860,7 +866,8 @@ class TestAtomicInvokableDefaultMutators:
 
         invokable.remove_defaults(["a"])
 
-        assert invokable.parameters[0].default is NO_VAL
+        assert type(invokable.parameters[0]) is Param
+        assert not invokable.parameters[0].has_default
         assert invokable.filter_inputs({}) == {}
 
     def test_remove_defaults_returns_none(self) -> None:
@@ -899,7 +906,15 @@ class TestAtomicInvokableDefaultMutators:
             invokable.remove_defaults(["b"])
 
         invokable.remove_defaults(["a", "b"])
-        assert [p.default for p in invokable.parameters] == [NO_VAL, NO_VAL]
+        assert [p.has_default for p in invokable.parameters] == [False, False]
+
+    def test_remove_defaults_turns_optional_param_back_into_param(self) -> None:
+        invokable = make_invokable(parameters=[make_param("a", 0, default=1)])
+
+        assert type(invokable.parameters[0]) is OptionalParam
+        invokable.remove_defaults(["a"])
+
+        assert type(invokable.parameters[0]) is Param
 
     def test_remove_defaults_failure_changes_nothing(self) -> None:
         invokable = make_invokable(parameters=[
@@ -941,7 +956,7 @@ class TestAtomicInvokableDefaultMutators:
 
         invokable.remove_defaults(["a", "a"])
 
-        assert invokable.parameters[0].default is NO_VAL
+        assert not invokable.parameters[0].has_default
 
     # isolation
     def test_shared_spec_unaffected_when_one_invokable_sets_default(self) -> None:
@@ -953,8 +968,8 @@ class TestAtomicInvokableDefaultMutators:
         first.set_defaults({"x": 1})
 
         assert first.parameters[0].default == 1
-        assert second.parameters[0].default is NO_VAL
-        assert spec.default is NO_VAL
+        assert not second.parameters[0].has_default
+        assert not spec.has_default
         assert hash(spec) == original_hash
 
     def test_parameters_copy_not_affected_by_later_set(self) -> None:
@@ -963,7 +978,7 @@ class TestAtomicInvokableDefaultMutators:
 
         invokable.set_defaults({"x": 1})
 
-        assert taken[0].default is NO_VAL
+        assert not taken[0].has_default
 
 
 # ---------------------------------------------------------------- #

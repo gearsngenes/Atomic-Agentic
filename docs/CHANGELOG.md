@@ -5,6 +5,20 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [Unreleased]
+
+### Changed
+
+- breaking: `ParamSpec` is renamed `Param`.
+- breaking: `Param` is a required parameter and has no `default` attribute; the new `OptionalParam` adds a keyword-only `default` (which may be `None`). `has_default` tells them apart, and `with_default(value)` / `without_default()` convert between them.
+- breaking: `NO_VAL` and `NO_VAL_REPR` are removed. `set_defaults({name: NO_VAL})` is gone (use `remove_defaults`), and `Step.value`, `Statement.value` and `AgentTask.generated_response` are `None` when unset.
+- breaking: in an MCP tool's schema the `required` list now beats a property `default`: a required name is a `Param` and its schema `default` is ignored.
+- breaking: `to_tool(None)` is the decorator form instead of an error.
+
+### Added
+
+- `OptionalParam` (`atomic_agentic.OptionalParam`).
+
 ## [2.0.0a39] - 2026-12-11
 
 Agent expansion (the rest of Stage 11). Three agents are new: `PlanAskAgent` and `SelfAskAgent`, two thinking agents that reason through question-and-answer rounds before replying, and `CodeActAgent`, a tool agent that writes one Python script per attempt, with loops, conditionals and classes, and runs it in a sandbox. To carry the third, the tool-agent family is split into a generic `ToolAgent`, a `ToolStatementAgent` for the statement-based `PlanActAgent` and `ReActAgent`, and `CodeActAgent`, and the `ToolBox` is replaced by one level-driven `Sandbox`. This release carries breaking changes for anyone who builds tool agents with `tools=`, reads `agent.toolbox`, or imports the removed sandbox helpers.

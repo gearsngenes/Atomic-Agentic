@@ -20,7 +20,7 @@ from atomic_agentic.exceptions import AgentError, AgentInvocationError, ToolDefi
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.records import ThinkingAgentRecord
 from atomic_agentic.models.agents.tasks import ScratchpadTask
-from atomic_agentic.models.parameters import Param
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.agents import AgentResult, ThinkingAgentResult
 
 
@@ -517,7 +517,7 @@ class TestPlaceholders:
     def test_compatible_overlap_warns_and_the_instructions_win(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[Param(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
+            parameters=[OptionalParam(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
         )
         thinking = PromptTemplate(template="Think as {persona}.", name="t", description="d")
 
@@ -533,7 +533,7 @@ class TestPlaceholders:
     def test_the_overlap_warning_is_emitted_once_for_the_two_instructions(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[Param(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
+            parameters=[OptionalParam(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
         )
         thinking = PromptTemplate(template="Think as {persona}.", name="t", description="d")
 
@@ -580,7 +580,7 @@ class TestPlaceholders:
     def test_described_and_defaulted_placeholder_via_explicit_parameter(self) -> None:
         thinking = PromptTemplate(
             template="Take the {angle} angle.", name="t", description="d",
-            parameters=[Param(name="angle", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="costs", description="the angle to take")],
+            parameters=[OptionalParam(name="angle", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="costs", description="the angle to take")],
         )
         agent = make_agent(["t1", "R"], thinking_instructions=thinking)
 

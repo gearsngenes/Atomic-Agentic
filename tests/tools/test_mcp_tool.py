@@ -6,12 +6,11 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.exceptions import MCPToolError, ToolInvocationError
-from atomic_agentic.models.parameters import Param
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.tools.mcp import MCPProxyTool
 from atomic_agentic.utils.core import normalize_name_key
-from atomic_agentic.constants.core import NO_VAL
 
 def param(
     name: str,
@@ -28,7 +27,7 @@ def param(
         "type": type_,
     }
     if default is not None:
-        kwargs["default"] = default
+        return OptionalParam(**kwargs, default=default)
     return Param(**kwargs)
 
 
@@ -175,8 +174,8 @@ class TestMCPProxyToolSignatureAndMetadata:
     def test_parameters_and_return_type_come_from_mcp_metadata(self) -> None:
         tool = make_tool()
 
-        assert [(p.name, p.kind, p.type, p.default) for p in tool.parameters] == [
-            ("query", Param.KEYWORD_ONLY, ("str",), NO_VAL),
+        assert [(p.name, p.kind, p.type, getattr(p, "default", "<required>")) for p in tool.parameters] == [
+            ("query", Param.KEYWORD_ONLY, ("str",), "<required>"),
             ("top_k", Param.KEYWORD_ONLY, ("int",), 5),
         ]
         assert tool.return_type == ("str",)

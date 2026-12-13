@@ -24,7 +24,6 @@ from typing import Any, Mapping
 
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.constants.a2a_sdk import ATOMIC_RESULT_KEY, SKILL_ROUTING_KEY, TRANSPORT_JSON_RPC
-from atomic_agentic import NO_VAL
 from atomic_agentic.exceptions import A2AProxyError, ToolDefinitionError, ToolInvocationError
 from atomic_agentic.tools import A2AProxyTool
 
@@ -50,7 +49,7 @@ def show_plan(tool: A2AProxyTool) -> None:
     print("return_type   :", tool.return_type)
     print("parameters    :")
     for param in tool.parameters:
-        default_text = "(no default)" if param.default is NO_VAL else f"default={_jsonable(param.default)!r}"
+        default_text = f"default={_jsonable(param.default)!r}" if param.has_default else "(no default)"
         print(f"  - {param.name}: kind={param.kind}, type={param.type}, {default_text}")
 
 

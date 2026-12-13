@@ -11,7 +11,7 @@ from atomic_agentic.exceptions import AgentError, ToolDefinitionError, ToolInvoc
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import Param
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.tools import Tool
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 
@@ -310,7 +310,7 @@ class TestBasicAgentSchemaComposition:
             name="t",
             description="d",
             parameters=[
-                Param(
+                OptionalParam(
                     name="persona",
                     index=0,
                     kind=Param.POSITIONAL_OR_KEYWORD,
@@ -433,7 +433,7 @@ class TestBasicAgentInvoke:
             name="t",
             description="d",
             parameters=[
-                Param(
+                OptionalParam(
                     name="persona",
                     index=0,
                     kind=Param.POSITIONAL_OR_KEYWORD,

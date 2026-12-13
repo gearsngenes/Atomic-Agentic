@@ -1,49 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, TypeAlias, TypeVar
-
-
-# =============================================================================
-# Sentinel / absence
-# =============================================================================
-# Used by:
-# - models/parameters.py: Param defaults
-# - invokables/atomic_invokable.py: signature/default rendering and input filtering
-#
-# Contract:
-# - NO_VAL is identity-checkable. Use `is NO_VAL`, not equality.
-# - repr(NO_VAL) is stable and should remain "NO_VAL".
-
-
-NO_VAL_REPR = "NO_VAL"
-
-
-class _NoValSentinel:
-    """Shared sentinel to represent an absent value.
-
-    This object is intentionally opaque and single-instanced at module import
-    time. Use `is NO_VAL` to test for absence.
-    """
-
-    __slots__ = ()
-
-    def __repr__(self) -> str:  # pragma: no cover - trivial
-        return NO_VAL_REPR
-
-    # Copying or pickling must hand back the one instance, or every
-    # `is NO_VAL` check on a copied Param silently fails.
-    def __copy__(self) -> "_NoValSentinel":
-        return self
-
-    def __deepcopy__(self, memo: Any) -> "_NoValSentinel":
-        return self
-
-    def __reduce__(self) -> str:
-        return "NO_VAL"
-
-
-NO_VAL: Any = _NoValSentinel()
+from typing import TypeAlias, TypeVar
 
 
 # =============================================================================
@@ -77,8 +35,6 @@ HeaderValue: TypeAlias = str | int | float | bool | bytes | bytearray
 
 
 __all__ = [
-    "NO_VAL_REPR",
-    "NO_VAL",
     "DEFAULT_LOG_LEVEL",
     "T",
     "HeaderValue",

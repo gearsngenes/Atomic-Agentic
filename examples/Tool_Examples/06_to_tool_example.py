@@ -9,7 +9,6 @@ from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.exceptions import ToolInvocationError
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.llm import OpenAIEngine
 from atomic_agentic.mcp import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
@@ -78,7 +77,7 @@ def _jsonable_params(t: Tool) -> list[dict[str, Any]]:
     params: list[dict[str, Any]] = []
     for spec in t.parameters:
         item = spec.to_dict() if hasattr(spec, "to_dict") else dict(spec)
-        if "default" in item and item["default"] is not NO_VAL:
+        if "default" in item:
             item["default"] = _jsonable(item["default"])
         params.append(item)
     return params

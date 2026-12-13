@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..invokables.atomic_invokable import AtomicInvokable
+from ..exceptions import ToolDefinitionError
 from ..models.parameters import Param
 from ..adapters import to_tool
 from ..utils.binding import Binding, normalize_binding
@@ -80,6 +81,10 @@ class Pipeline(AtomicInvokable):
             else:
                 obj, raw_binding = entry, None
             binding = normalize_binding(raw_binding, label=f"{name} step {index} binding")
+            if obj is None:
+                raise ToolDefinitionError(
+                    f"step {index} of pipeline {name!r}: expected a non-empty `component`."
+                )
             invokable = obj if isinstance(obj, AtomicInvokable) else to_tool(
                 obj,
                 name=f"{name}_{index}",

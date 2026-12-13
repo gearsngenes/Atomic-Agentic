@@ -5,6 +5,7 @@ from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
 from ..invokables.atomic_invokable import AtomicInvokable
+from ..exceptions import ToolDefinitionError
 from ..models.parameters import Param
 from ..models.results import RouterResult
 from ..adapters import to_tool
@@ -79,6 +80,14 @@ class Router(AtomicInvokable):
                 )
 
         # 2. coerce the selector and the branches
+        if selector is None:
+            raise ToolDefinitionError(
+                f"selector of router {name!r}: expected a non-empty `component`."
+            )
+        if any(entry is None for entry in routes.values()):
+            raise ToolDefinitionError(
+                f"route of router {name!r}: expected a non-empty `component`."
+            )
         selector_invokable = selector if isinstance(selector, AtomicInvokable) else to_tool(
             selector,
             name=f"{name}_select",

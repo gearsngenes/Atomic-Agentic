@@ -6,10 +6,9 @@ import asyncio
 
 import pytest
 
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.exceptions import SchemaError
-from atomic_agentic.models.parameters import Param
+from atomic_agentic.models.parameters import OptionalParam, Param
 
 POK = Param.POSITIONAL_OR_KEYWORD
 
@@ -50,7 +49,7 @@ class TestPromptTemplateConstruction:
         param = tpl.parameters[0]
 
         assert param.kind == POK
-        assert param.default is NO_VAL
+        assert not param.has_default
         assert param.type == ("Any",)
         assert param.description is None
 
@@ -92,7 +91,7 @@ class TestExplicitParameters:
         assert [p.index for p in tpl.parameters] == [0, 1, 2]
 
     def test_str_and_param_entries_mix(self) -> None:
-        spec = Param(name="b", index=0, kind=POK, type="int", default=3)
+        spec = OptionalParam(name="b", index=0, kind=POK, type="int", default=3)
         tpl = make("{a} {b}", parameters=["a", spec])
 
         assert [p.name for p in tpl.parameters] == ["a", "b"]
@@ -101,7 +100,7 @@ class TestExplicitParameters:
         assert tpl.parameters[1].default == 3
 
     def test_param_kept_and_reindexed(self) -> None:
-        spec = Param(
+        spec = OptionalParam(
             name="b",
             index=7,
             kind=Param.KEYWORD_ONLY,
@@ -189,7 +188,7 @@ class TestConstructionErrors:
             make("{a}", parameters=["a", "a"])
 
     def test_defaulted_entry_before_required_raises(self) -> None:
-        spec = Param(name="a", index=0, kind=POK, type="str", default="x")
+        spec = OptionalParam(name="a", index=0, kind=POK, type="str", default="x")
 
         with pytest.raises(SchemaError):
             make("{a} {b}", parameters=[spec, "b"])
@@ -213,13 +212,13 @@ class TestInvocation:
         assert result == "You are a Python expert in data science."
 
     def test_default_fills_when_absent(self) -> None:
-        spec = Param(name="language", index=0, kind=POK, type="str", default="English")
+        spec = OptionalParam(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
 
         assert tpl.invoke({}).result == "Respond in English."
 
     def test_caller_overrides_default(self) -> None:
-        spec = Param(name="language", index=0, kind=POK, type="str", default="English")
+        spec = OptionalParam(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
 
         assert tpl.invoke({"language": "French"}).result == "Respond in French."
@@ -272,7 +271,7 @@ class TestInvocation:
         assert tpl.invoke({}).result == "you are an expert on the history of the { character"
 
     def test_daisy_chain_deferred_field_via_placeholder_shaped_default(self) -> None:
-        spec = Param(
+        spec = OptionalParam(
             name="reasoning_trace",
             index=0,
             kind=POK,
@@ -314,7 +313,7 @@ class TestToDict:
         assert d["return_type"] == ["str"]
 
     def test_default_included_only_for_optional_params(self) -> None:
-        spec = Param(name="language", index=0, kind=POK, type="str", default="English")
+        spec = OptionalParam(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
         assert tpl.to_dict()["parameters"][0]["default"] == "English"
 

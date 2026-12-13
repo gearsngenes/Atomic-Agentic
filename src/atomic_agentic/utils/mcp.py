@@ -8,8 +8,7 @@ from typing import (
 )
 from mcp import types as mcp_types
 
-from ..models.parameters import Param
-from ..constants.core import NO_VAL
+from ..models.parameters import OptionalParam, Param
 from .core import normalize_name_key
 
 MCPExtractionMode = Literal["extract_result", "structured_content", "content_blocks"]
@@ -219,27 +218,30 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
             name = normalize_name_key(str(raw_name))
             meta_schema = raw_meta if isinstance(raw_meta, Mapping) else {}
 
-            # Required params default to NO_VAL. Optional params use the schema
-            # default if provided, otherwise None.
-            if "default" in meta_schema:
-                default = meta_schema.get("default")
-            elif name in required:
-                default = NO_VAL
-            else:
-                default = None
-
+            # A name in ``required`` is a required Param and any schema
+            # ``default`` is ignored; otherwise an OptionalParam with the schema
+            # default if the key is present (even null), else None.
             raw_desc = meta_schema.get("description")
             description: str | None = raw_desc.strip() or None if isinstance(raw_desc, str) else None
 
             try:
-                spec = Param(
-                    name=name,
-                    index=index,
-                    kind=Param.POSITIONAL_OR_KEYWORD,
-                    type=_json_schema_type_to_tuple(meta_schema),
-                    default=default,
-                    description=description,
-                )
+                if name in required:
+                    spec = Param(
+                        name=name,
+                        index=index,
+                        kind=Param.POSITIONAL_OR_KEYWORD,
+                        type=_json_schema_type_to_tuple(meta_schema),
+                        description=description,
+                    )
+                else:
+                    spec = OptionalParam(
+                        name=name,
+                        index=index,
+                        kind=Param.POSITIONAL_OR_KEYWORD,
+                        type=_json_schema_type_to_tuple(meta_schema),
+                        description=description,
+                        default=meta_schema.get("default"),
+                    )
             except (TypeError, ValueError) as exc:
                 raise ValueError(
                     f"MCP tool {raw_tool.name!r}: parameter {raw_name!r} is not a usable "

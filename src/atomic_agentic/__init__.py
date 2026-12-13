@@ -5,8 +5,7 @@ try:  # populated when installed or when a wheel is built
 except PackageNotFoundError:  # pragma: no cover
     __version__ = "0.0.0"
 
-from .constants.core import NO_VAL
-from .models.parameters import Param
+from .models.parameters import OptionalParam, Param
 from .utils.parameters import (
     extract_io,
     is_valid_parameter_order,
@@ -19,10 +18,9 @@ from .utils.parameters import (
 from .invokables.atomic_invokable import AtomicInvokable
 
 __all__ = [
-    # Sentinels
-    "NO_VAL",
     # Parameters and parameter utilities
     "Param",
+    "OptionalParam",
     "to_parameter_list",
     "extract_io",
     "is_valid_parameter_order",
