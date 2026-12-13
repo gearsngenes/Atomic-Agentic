@@ -22,7 +22,7 @@ from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.models.agents.tasks import AgentTask
 from atomic_agentic.constants.agents import RUNTIME_PARAM
 from atomic_agentic.constants.prompts import EMPTY_MESSAGE
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 from .conftest import param_source
 
@@ -1444,9 +1444,9 @@ class TestParameterSources:
         persona_param = next(p for p in agent.parameters if p.name == "persona")
         assert persona_param.kind == "POSITIONAL_OR_KEYWORD"
 
-    def test_source_paramspec_list_preserves_declared_kind(self) -> None:
+    def test_source_param_list_preserves_declared_kind(self) -> None:
         specs = [
-            ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+            Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
         ]
         agent = _MinimalAgent(
             name="a",
@@ -1460,7 +1460,7 @@ class TestParameterSources:
 
     def test_source_var_keyword_that_is_not_runtime_context_raises(self) -> None:
         specs = [
-            ParamSpec(name="items", index=0, kind=ParamSpec.VAR_KEYWORD, type="Any", default=NO_VAL),
+            Param(name="items", index=0, kind=Param.VAR_KEYWORD, type="Any", default=NO_VAL),
         ]
         with pytest.raises(AgentError, match="extras"):
             _MinimalAgent(
@@ -1472,7 +1472,7 @@ class TestParameterSources:
 
     def test_source_var_positional_is_accepted(self) -> None:
         specs = [
-            ParamSpec(name="items", index=0, kind=ParamSpec.VAR_POSITIONAL, type="Any", default=NO_VAL),
+            Param(name="items", index=0, kind=Param.VAR_POSITIONAL, type="Any", default=NO_VAL),
         ]
         agent = _MinimalAgent(
             name="a",
@@ -1481,7 +1481,7 @@ class TestParameterSources:
             sources=[param_source("extras", specs)],
         )
         items = next(p for p in agent.parameters if p.name == "items")
-        assert items.kind == ParamSpec.VAR_POSITIONAL
+        assert items.kind == Param.VAR_POSITIONAL
 
     def test_source_runtime_context_identical_to_runtime_param_is_accepted(self) -> None:
         agent = make_value_agent(
@@ -1496,10 +1496,10 @@ class TestParameterSources:
         assert task.pre_inputs == {"prompt": "p"}
 
     def test_sources_are_listed_in_priority_order_and_earlier_wins_an_overlap(self) -> None:
-        first = param_source("first", [ParamSpec(
-            name="x", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="a")])
-        second = param_source("second", [ParamSpec(
-            name="x", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="b")])
+        first = param_source("first", [Param(
+            name="x", index=0, kind=Param.KEYWORD_ONLY, type="str", default="a")])
+        second = param_source("second", [Param(
+            name="x", index=0, kind=Param.KEYWORD_ONLY, type="str", default="b")])
         with pytest.warns(UserWarning, match="second"):
             agent = _MinimalAgent(
                 name="a",
@@ -1516,8 +1516,8 @@ class TestParameterSources:
         def post(result: str, topic: str = "post") -> str:
             return result
 
-        source = param_source("src", [ParamSpec(
-            name="topic", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="src")])
+        source = param_source("src", [Param(
+            name="topic", index=0, kind=Param.KEYWORD_ONLY, type="str", default="src")])
         with pytest.warns(UserWarning, match="not identical"):
             agent = _MinimalAgent(
                 name="a",
@@ -1545,7 +1545,7 @@ class TestParameterSources:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         # _MinimalAgent ignores extra inputs entirely, but invoke() must
@@ -1710,7 +1710,7 @@ class TestCombinedVsExtraReconciliation:
                 llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
                 pre_invoke=build_prompt,
                 sources=[param_source("extras", [
-                    ParamSpec(name="topic", index=0, kind=ParamSpec.KEYWORD_ONLY, type="int", default=NO_VAL),
+                    Param(name="topic", index=0, kind=Param.KEYWORD_ONLY, type="int", default=NO_VAL),
                 ])],
             )
 
@@ -1722,7 +1722,7 @@ class TestCombinedVsExtraReconciliation:
                 llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
                 pre_invoke=build_prompt,
                 sources=[param_source("extras", [
-                    ParamSpec(name="topic", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="fallback"),
+                    Param(name="topic", index=0, kind=Param.KEYWORD_ONLY, type="str", default="fallback"),
                 ])],
             )
         topic_param = next(p for p in agent.parameters if p.name == "topic")
@@ -1739,7 +1739,7 @@ class TestCombinedVsExtraReconciliation:
                 llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
                 pre_invoke=build_prompt,
                 sources=[param_source("extras", [
-                    ParamSpec(name="topic", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str", default=NO_VAL),
+                    Param(name="topic", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str", default=NO_VAL),
                 ])],
             )
         assert not any("topic" in str(w.message) for w in caught)
@@ -1751,7 +1751,7 @@ class TestCombinedVsExtraReconciliation:
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             pre_invoke=pre_with_two_fields,
             sources=[param_source("extras", [
-                ParamSpec(name="flag", index=0, kind=ParamSpec.KEYWORD_ONLY, type="bool", default=False),
+                Param(name="flag", index=0, kind=Param.KEYWORD_ONLY, type="bool", default=False),
             ])],
         )
         names = [p.name for p in agent.parameters]
@@ -1795,7 +1795,7 @@ class TestNWayWitnessOrderIndependence:
     def test_generic_bridging_witness_construction_succeeds_where_the_old_fold_would_raise(self) -> None:
         # pre declares "shared: dict[str, int]", post declares "shared: dict"
         # (bare origin -- a generic supertype of both siblings), extra
-        # declares "shared: dict[str, str]" via an explicit ParamSpec.
+        # declares "shared: dict[str, str]" via an explicit Param.
         # pre and extra do NOT share a directly compatible token
         # (dict[str, int] vs dict[str, str] disagree on the value-type
         # argument) -- a pairwise pre-vs-extra check, which is what the old
@@ -1814,8 +1814,8 @@ class TestNWayWitnessOrderIndependence:
                 post_invoke=post_with_bare_dict_shared,
                 response_to_post="result",
                 sources=[param_source("extras", [
-                    ParamSpec(
-                        name="shared", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    Param(
+                        name="shared", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
                         type="dict[str, str]", default=NO_VAL,
                     ),
                 ])],
@@ -1855,7 +1855,7 @@ class TestNWayWitnessOrderIndependence:
                 post_invoke=post_int_or_str_shared,
                 response_to_post="result",
                 sources=[param_source("extras", [
-                    ParamSpec(name="shared", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str", default=NO_VAL),
+                    Param(name="shared", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str", default=NO_VAL),
                 ])],
             )
 
@@ -1961,7 +1961,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         agent.invoke({"prompt": "hi", "lang": "French"})
@@ -1974,7 +1974,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         agent.invoke({"prompt": "hi", "lang": "French"})
@@ -1987,7 +1987,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         asyncio.run(agent.async_invoke({"prompt": "hi", "lang": "French"}))
@@ -2000,7 +2000,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         agent.invoke({"prompt": "hi"})
@@ -2092,7 +2092,7 @@ class TestCreateTask:
             name="a", description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             pre_invoke=pre, post_invoke=post, response_to_post="result",
-            sources=[param_source("extras", [ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="en")])],
+            sources=[param_source("extras", [Param(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="en")])],
         )
         inputs = agent.filter_inputs(
             {"subject": "s", "shared": "x", "only_post": "y", "lang": "fr"}
@@ -3248,7 +3248,7 @@ class TestPreInvokeStage:
         assert agent.pre_invoke.name == "value_agent_pre_invoke"
         assert isinstance(agent.to_dict()["pre_invoke"], dict)
         assert _names(agent) == ["prompt"]
-        assert prompt.kind == ParamSpec.POSITIONAL_OR_KEYWORD
+        assert prompt.kind == Param.POSITIONAL_OR_KEYWORD
         assert prompt.type == ("Any",)
         assert prompt.default is NO_VAL
         assert prompt.description is None
@@ -3782,7 +3782,7 @@ class TestRuntimeContext:
         agent = make_value_agent("r", use_runtime_context=True)
 
         assert _names(agent) == ["prompt", "runtime_context"]
-        assert agent.parameters[-1].kind == ParamSpec.VAR_KEYWORD
+        assert agent.parameters[-1].kind == Param.VAR_KEYWORD
 
     def test_loose_extras_and_explicit_mapping_merge_and_overlap_raises(self) -> None:
         agent = make_value_agent("r", use_runtime_context=True)

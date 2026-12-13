@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from atomic_agentic.composites import Pipeline
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 
 
 # ---------------------------------------------------------------------
@@ -82,8 +82,8 @@ def parameters_demo() -> None:
 
     # step 0 declares only "value"; declaring "prefix" lets it reach the later step
     declared = [
-        ParamSpec(name="value", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("int",)),
-        ParamSpec(name="prefix", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("str",)),
+        Param(name="value", index=0, kind=Param.KEYWORD_ONLY, type=("int",)),
+        Param(name="prefix", index=1, kind=Param.KEYWORD_ONLY, type=("str",)),
     ]
     forwarded = Pipeline("tagger_with_prefix", "Scale then tag.", steps, parameters=declared)
     print("declared inputs  :", [p.name for p in forwarded.parameters])

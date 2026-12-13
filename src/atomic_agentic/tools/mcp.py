@@ -11,7 +11,7 @@ from typing import (
 )
 
 from ..exceptions import ToolInvocationError
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..models.results.tools import MCPToolResult
 from ..utils.core import validate_name
@@ -79,15 +79,15 @@ class MCPProxyTool(Tool):
         raw = self._mcpdata.get("raw_metadata")
         return dict(raw) if isinstance(raw, Mapping) else {}
 
-    def _build_tool_signature(self) -> tuple[list[ParamSpec], tuple[str, ...]]:
+    def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
         parameters = self._mcpdata.get("parameters")
         return_type = self._mcpdata.get("return_type")
 
         if not isinstance(parameters, list) or not all(
-            isinstance(param, ParamSpec) for param in parameters
+            isinstance(param, Param) for param in parameters
         ):
             raise TypeError(
-                f"{type(self).__name__}: MCP metadata parameters must be list[ParamSpec]."
+                f"{type(self).__name__}: MCP metadata parameters must be list[Param]."
             )
         if not isinstance(return_type, (str, list, tuple)):
             raise TypeError(

@@ -24,7 +24,7 @@ from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import PARAM_SCHEMA_EXT_URI, TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.exceptions import A2AProxyError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop_background_loop
 
 
@@ -33,8 +33,8 @@ from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop
 # --------------------------------------------------------------------------- #
 
 
-def make_param(name: str, index: int) -> ParamSpec:
-    return ParamSpec(name=name, index=index, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+def make_param(name: str, index: int) -> Param:
+    return Param(name=name, index=index, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
 
 class AddInvokable(AtomicInvokable):
@@ -182,10 +182,10 @@ def make_described_invokable(name: str = "described") -> DescribedInvokable:
         name=name,
         description="Described invokable.",
         parameters=[
-            ParamSpec(
+            Param(
                 name="value",
                 index=0,
-                kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                kind=Param.POSITIONAL_OR_KEYWORD,
                 type="Any",
                 description="The value to echo back.",
             )

@@ -12,7 +12,7 @@ import pytest
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.exceptions import A2AProxyError
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AProxyToolResult
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
 
@@ -65,8 +65,8 @@ def _skill(
         description=description,
         extra_description=extra_description,
         params=(
-            ParamSpec(name="a", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int"),
-            ParamSpec(name="b", index=1, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int"),
+            Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
+            Param(name="b", index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
         ),
         return_type="int",
     )

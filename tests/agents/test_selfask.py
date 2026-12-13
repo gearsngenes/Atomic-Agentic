@@ -39,7 +39,7 @@ from atomic_agentic.constants.prompts import (
 from atomic_agentic.exceptions import AgentError, AgentInvocationError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.thoughts import QAThought
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.agents import ThinkingAgentResult
 
 
@@ -600,8 +600,8 @@ class TestSystemMessage:
     def test_a_true_collision_raises(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[ParamSpec(
-                name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str",
+            parameters=[Param(
+                name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str",
             )],
         )
 

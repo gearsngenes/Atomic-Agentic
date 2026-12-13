@@ -8,7 +8,7 @@ from typing import Any, TypeAlias, TypeVar
 # Sentinel / absence
 # =============================================================================
 # Used by:
-# - models/parameters.py: ParamSpec defaults
+# - models/parameters.py: Param defaults
 # - invokables/atomic_invokable.py: signature/default rendering and input filtering
 #
 # Contract:
@@ -32,7 +32,7 @@ class _NoValSentinel:
         return NO_VAL_REPR
 
     # Copying or pickling must hand back the one instance, or every
-    # `is NO_VAL` check on a copied ParamSpec silently fails.
+    # `is NO_VAL` check on a copied Param silently fails.
     def __copy__(self) -> "_NoValSentinel":
         return self
 

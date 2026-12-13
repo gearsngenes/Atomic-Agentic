@@ -8,7 +8,7 @@ import pytest
 
 from atomic_agentic.exceptions import SchemaError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.models.parameters import ParameterReport, ParamSpec
+from atomic_agentic.models.parameters import ParameterReport, Param
 from atomic_agentic.utils.parameters import (
     _insertion_category,
     _normalize_prompt_template,
@@ -34,12 +34,12 @@ from atomic_agentic.constants.core import NO_VAL
 def make_param(
     name: str,
     index: int,
-    kind: str = ParamSpec.POSITIONAL_OR_KEYWORD,
+    kind: str = Param.POSITIONAL_OR_KEYWORD,
     *,
     type_: str = "Any",
     default: Any = NO_VAL,
-) -> ParamSpec:
-    return ParamSpec(
+) -> Param:
+    return Param(
         name=name,
         index=index,
         kind=kind,
@@ -88,8 +88,8 @@ class TestExtractIO:
         assert return_type == ("bool",)
         assert [param.name for param in parameters] == ["x", "y"]
         assert [param.kind for param in parameters] == [
-            ParamSpec.POSITIONAL_OR_KEYWORD,
-            ParamSpec.POSITIONAL_OR_KEYWORD,
+            Param.POSITIONAL_OR_KEYWORD,
+            Param.POSITIONAL_OR_KEYWORD,
         ]
         assert [param.type for param in parameters] == [("int",), ("str",)]
         assert parameters[0].default is NO_VAL
@@ -114,10 +114,10 @@ class TestExtractIO:
 
         assert return_type == ("None",)
         assert [(param.name, param.kind, param.type) for param in parameters] == [
-            ("x", ParamSpec.POSITIONAL_OR_KEYWORD, ("int",)),
-            ("args", ParamSpec.VAR_POSITIONAL, ("str",)),
-            ("debug", ParamSpec.KEYWORD_ONLY, ("bool",)),
-            ("extras", ParamSpec.VAR_KEYWORD, ("float",)),
+            ("x", Param.POSITIONAL_OR_KEYWORD, ("int",)),
+            ("args", Param.VAR_POSITIONAL, ("str",)),
+            ("debug", Param.KEYWORD_ONLY, ("bool",)),
+            ("extras", Param.VAR_KEYWORD, ("float",)),
         ]
 
     def test_extract_io_handles_positional_only_parameters(self) -> None:
@@ -128,8 +128,8 @@ class TestExtractIO:
 
         assert return_type == ("int",)
         assert [(param.name, param.kind) for param in parameters] == [
-            ("x", ParamSpec.POSITIONAL_ONLY),
-            ("y", ParamSpec.POSITIONAL_OR_KEYWORD),
+            ("x", Param.POSITIONAL_ONLY),
+            ("y", Param.POSITIONAL_OR_KEYWORD),
         ]
 
     def test_extract_io_formats_builtin_generics(self) -> None:
@@ -183,11 +183,11 @@ class TestParameterOrderValidation:
 
     def test_valid_full_parameter_order(self) -> None:
         parameters = [
-            make_param("a", 0, ParamSpec.POSITIONAL_ONLY),
-            make_param("b", 1, ParamSpec.POSITIONAL_OR_KEYWORD),
-            make_param("args", 2, ParamSpec.VAR_POSITIONAL),
-            make_param("debug", 3, ParamSpec.KEYWORD_ONLY),
-            make_param("extras", 4, ParamSpec.VAR_KEYWORD),
+            make_param("a", 0, Param.POSITIONAL_ONLY),
+            make_param("b", 1, Param.POSITIONAL_OR_KEYWORD),
+            make_param("args", 2, Param.VAR_POSITIONAL),
+            make_param("debug", 3, Param.KEYWORD_ONLY),
+            make_param("extras", 4, Param.VAR_KEYWORD),
         ]
 
         assert is_valid_parameter_order(parameters) is True
@@ -196,7 +196,7 @@ class TestParameterOrderValidation:
         with pytest.raises(TypeError):
             is_valid_parameter_order(tuple())  # type: ignore[arg-type]
 
-    def test_rejects_non_paramspec_items(self) -> None:
+    def test_rejects_non_param_items(self) -> None:
         with pytest.raises(TypeError):
             is_valid_parameter_order(["x"])  # type: ignore[list-item]
 
@@ -209,9 +209,9 @@ class TestParameterOrderValidation:
         with pytest.raises(SchemaError, match="Duplicate"):
             _validate_parameter_order(parameters)
 
-    def test_paramspec_rejects_unknown_parameter_kind(self) -> None:
-        with pytest.raises(ValueError, match="ParamSpec.kind"):
-            ParamSpec(
+    def test_param_rejects_unknown_parameter_kind(self) -> None:
+        with pytest.raises(ValueError, match="Param.kind"):
+            Param(
                 name="x",
                 index=0,
                 kind="UNKNOWN",
@@ -220,8 +220,8 @@ class TestParameterOrderValidation:
 
     def test_rejects_out_of_order_kinds(self) -> None:
         parameters = [
-            make_param("debug", 0, ParamSpec.KEYWORD_ONLY),
-            make_param("x", 1, ParamSpec.POSITIONAL_OR_KEYWORD),
+            make_param("debug", 0, Param.KEYWORD_ONLY),
+            make_param("x", 1, Param.POSITIONAL_OR_KEYWORD),
         ]
 
         with pytest.raises(SchemaError, match="Invalid parameter order"):
@@ -229,8 +229,8 @@ class TestParameterOrderValidation:
 
     def test_rejects_multiple_varargs(self) -> None:
         parameters = [
-            make_param("args", 0, ParamSpec.VAR_POSITIONAL),
-            make_param("more_args", 1, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 0, Param.VAR_POSITIONAL),
+            make_param("more_args", 1, Param.VAR_POSITIONAL),
         ]
 
         with pytest.raises(SchemaError, match="Only one VAR_POSITIONAL"):
@@ -238,8 +238,8 @@ class TestParameterOrderValidation:
 
     def test_rejects_multiple_varkwargs(self) -> None:
         parameters = [
-            make_param("extras", 0, ParamSpec.VAR_KEYWORD),
-            make_param("more_extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 0, Param.VAR_KEYWORD),
+            make_param("more_extras", 1, Param.VAR_KEYWORD),
         ]
 
         with pytest.raises(SchemaError, match="Only one VAR_KEYWORD"):
@@ -247,7 +247,7 @@ class TestParameterOrderValidation:
 
     def test_rejects_varargs_with_default(self) -> None:
         parameters = [
-            make_param("args", 0, ParamSpec.VAR_POSITIONAL, default=()),
+            make_param("args", 0, Param.VAR_POSITIONAL, default=()),
         ]
 
         with pytest.raises(SchemaError, match="cannot have a default"):
@@ -255,7 +255,7 @@ class TestParameterOrderValidation:
 
     def test_rejects_varkwargs_with_default(self) -> None:
         parameters = [
-            make_param("extras", 0, ParamSpec.VAR_KEYWORD, default={}),
+            make_param("extras", 0, Param.VAR_KEYWORD, default={}),
         ]
 
         with pytest.raises(SchemaError, match="cannot have a default"):
@@ -273,9 +273,9 @@ class TestParameterOrderValidation:
     def test_allows_required_keyword_only_after_defaulted_keyword_only(self) -> None:
         parameters = [
             make_param("x", 0, default=1),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
-            make_param("optional_flag", 2, ParamSpec.KEYWORD_ONLY, default=False),
-            make_param("required_flag", 3, ParamSpec.KEYWORD_ONLY),
+            make_param("args", 1, Param.VAR_POSITIONAL),
+            make_param("optional_flag", 2, Param.KEYWORD_ONLY, default=False),
+            make_param("required_flag", 3, Param.KEYWORD_ONLY),
         ]
 
         assert is_valid_parameter_order(parameters) is True
@@ -298,11 +298,11 @@ class TestToParameterList:
         parameters = to_parameter_list(Config)
 
         assert [(param.name, param.index, param.kind, param.type) for param in parameters] == [
-            ("query", 0, ParamSpec.POSITIONAL_OR_KEYWORD, ("str",)),
-            ("top_k", 1, ParamSpec.POSITIONAL_OR_KEYWORD, ("int",)),
+            ("query", 0, Param.POSITIONAL_OR_KEYWORD, ("str",)),
+            ("top_k", 1, Param.POSITIONAL_OR_KEYWORD, ("int",)),
         ]
 
-    def test_list_of_paramspecs_is_reindexed_into_fresh_specs(self) -> None:
+    def test_list_of_params_is_reindexed_into_fresh_specs(self) -> None:
         original = [
             make_param("x", 10, type_="int"),
             make_param("y", 11, type_="str", default="hello"),
@@ -326,7 +326,7 @@ class TestToParameterList:
         with pytest.raises(SchemaError):
             to_parameter_list(["x", make_param("y", 1)])  # type: ignore[list-item]
 
-    def test_rejects_sequence_of_non_strings_and_non_paramspecs(self) -> None:
+    def test_rejects_sequence_of_non_strings_and_non_params(self) -> None:
         with pytest.raises(SchemaError):
             to_parameter_list([1, 2, 3])  # type: ignore[list-item]
 
@@ -336,42 +336,42 @@ class TestToParameterListStringGrammar:
         parameters = to_parameter_list(["x", "y"])
 
         assert [(param.name, param.index, param.kind, param.type) for param in parameters] == [
-            ("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD, ("Any",)),
-            ("y", 1, ParamSpec.POSITIONAL_OR_KEYWORD, ("Any",)),
+            ("x", 0, Param.POSITIONAL_OR_KEYWORD, ("Any",)),
+            ("y", 1, Param.POSITIONAL_OR_KEYWORD, ("Any",)),
         ]
 
     def test_slash_marker_converts_previous_plain_names_to_positional_only(self) -> None:
         parameters = to_parameter_list(["x", "y", "/"])
 
         assert [(param.name, param.index, param.kind) for param in parameters] == [
-            ("x", 0, ParamSpec.POSITIONAL_ONLY),
-            ("y", 1, ParamSpec.POSITIONAL_ONLY),
+            ("x", 0, Param.POSITIONAL_ONLY),
+            ("y", 1, Param.POSITIONAL_ONLY),
         ]
 
     def test_star_marker_converts_following_plain_names_to_keyword_only(self) -> None:
         parameters = to_parameter_list(["x", "*", "debug", "limit"])
 
         assert [(param.name, param.index, param.kind) for param in parameters] == [
-            ("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD),
-            ("debug", 1, ParamSpec.KEYWORD_ONLY),
-            ("limit", 2, ParamSpec.KEYWORD_ONLY),
+            ("x", 0, Param.POSITIONAL_OR_KEYWORD),
+            ("debug", 1, Param.KEYWORD_ONLY),
+            ("limit", 2, Param.KEYWORD_ONLY),
         ]
 
     def test_named_star_creates_var_positional_and_keyword_only_section(self) -> None:
         parameters = to_parameter_list(["x", "*args", "debug"])
 
         assert [(param.name, param.index, param.kind) for param in parameters] == [
-            ("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD),
-            ("args", 1, ParamSpec.VAR_POSITIONAL),
-            ("debug", 2, ParamSpec.KEYWORD_ONLY),
+            ("x", 0, Param.POSITIONAL_OR_KEYWORD),
+            ("args", 1, Param.VAR_POSITIONAL),
+            ("debug", 2, Param.KEYWORD_ONLY),
         ]
 
     def test_double_star_creates_var_keyword_parameter(self) -> None:
         parameters = to_parameter_list(["x", "**extras"])
 
         assert [(param.name, param.index, param.kind) for param in parameters] == [
-            ("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD),
-            ("extras", 1, ParamSpec.VAR_KEYWORD),
+            ("x", 0, Param.POSITIONAL_OR_KEYWORD),
+            ("extras", 1, Param.VAR_KEYWORD),
         ]
 
     def test_full_mixed_string_schema_normalizes_to_python_signature_order(self) -> None:
@@ -387,13 +387,13 @@ class TestToParameterListStringGrammar:
         ])
 
         assert [(param.name, param.index, param.kind) for param in parameters] == [
-            ("a", 0, ParamSpec.POSITIONAL_ONLY),
-            ("b", 1, ParamSpec.POSITIONAL_ONLY),
-            ("c", 2, ParamSpec.POSITIONAL_OR_KEYWORD),
-            ("args", 3, ParamSpec.VAR_POSITIONAL),
-            ("debug", 4, ParamSpec.KEYWORD_ONLY),
-            ("limit", 5, ParamSpec.KEYWORD_ONLY),
-            ("extras", 6, ParamSpec.VAR_KEYWORD),
+            ("a", 0, Param.POSITIONAL_ONLY),
+            ("b", 1, Param.POSITIONAL_ONLY),
+            ("c", 2, Param.POSITIONAL_OR_KEYWORD),
+            ("args", 3, Param.VAR_POSITIONAL),
+            ("debug", 4, Param.KEYWORD_ONLY),
+            ("limit", 5, Param.KEYWORD_ONLY),
+            ("extras", 6, Param.VAR_KEYWORD),
         ]
 
     @pytest.mark.parametrize(
@@ -489,7 +489,7 @@ class TestExtractIOAnnotated:
 
         parameters, _ = extract_io(sample)
 
-        assert parameters[0].kind == ParamSpec.VAR_POSITIONAL
+        assert parameters[0].kind == Param.VAR_POSITIONAL
         assert parameters[0].type == ("int",)
         assert parameters[0].description == "positional items"
 
@@ -499,7 +499,7 @@ class TestExtractIOAnnotated:
 
         parameters, _ = extract_io(sample)
 
-        assert parameters[0].kind == ParamSpec.VAR_KEYWORD
+        assert parameters[0].kind == Param.VAR_KEYWORD
         assert parameters[0].description == "keyword items"
 
     def test_annotated_mixed_described_and_plain_params(self) -> None:
@@ -522,7 +522,7 @@ class TestExtractIOAnnotated:
 
         parameters, _ = extract_io(sample)
 
-        assert parameters[0].kind == ParamSpec.KEYWORD_ONLY
+        assert parameters[0].kind == Param.KEYWORD_ONLY
         assert parameters[0].description == "enable feature"
 
 
@@ -720,8 +720,8 @@ class TestNormalizePromptTemplateListed:
 
 class TestSemanticallyCompatible:
     def test_same_type_same_non_variadic_kind_is_compatible(self) -> None:
-        a = make_param("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int")
-        b = make_param("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int")
+        a = make_param("x", 0, Param.POSITIONAL_OR_KEYWORD, type_="int")
+        b = make_param("x", 0, Param.POSITIONAL_OR_KEYWORD, type_="int")
         assert semantically_compatible(a, b) is True
 
     def test_either_side_any_type_is_compatible_despite_type_mismatch(self) -> None:
@@ -736,23 +736,23 @@ class TestSemanticallyCompatible:
         assert semantically_compatible(a, b) is False
 
     def test_two_different_non_variadic_kinds_are_kind_compatible(self) -> None:
-        a = make_param("x", 0, ParamSpec.POSITIONAL_ONLY, type_="int")
-        b = make_param("x", 0, ParamSpec.KEYWORD_ONLY, type_="int")
+        a = make_param("x", 0, Param.POSITIONAL_ONLY, type_="int")
+        b = make_param("x", 0, Param.KEYWORD_ONLY, type_="int")
         assert semantically_compatible(a, b) is True
 
     def test_same_variadic_kind_is_compatible(self) -> None:
-        a = make_param("args", 0, ParamSpec.VAR_POSITIONAL, type_="int")
-        b = make_param("args", 0, ParamSpec.VAR_POSITIONAL, type_="int")
+        a = make_param("args", 0, Param.VAR_POSITIONAL, type_="int")
+        b = make_param("args", 0, Param.VAR_POSITIONAL, type_="int")
         assert semantically_compatible(a, b) is True
 
     def test_different_variadic_kinds_are_incompatible(self) -> None:
-        a = make_param("x", 0, ParamSpec.VAR_POSITIONAL, type_="int")
-        b = make_param("x", 0, ParamSpec.VAR_KEYWORD, type_="int")
+        a = make_param("x", 0, Param.VAR_POSITIONAL, type_="int")
+        b = make_param("x", 0, Param.VAR_KEYWORD, type_="int")
         assert semantically_compatible(a, b) is False
 
     def test_variadic_vs_non_variadic_is_incompatible(self) -> None:
-        a = make_param("x", 0, ParamSpec.VAR_POSITIONAL, type_="int")
-        b = make_param("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int")
+        a = make_param("x", 0, Param.VAR_POSITIONAL, type_="int")
+        b = make_param("x", 0, Param.POSITIONAL_OR_KEYWORD, type_="int")
         assert semantically_compatible(a, b) is False
 
     def test_bare_generic_origin_is_compatible_with_any_parameterization(self) -> None:
@@ -789,11 +789,11 @@ class TestSemanticallyCompatible:
 
 
 class TestSemanticallyIdentical:
-    def _base(self) -> ParamSpec:
-        return ParamSpec(
+    def _base(self) -> Param:
+        return Param(
             name="x",
             index=0,
-            kind=ParamSpec.KEYWORD_ONLY,
+            kind=Param.KEYWORD_ONLY,
             type="int",
             default=1,
             description="the x value",
@@ -817,7 +817,7 @@ class TestSemanticallyIdentical:
 
     def test_kind_mismatch_breaks_identity(self) -> None:
         a = self._base()
-        b = replace(self._base(), kind=ParamSpec.POSITIONAL_OR_KEYWORD)
+        b = replace(self._base(), kind=Param.POSITIONAL_OR_KEYWORD)
         assert semantically_identical(a, b) is False
 
     def test_default_mismatch_breaks_identity(self) -> None:
@@ -932,35 +932,35 @@ class TestParameterOverlapAndCollisions:
 
 class TestInsertionCategory:
     def test_positional_only_without_default(self) -> None:
-        spec = make_param("x", 0, ParamSpec.POSITIONAL_ONLY)
+        spec = make_param("x", 0, Param.POSITIONAL_ONLY)
         assert _insertion_category(spec) == (0, 0)
 
     def test_positional_only_with_default(self) -> None:
-        spec = make_param("x", 0, ParamSpec.POSITIONAL_ONLY, default=1)
+        spec = make_param("x", 0, Param.POSITIONAL_ONLY, default=1)
         assert _insertion_category(spec) == (0, 1)
 
     def test_positional_or_keyword_without_default(self) -> None:
-        spec = make_param("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD)
+        spec = make_param("x", 0, Param.POSITIONAL_OR_KEYWORD)
         assert _insertion_category(spec) == (1, 0)
 
     def test_positional_or_keyword_with_default(self) -> None:
-        spec = make_param("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD, default=1)
+        spec = make_param("x", 0, Param.POSITIONAL_OR_KEYWORD, default=1)
         assert _insertion_category(spec) == (1, 1)
 
     def test_var_positional(self) -> None:
-        spec = make_param("args", 0, ParamSpec.VAR_POSITIONAL)
+        spec = make_param("args", 0, Param.VAR_POSITIONAL)
         assert _insertion_category(spec) == (2, 0)
 
     def test_keyword_only_without_default_is_tier_zero(self) -> None:
-        spec = make_param("x", 0, ParamSpec.KEYWORD_ONLY)
+        spec = make_param("x", 0, Param.KEYWORD_ONLY)
         assert _insertion_category(spec) == (3, 0)
 
     def test_keyword_only_with_default_is_still_tier_zero(self) -> None:
-        spec = make_param("x", 0, ParamSpec.KEYWORD_ONLY, default=1)
+        spec = make_param("x", 0, Param.KEYWORD_ONLY, default=1)
         assert _insertion_category(spec) == (3, 0)
 
     def test_var_keyword(self) -> None:
-        spec = make_param("extras", 0, ParamSpec.VAR_KEYWORD)
+        spec = make_param("extras", 0, Param.VAR_KEYWORD)
         assert _insertion_category(spec) == (4, 0)
 
 
@@ -974,8 +974,8 @@ class TestInsertByCategory:
         assert [(p.name, p.index, p.type) for p in result] == [("a", 0, ("int",))]
 
     def test_simple_keyword_only_append(self) -> None:
-        composed = [make_param("x", 0, ParamSpec.POSITIONAL_OR_KEYWORD)]
-        items = [make_param("flag", 0, ParamSpec.KEYWORD_ONLY, default=False)]
+        composed = [make_param("x", 0, Param.POSITIONAL_OR_KEYWORD)]
+        items = [make_param("flag", 0, Param.KEYWORD_ONLY, default=False)]
 
         result = insert_by_category(composed, items)
 
@@ -988,10 +988,10 @@ class TestInsertByCategory:
         # positional-or-keyword param must land before b, not after, or the
         # result would violate the required-after-defaulted rule.
         composed = [
-            make_param("a", 0, ParamSpec.POSITIONAL_ONLY, type_="int"),
-            make_param("b", 1, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int", default=1),
+            make_param("a", 0, Param.POSITIONAL_ONLY, type_="int"),
+            make_param("b", 1, Param.POSITIONAL_OR_KEYWORD, type_="int", default=1),
         ]
-        items = [make_param("c", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int")]
+        items = [make_param("c", 0, Param.POSITIONAL_OR_KEYWORD, type_="int")]
 
         result = insert_by_category(composed, items)
 
@@ -1000,8 +1000,8 @@ class TestInsertByCategory:
 
     def test_batch_items_in_same_category_preserve_relative_order(self) -> None:
         items = [
-            make_param("p1", 0, ParamSpec.KEYWORD_ONLY),
-            make_param("p2", 0, ParamSpec.KEYWORD_ONLY),
+            make_param("p1", 0, Param.KEYWORD_ONLY),
+            make_param("p2", 0, Param.KEYWORD_ONLY),
         ]
 
         result = insert_by_category([], items)
@@ -1009,56 +1009,56 @@ class TestInsertByCategory:
         assert [p.name for p in result] == ["p1", "p2"]
 
     def test_existing_entries_land_before_new_entries_in_same_category(self) -> None:
-        composed = [make_param("existing", 0, ParamSpec.KEYWORD_ONLY)]
-        items = [make_param("new", 0, ParamSpec.KEYWORD_ONLY)]
+        composed = [make_param("existing", 0, Param.KEYWORD_ONLY)]
+        items = [make_param("new", 0, Param.KEYWORD_ONLY)]
 
         result = insert_by_category(composed, items)
 
         assert [p.name for p in result] == ["existing", "new"]
 
     def test_duplicate_name_raises_schema_error(self) -> None:
-        composed = [make_param("x", 0, ParamSpec.KEYWORD_ONLY)]
-        items = [make_param("x", 0, ParamSpec.KEYWORD_ONLY)]
+        composed = [make_param("x", 0, Param.KEYWORD_ONLY)]
+        items = [make_param("x", 0, Param.KEYWORD_ONLY)]
 
         with pytest.raises(SchemaError, match="Duplicate"):
             insert_by_category(composed, items)
 
 
-class TestParamSpecTypeConstruction:
+class TestParamTypeConstruction:
     def test_bare_string_type_is_wrapped_into_a_one_tuple(self) -> None:
-        spec = ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int")
+        spec = Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")
         assert spec.type == ("int",)
 
     def test_list_type_is_normalized_into_a_sorted_tuple(self) -> None:
-        spec = ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=["str", "int"])
+        spec = Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=["str", "int"])
         assert spec.type == ("int", "str")
 
     def test_tuple_type_is_deduplicated(self) -> None:
-        spec = ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("int", "int", "str"))
+        spec = Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int", "int", "str"))
         assert spec.type == ("int", "str")
 
     def test_non_str_non_sequence_type_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
-            ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=123)  # type: ignore[arg-type]
+            Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=123)  # type: ignore[arg-type]
 
     def test_empty_tuple_type_raises_value_error(self) -> None:
         with pytest.raises(ValueError):
-            ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=())
+            Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=())
 
     def test_non_str_member_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
-            ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("int", 5))  # type: ignore[arg-type]
+            Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int", 5))  # type: ignore[arg-type]
 
     def test_to_dict_from_dict_round_trips_multi_member_type(self) -> None:
-        spec = ParamSpec(
-            name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("int", "str"), default=1,
+        spec = Param(
+            name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int", "str"), default=1,
         )
-        rebuilt = ParamSpec.from_dict(spec.to_dict())
+        rebuilt = Param.from_dict(spec.to_dict())
         assert rebuilt.type == ("int", "str")
         assert rebuilt == spec
 
     def test_to_dict_emits_a_list_for_type(self) -> None:
-        spec = ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("int", "str"))
+        spec = Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int", "str"))
         assert spec.to_dict()["type"] == ["int", "str"]
 
 
@@ -1116,22 +1116,22 @@ class TestNWayTypeWitness:
 class TestNWayKindCompatible:
     def test_no_variadic_present_is_always_compatible_regardless_of_mix(self) -> None:
         assert n_way_kind_compatible([
-            ParamSpec.POSITIONAL_ONLY,
-            ParamSpec.POSITIONAL_OR_KEYWORD,
-            ParamSpec.KEYWORD_ONLY,
+            Param.POSITIONAL_ONLY,
+            Param.POSITIONAL_OR_KEYWORD,
+            Param.KEYWORD_ONLY,
         ]) is True
 
     def test_single_kind_repeated_is_compatible(self) -> None:
-        assert n_way_kind_compatible([ParamSpec.KEYWORD_ONLY, ParamSpec.KEYWORD_ONLY]) is True
+        assert n_way_kind_compatible([Param.KEYWORD_ONLY, Param.KEYWORD_ONLY]) is True
 
     def test_single_shared_variadic_kind_is_compatible(self) -> None:
-        assert n_way_kind_compatible([ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_POSITIONAL]) is True
+        assert n_way_kind_compatible([Param.VAR_POSITIONAL, Param.VAR_POSITIONAL]) is True
 
     def test_two_distinct_variadic_kinds_are_incompatible(self) -> None:
-        assert n_way_kind_compatible([ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD]) is False
+        assert n_way_kind_compatible([Param.VAR_POSITIONAL, Param.VAR_KEYWORD]) is False
 
     def test_one_variadic_plus_one_non_variadic_is_incompatible(self) -> None:
-        assert n_way_kind_compatible([ParamSpec.VAR_POSITIONAL, ParamSpec.POSITIONAL_OR_KEYWORD]) is False
+        assert n_way_kind_compatible([Param.VAR_POSITIONAL, Param.POSITIONAL_OR_KEYWORD]) is False
 
     def test_empty_input_has_no_variadic_and_is_compatible(self) -> None:
         assert n_way_kind_compatible([]) is True
@@ -1180,8 +1180,8 @@ class TestBuildParameterReport:
         assert report.is_identical is True
 
     def test_kind_compatible_reflects_n_way_kind_compatible(self) -> None:
-        spec_a = make_param("x", 0, ParamSpec.VAR_POSITIONAL, type_="Any")
-        spec_b = make_param("x", 0, ParamSpec.VAR_KEYWORD, type_="Any")
+        spec_a = make_param("x", 0, Param.VAR_POSITIONAL, type_="Any")
+        spec_b = make_param("x", 0, Param.VAR_KEYWORD, type_="Any")
         report = build_parameter_report("x", [spec_a, spec_b])
 
         assert report.kind_compatible is False
@@ -1238,8 +1238,8 @@ class TestApplyParameterReports:
             )
 
     def test_kind_incompatible_raises_error_cls(self) -> None:
-        spec_a = make_param("x", 0, ParamSpec.VAR_POSITIONAL, type_="Any")
-        spec_b = make_param("x", 0, ParamSpec.VAR_KEYWORD, type_="Any")
+        spec_a = make_param("x", 0, Param.VAR_POSITIONAL, type_="Any")
+        spec_b = make_param("x", 0, Param.VAR_KEYWORD, type_="Any")
         report = build_parameter_report("x", [spec_a, spec_b])
         assert report.kind_compatible is False
 

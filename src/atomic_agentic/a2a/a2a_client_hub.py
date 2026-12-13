@@ -427,7 +427,7 @@ class A2AClientHub:
         spec-compliant A2A server that never published AA's extension is a
         legitimate, expected case, not a malformed one. A malformed *present*
         entry (bad shape once the extension IS there) raises naturally out of
-        A2AtomicSkillMetadata.from_dict/ParamSpec.from_dict and propagates to
+        A2AtomicSkillMetadata.from_dict/Param.from_dict and propagates to
         the caller (constructor or refresh).
 
         include_names/exclude_names (already validated) prune the raw

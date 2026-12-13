@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..adapters import to_tool
 from ..utils.binding import Binding, normalize_binding
 from .graph import Graph
@@ -60,7 +60,7 @@ class Pipeline(AtomicInvokable):
         description: str,
         steps: list[AtomicInvokable | str | Callable[..., Any] | tuple[Any, Binding | None]],
         *,
-        parameters: list[ParamSpec] | None = None,
+        parameters: list[Param] | None = None,
     ) -> None:
         # 1. steps shape
         if not isinstance(steps, list):

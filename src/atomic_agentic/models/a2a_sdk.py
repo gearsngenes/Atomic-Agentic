@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from .parameters import ParamSpec, normalize_type_tuple
+from .parameters import Param, normalize_type_tuple
 
 __all__ = ["A2AtomicSkillMetadata"]
 
@@ -23,7 +23,7 @@ class A2AtomicSkillMetadata:
     Published inside ``A2AtomicExecutor``'s ``PARAM_SCHEMA_EXT_URI`` card
     extension and reconstructed by ``A2AClientHub.list_skills()``.
 
-    Deliberately ``AtomicInvokable``-unaware -- mirrors ``ParamSpec``'s own
+    Deliberately ``AtomicInvokable``-unaware -- mirrors ``Param``'s own
     purity in this same module. Building an instance *from* an
     ``AtomicInvokable`` is ``A2AtomicExecutor``'s own private
     ``_build_skill_metadata`` helper, not a method here: ``models/`` sits
@@ -35,7 +35,7 @@ class A2AtomicSkillMetadata:
     remote_name: str
     description: str | None
     extra_description: str
-    params: tuple[ParamSpec, ...]
+    params: tuple[Param, ...]
     return_type: tuple[str, ...]
 
     def __post_init__(self) -> None:
@@ -60,8 +60,8 @@ class A2AtomicSkillMetadata:
                 f"A2AtomicSkillMetadata.extra_description must be a str, got {type(self.extra_description).__name__}"
             )
 
-        if not isinstance(self.params, tuple) or not all(isinstance(p, ParamSpec) for p in self.params):
-            raise TypeError("A2AtomicSkillMetadata.params must be a tuple[ParamSpec, ...]")
+        if not isinstance(self.params, tuple) or not all(isinstance(p, Param) for p in self.params):
+            raise TypeError("A2AtomicSkillMetadata.params must be a tuple[Param, ...]")
 
         cleaned_return_type = normalize_type_tuple(
             self.return_type, label="A2AtomicSkillMetadata.return_type"
@@ -98,16 +98,16 @@ class A2AtomicSkillMetadata:
         if not isinstance(remote_name, str) or return_type is None or not isinstance(params, list):
             raise TypeError(
                 "A2AtomicSkillMetadata.from_dict expects 'remote_name' (str), "
-                "'return_type' (str or list of str), and 'params' (list of ParamSpec mappings)"
+                "'return_type' (str or list of str), and 'params' (list of Param mappings)"
             )
 
-        # A2A-sdk wire boundary quirk, not a ParamSpec.from_dict contract
+        # A2A-sdk wire boundary quirk, not a Param.from_dict contract
         # issue: protobuf's Struct (what an AgentExtension.params round-trips
         # through) has no native int type, so MessageToDict always comes back
-        # with whole numbers as float (0 -> 0.0). ParamSpec.index is
+        # with whole numbers as float (0 -> 0.0). Param.index is
         # correctly strict about int for direct/local construction; this
         # coercion belongs here, at the one boundary that actually introduces
-        # the ambiguity, not loosened onto ParamSpec.from_dict itself.
+        # the ambiguity, not loosened onto Param.from_dict itself.
         coerced_params = []
         for p in params:
             if not isinstance(p, Mapping):
@@ -121,6 +121,6 @@ class A2AtomicSkillMetadata:
             remote_name=remote_name,
             description=description,
             extra_description=extra_description,
-            params=tuple(ParamSpec.from_dict(p) for p in coerced_params),
+            params=tuple(Param.from_dict(p) for p in coerced_params),
             return_type=return_type,
         )

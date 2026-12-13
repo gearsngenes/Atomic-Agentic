@@ -6,7 +6,7 @@ except PackageNotFoundError:  # pragma: no cover
     __version__ = "0.0.0"
 
 from .constants.core import NO_VAL
-from .models.parameters import ParamSpec
+from .models.parameters import Param
 from .utils.parameters import (
     extract_io,
     is_valid_parameter_order,
@@ -22,7 +22,7 @@ __all__ = [
     # Sentinels
     "NO_VAL",
     # Parameters and parameter utilities
-    "ParamSpec",
+    "Param",
     "to_parameter_list",
     "extract_io",
     "is_valid_parameter_order",

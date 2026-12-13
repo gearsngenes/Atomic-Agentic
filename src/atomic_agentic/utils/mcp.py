@@ -8,7 +8,7 @@ from typing import (
 )
 from mcp import types as mcp_types
 
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..constants.core import NO_VAL
 from .core import normalize_name_key
 
@@ -18,9 +18,9 @@ MCPExtractionMode = Literal["extract_result", "structured_content", "content_blo
 def _json_schema_type_to_tuple(schema: Mapping[str, Any]) -> tuple[str, ...]:
     """
     Best-effort conversion from a JSON Schema fragment to AA's canonical
-    ParamSpec.type tuple shape, vocabulary-aligned (PEP 585 lowercase) with
+    Param.type tuple shape, vocabulary-aligned (PEP 585 lowercase) with
     the Python-native extraction path so a Python-native and an MCP-sourced
-    ParamSpec for "the same" type actually compare equal.
+    Param for "the same" type actually compare equal.
     """
     if not isinstance(schema, Mapping):
         return ("Any",)
@@ -213,7 +213,7 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
         else set()
     )
 
-    parameters: list[ParamSpec] = []
+    parameters: list[Param] = []
     if isinstance(properties, Mapping):
         for index, (raw_name, raw_meta) in enumerate(properties.items()):
             name = normalize_name_key(str(raw_name))
@@ -232,10 +232,10 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
             description: str | None = raw_desc.strip() or None if isinstance(raw_desc, str) else None
 
             try:
-                spec = ParamSpec(
+                spec = Param(
                     name=name,
                     index=index,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type=_json_schema_type_to_tuple(meta_schema),
                     default=default,
                     description=description,

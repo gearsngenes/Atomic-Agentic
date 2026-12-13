@@ -5,7 +5,7 @@ from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..models.results import RouterResult
 from ..adapters import to_tool
 from .graph import Graph
@@ -62,7 +62,7 @@ class Router(AtomicInvokable):
         selector: AtomicInvokable | str | Callable[..., Any],
         routes: dict[Hashable, AtomicInvokable | str | Callable[..., Any]],
         *,
-        parameters: list[ParamSpec] | None = None,
+        parameters: list[Param] | None = None,
     ) -> None:
         # 1. shape checks
         if not isinstance(routes, dict):

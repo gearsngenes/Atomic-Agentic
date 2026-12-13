@@ -21,7 +21,7 @@ import os
 import pprint
 from dotenv import load_dotenv
 
-from atomic_agentic import ParamSpec
+from atomic_agentic import Param
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.invokables.prompt_template import PromptTemplate
@@ -79,10 +79,10 @@ def build_persona_prompt(augmentation: str) -> PromptTemplate:
         name="tutor_persona_prompt",
         description="Tutor persona prompt with a required domain placeholder.",
         parameters=[
-            ParamSpec(
+            Param(
                 name="domain",
                 index=0,
-                kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                kind=Param.POSITIONAL_OR_KEYWORD,
                 type="str",
                 description="The subject area the student wants explained.",
             ),

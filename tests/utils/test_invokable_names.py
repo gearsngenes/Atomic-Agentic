@@ -1,4 +1,4 @@
-"""Name doors of ParamSpec and AtomicInvokable (pass P3, steps 3)."""
+"""Name doors of Param and AtomicInvokable (pass P3, steps 3)."""
 from __future__ import annotations
 
 import unicodedata
@@ -8,7 +8,7 @@ import pytest
 from atomic_agentic.adapters.toolification import to_tool
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.statements import compile_statements, run_statement
 
@@ -25,7 +25,7 @@ def _pair_is_one_identifier():
 
 
 def _spec(name):
-    return ParamSpec(name=name, index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+    return Param(name=name, index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
 
 class _Inv(AtomicInvokable):
@@ -44,7 +44,7 @@ class _Inv(AtomicInvokable):
         return self._invoke_impl(inputs)
 
 
-class TestParamSpecDoor:
+class TestParamDoor:
     def test_decomposed_name_is_stored_composed(self):
         assert _spec(DEC).name == COMP
 
@@ -75,7 +75,7 @@ class TestAtomicInvokableDoor:
             _Inv(name="class")
 
     def test_two_spellings_of_one_parameter_are_duplicates(self):
-        params = [_spec(COMP), ParamSpec(name=DEC, index=1, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")]
+        params = [_spec(COMP), Param(name=DEC, index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")]
         with pytest.raises(TypeError, match="duplicate"):
             _Inv(parameters=params)
 

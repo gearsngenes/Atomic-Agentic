@@ -9,7 +9,7 @@ import pytest
 from atomic_agentic.composites import Pipeline
 from atomic_agentic.exceptions import ToolDefinitionError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import AtomicResult
 from atomic_agentic.tools.base import Tool
 
@@ -203,8 +203,8 @@ class TestSchema:
 
     def test_explicit_parameters_forward_undeclared_inputs(self) -> None:
         extra = [
-            ParamSpec(name="value", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
-            ParamSpec(name="bonus", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
+            Param(name="value", index=0, kind=Param.KEYWORD_ONLY, type=("Any",)),
+            Param(name="bonus", index=1, kind=Param.KEYWORD_ONLY, type=("Any",)),
         ]
         pipe = build([(triple, "value"), (add_bonus, "total")], parameters=extra)
         assert pipe.parameters == extra

@@ -47,13 +47,13 @@ class TestNoValSurvivesCopying:
 
         assert pickle.loads(pickle.dumps(NO_VAL)) is NO_VAL
 
-    def test_deepcopied_paramspec_keeps_its_no_default(self) -> None:
+    def test_deepcopied_param_keeps_its_no_default(self) -> None:
         import copy
 
         from atomic_agentic.constants.core import NO_VAL
-        from atomic_agentic.models.parameters import ParamSpec
+        from atomic_agentic.models.parameters import Param
 
-        spec = ParamSpec(name="q", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str")
+        spec = Param(name="q", index=0, kind=Param.KEYWORD_ONLY, type="str")
         clone = copy.deepcopy(spec)
 
         assert clone == spec

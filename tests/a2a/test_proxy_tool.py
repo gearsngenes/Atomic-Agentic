@@ -24,7 +24,7 @@ from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.exceptions import A2AProxyError, ToolInvocationError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AProxyToolResult
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
 from atomic_agentic.utils.a2a import _dict_to_part, _part_to_dict
@@ -151,8 +151,8 @@ class FailingInvokable(AtomicInvokable):
     async def _async_invoke_impl(self, inputs): raise RuntimeError("deliberate failure")
 
 
-def _make_param(name: str, index: int) -> ParamSpec:
-    return ParamSpec(name=name, index=index, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+def _make_param(name: str, index: int) -> Param:
+    return Param(name=name, index=index, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
 
 def _make_add_invokable() -> AddInvokable:

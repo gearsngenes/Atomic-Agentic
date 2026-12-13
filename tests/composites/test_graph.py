@@ -9,7 +9,7 @@ import pytest
 
 from atomic_agentic.composites import Graph, Pipeline
 from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult
 from atomic_agentic.tools.base import Tool
 
@@ -169,7 +169,7 @@ class TestConstruction:
 
     def test_default_parameters_and_return_type(self) -> None:
         graph = build({"n": echo}, [], "n")
-        assert [(p.name, p.kind) for p in graph.parameters] == [("kwargs", ParamSpec.VAR_KEYWORD)]
+        assert [(p.name, p.kind) for p in graph.parameters] == [("kwargs", Param.VAR_KEYWORD)]
         assert graph.return_type == ("Any",)
 
     @pytest.mark.parametrize("returns", [None, "k", ["k"]])
@@ -181,7 +181,7 @@ class TestConstruction:
         assert graph.return_type == ("Any",)
 
     def test_explicit_parameters_are_used(self) -> None:
-        params = [ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("int",))]
+        params = [Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int",))]
         graph = build({"n": bump}, [], "n", parameters=params)
         assert [p.name for p in graph.parameters] == ["x"]
 
@@ -243,8 +243,8 @@ class TestSeeding:
 
     def test_named_parameter_collision_raises(self) -> None:
         params = [
-            ParamSpec(name="a", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("Any",)),
-            ParamSpec(name="rest", index=1, kind=ParamSpec.VAR_KEYWORD, type=("Any",)),
+            Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("Any",)),
+            Param(name="rest", index=1, kind=Param.VAR_KEYWORD, type=("Any",)),
         ]
         graph = build({"n": echo}, [], "n", parameters=params)
         with pytest.raises(TypeError, match="collide"):

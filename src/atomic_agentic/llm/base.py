@@ -17,7 +17,7 @@ from typing import (
 # ~~~Local Imports~~~
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..constants.core import NO_VAL
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..exceptions import LLMEngineError
 from ..models.results import (
     LLMModelData,
@@ -193,9 +193,9 @@ class LLMEngine(AtomicInvokable, ABC):
             name=name or type(self).__name__,
             description=description or "LLM Engine",
             parameters=[
-                ParamSpec(name="messages",
+                Param(name="messages",
                           index=0,
-                          kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                          kind=Param.POSITIONAL_OR_KEYWORD,
                           type="list[dict[str, str]]",
                           default=NO_VAL,
                           description=(
@@ -206,9 +206,9 @@ class LLMEngine(AtomicInvokable, ABC):
                               "At least one message must have role 'user'. "
                               "Content must not be blank."
                           )),
-                ParamSpec(name="output_structure",
+                Param(name="output_structure",
                           index=1,
-                          kind=ParamSpec.KEYWORD_ONLY,
+                          kind=Param.KEYWORD_ONLY,
                           type=("None", "dict[str, Any]"),
                           default=None,
                           description=(

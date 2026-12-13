@@ -98,11 +98,11 @@ PART_CONTENT_KEYS: tuple[str, ...] = (
 
 
 # =============================================================================
-# A2AProxyTool generic-mode ParamSpec descriptions
+# A2AProxyTool generic-mode Param descriptions
 # =============================================================================
 # Used by:
 # - tools/a2a_sdk.py: A2AProxyTool._build_tool_signature's generic-mode
-#   "parts"/"metadata" ParamSpecs
+#   "parts"/"metadata" Params
 #
 # Spelled out in full (every key, its type, when to set it) rather than a
 # terse one-liner -- this text is the only schema documentation an LLM

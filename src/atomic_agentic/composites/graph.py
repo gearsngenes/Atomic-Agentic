@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..models.results import GraphResult
 from ..adapters import to_tool
 from ..utils.binding import Binding, normalize_binding, slice_response
@@ -101,7 +101,7 @@ class Graph(AtomicInvokable):
         edges: list[tuple[str, str | AtomicInvokable | Callable[..., Any]]] | None = None,
         start: str | list[str] | None = None,
         *,
-        parameters: list[ParamSpec] | None = None,
+        parameters: list[Param] | None = None,
         returns: str | list[str] | None = None,
         max_traversal_depth: int = 50,
         collision_handling_order: list[str] | None = None,
@@ -146,7 +146,7 @@ class Graph(AtomicInvokable):
         # 4. base init
         if parameters is None:
             parameters = [
-                ParamSpec(name="kwargs", index=0, kind=ParamSpec.VAR_KEYWORD, type=("Any",))
+                Param(name="kwargs", index=0, kind=Param.VAR_KEYWORD, type=("Any",))
             ]
         super().__init__(
             name=name,
@@ -613,7 +613,7 @@ class Graph(AtomicInvokable):
         """Seed state from filtered inputs, flattening the ``**kwargs`` payload."""
         state = dict(inputs)
         varkw = next(
-            (p.name for p in self.parameters if p.kind == ParamSpec.VAR_KEYWORD), None
+            (p.name for p in self.parameters if p.kind == Param.VAR_KEYWORD), None
         )
         if varkw is not None and varkw in state:
             payload = state.pop(varkw)

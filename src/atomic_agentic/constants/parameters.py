@@ -1,4 +1,4 @@
-"""Parameter-kind vocabulary and ordering, shared by ``ParamSpec`` and its
+"""Parameter-kind vocabulary and ordering, shared by ``Param`` and its
 consumers.
 
 Lives in ``constants/`` rather than ``models/parameters.py`` so that
@@ -6,14 +6,14 @@ Lives in ``constants/`` rather than ``models/parameters.py`` so that
 directly alongside the vocabulary it orders. ``constants/`` sits *below*
 ``models/`` in the layered dependency topology
 (``{exceptions, constants} -> models -> utils -> core -> ...``), so a
-``models/``-owned ``ParamSpec`` could never be imported from here without a
+``models/``-owned ``Param`` could never be imported from here without a
 cycle -- the vocabulary has to live at this lower layer for both
-``ParamSpec`` and ``utils/parameters.py`` to share one real source of truth
+``Param`` and ``utils/parameters.py`` to share one real source of truth
 instead of ``utils/`` re-deriving it from ``models/`` each time.
 
-``ParamSpec.POSITIONAL_ONLY`` (and its four siblings, plus
-``ParamSpec._VALID_KINDS``) become read-only shims onto these same values --
-the public surface `ParamSpec.POSITIONAL_ONLY` etc. is unchanged for every
+``Param.POSITIONAL_ONLY`` (and its four siblings, plus
+``Param._VALID_KINDS``) become read-only shims onto these same values --
+the public surface `Param.POSITIONAL_ONLY` etc. is unchanged for every
 existing caller; only where the canonical definition lives moves.
 """
 from __future__ import annotations

@@ -9,7 +9,7 @@ import pytest
 from atomic_agentic.composites import Graph, Pipeline, Router
 from atomic_agentic.exceptions import ToolDefinitionError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import RouterResult
 from atomic_agentic.tools.base import Tool
 
@@ -136,8 +136,8 @@ class TestConstruction:
 
     def test_explicit_parameters_override_the_selectors(self) -> None:
         extra = [
-            ParamSpec(name="kind", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
-            ParamSpec(name="x", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
+            Param(name="kind", index=0, kind=Param.KEYWORD_ONLY, type=("Any",)),
+            Param(name="x", index=1, kind=Param.KEYWORD_ONLY, type=("Any",)),
         ]
         router = build(pick_kind_strict, {"a": left}, parameters=extra)
         assert router.parameters == extra

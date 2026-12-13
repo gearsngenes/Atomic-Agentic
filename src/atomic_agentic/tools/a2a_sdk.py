@@ -7,7 +7,7 @@ from ..a2a.a2a_client_hub import A2AClientHub
 from ..constants.a2a_sdk import GENERIC_METADATA_DESCRIPTION, GENERIC_PARTS_DESCRIPTION
 from ..constants.core import NO_VAL
 from ..exceptions import ToolInvocationError
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..models.results.tools import A2AProxyToolResult
 from ..utils.a2a import _dict_to_part, _part_to_dict
 from ..utils.core import validate_name
@@ -109,24 +109,24 @@ class A2AProxyTool(Tool):
     # ------------------------------------------------------------------ #
     # Signature Building (Template Method)
     # ------------------------------------------------------------------ #
-    def _build_tool_signature(self) -> tuple[list[ParamSpec], tuple[str, ...]]:
+    def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
         if self._remote_name is not None:
             return list(self._skill_metadata.params), self._skill_metadata.return_type
 
         return (
             [
-                ParamSpec(
+                Param(
                     name="parts",
                     index=0,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type=("list",),
                     default=NO_VAL,
                     description=GENERIC_PARTS_DESCRIPTION,
                 ),
-                ParamSpec(
+                Param(
                     name="metadata",
                     index=1,
-                    kind=ParamSpec.KEYWORD_ONLY,
+                    kind=Param.KEYWORD_ONLY,
                     type=("dict", "NoneType"),
                     default=None,
                     description=GENERIC_METADATA_DESCRIPTION,

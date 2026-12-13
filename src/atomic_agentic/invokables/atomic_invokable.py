@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Iterable, Mapping, Dict
 import logging
 
 from ..constants.core import DEFAULT_LOG_LEVEL, NO_VAL
-from ..models.parameters import ParamSpec, normalize_type_tuple
+from ..models.parameters import Param, normalize_type_tuple
 from ..utils.core import normalize_name_key, validate_name
 from ..utils.parameters import _validate_parameter_order
 from ..models.results import AtomicResult
@@ -15,7 +15,7 @@ from ..models.results import AtomicResult
 
 logger = logging.getLogger(__name__)
 
-# Deprecated aliases removed in v2: use `ParamSpec` and the `parameters` property.
+# Deprecated aliases removed in v2: use `Param` and the `parameters` property.
 
 
 class AtomicInvokable(ABC):
@@ -31,15 +31,15 @@ class AtomicInvokable(ABC):
     - **interface**: ``invoke(inputs: Mapping[str, Any])`` and its async twin,
       returning an ``AtomicResult``-family successful-invocation envelope.
     - **parameters & return type**: declared at construction time as concrete
-      `parameters: list[ParamSpec]` and `return_type` (a sorted, deduplicated
-      tuple of type strings, like ``ParamSpec.type``).
+      `parameters: list[Param]` and `return_type` (a sorted, deduplicated
+      tuple of type strings, like ``Param.type``).
     - **metadata serialization**: default ``to_dict()`` implementation for
       persisting metadata.
 
     Parameters and Schema
     ---------------------
-    Parameters are declared as a list of ``ParamSpec`` objects at construction time.
-    Each ``ParamSpec`` is self-sufficient and contains:
+    Parameters are declared as a list of ``Param`` objects at construction time.
+    Each ``Param`` is self-sufficient and contains:
 
       - ``name`` (str): parameter name; must be a valid Python identifier
       - ``index`` (int): position in the parameter sequence (0-based)
@@ -104,7 +104,7 @@ class AtomicInvokable(ABC):
       ``signature`` property for logging and UIs.
     - **Backward Compatibility**: Legacy aliases (previously ``ParameterMap``,
       ``ArgumentMap``, and ``ArgSpec``) have been removed in v2; prefer
-      ``ParamSpec`` and the `parameters` property on invokable instances.
+      ``Param`` and the `parameters` property on invokable instances.
     """
 
     result_cls: ClassVar[type[AtomicResult]] = AtomicResult
@@ -114,7 +114,7 @@ class AtomicInvokable(ABC):
         *,
         name: str,
         description: str,
-        parameters: list[ParamSpec],
+        parameters: list[Param],
         return_type: str | tuple[str, ...] | list[str] | set[str] | frozenset[str],
     ) -> None:
         self._name = validate_name(name, "name")
@@ -124,11 +124,11 @@ class AtomicInvokable(ABC):
         # Validate parameters
         if not isinstance(parameters, list):
             raise TypeError(
-                f"{type(self).__name__}: parameters must be a list[ParamSpec], got {type(parameters)!r}"
+                f"{type(self).__name__}: parameters must be a list[Param], got {type(parameters)!r}"
             )
-        if not all(isinstance(p, ParamSpec) for p in parameters):
+        if not all(isinstance(p, Param) for p in parameters):
             raise TypeError(
-                f"{type(self).__name__}: all parameters must be ParamSpec instances"
+                f"{type(self).__name__}: all parameters must be Param instances"
             )
 
         # Validate parameter names are unique and valid
@@ -155,7 +155,7 @@ class AtomicInvokable(ABC):
         # Validate parameter ordering (will raise SchemaError if invalid)
         _validate_parameter_order(parameters)
 
-        self._parameters: list[ParamSpec] = list(parameters)
+        self._parameters: list[Param] = list(parameters)
         self._return_type: tuple[str, ...] = normalize_type_tuple(
             return_type, label=f"{type(self).__name__}: return_type"
         )
@@ -241,10 +241,10 @@ class AtomicInvokable(ABC):
     # Parameters and return type (primary API)
     # ---------------------------------------------------------------- #
     @property
-    def parameters(self) -> list[ParamSpec]:
-        """Primary parameter specification as an ordered list of ParamSpec objects.
+    def parameters(self) -> list[Param]:
+        """Primary parameter specification as an ordered list of Param objects.
 
-        Returns a list of ``ParamSpec`` in signature order. The list is copied
+        Returns a list of ``Param`` in signature order. The list is copied
         to prevent external mutation.
         """
         return list(self._parameters)
@@ -252,12 +252,12 @@ class AtomicInvokable(ABC):
     @property
     def has_varargs(self) -> bool:
         """Whether this invokable accepts variable positional arguments (*args)."""
-        return any(p.kind == ParamSpec.VAR_POSITIONAL for p in self._parameters)
+        return any(p.kind == Param.VAR_POSITIONAL for p in self._parameters)
 
     @property
     def has_varkwargs(self) -> bool:
         """Whether this invokable accepts variable keyword arguments (**kwargs)."""
-        return any(p.kind == ParamSpec.VAR_KEYWORD for p in self._parameters)
+        return any(p.kind == Param.VAR_KEYWORD for p in self._parameters)
 
     @property
     def return_type(self) -> tuple[str, ...]:
@@ -268,8 +268,8 @@ class AtomicInvokable(ABC):
     # Secondary Access compatibility properties
     # ---------------------------------------------------------------- #
     @property
-    def parameters_map(self) -> dict[str, ParamSpec]:
-        """Secondary access: parameters as a dict mapping name -> ParamSpec.
+    def parameters_map(self) -> dict[str, Param]:
+        """Secondary access: parameters as a dict mapping name -> Param.
 
         Prefer ``parameters`` for ordered list access.
         """
@@ -305,7 +305,7 @@ class AtomicInvokable(ABC):
             )
         variadic = [
             name for name in defaults
-            if specs[name].kind in (ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD)
+            if specs[name].kind in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
         ]
         if variadic:
             raise ValueError(
@@ -344,7 +344,7 @@ class AtomicInvokable(ABC):
         no_default = [
             name for name in names
             if name in specs
-            and specs[name].kind not in (ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD)
+            and specs[name].kind not in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
             and specs[name].default is NO_VAL
         ]
         if no_default:
@@ -383,24 +383,24 @@ class AtomicInvokable(ABC):
             if spec.default is not NO_VAL:
                 default_marker = f" = {spec.default!r}"
 
-            if spec.kind == ParamSpec.POSITIONAL_ONLY:
+            if spec.kind == Param.POSITIONAL_ONLY:
                 emitted_positional_only = True
             elif emitted_positional_only:
                 params.append("/")
                 emitted_positional_only = False
 
             if (
-                spec.kind == ParamSpec.KEYWORD_ONLY
+                spec.kind == Param.KEYWORD_ONLY
                 and not seen_var_positional
                 and not emitted_keyword_only_marker
             ):
                 params.append("*")
                 emitted_keyword_only_marker = True
 
-            if spec.kind == ParamSpec.VAR_POSITIONAL:
+            if spec.kind == Param.VAR_POSITIONAL:
                 seen_var_positional = True
                 params.append(f"*{spec.name}: {ptype}{default_marker}")
-            elif spec.kind == ParamSpec.VAR_KEYWORD:
+            elif spec.kind == Param.VAR_KEYWORD:
                 params.append(f"**{spec.name}: {ptype}{default_marker}")
             else:
                 params.append(f"{spec.name}: {ptype}{default_marker}")
@@ -501,15 +501,15 @@ class AtomicInvokable(ABC):
         inputs = normalized
 
         parameters = self.parameters
-        param_specs = {param.name: param for param in parameters}
-        param_names = set(param_specs)
+        params_by_name = {param.name: param for param in parameters}
+        param_names = set(params_by_name)
 
         vararg_spec = next(
-            (param for param in parameters if param.kind == ParamSpec.VAR_POSITIONAL),
+            (param for param in parameters if param.kind == Param.VAR_POSITIONAL),
             None,
         )
         varkwarg_spec = next(
-            (param for param in parameters if param.kind == ParamSpec.VAR_KEYWORD),
+            (param for param in parameters if param.kind == Param.VAR_KEYWORD),
             None,
         )
 
@@ -524,7 +524,7 @@ class AtomicInvokable(ABC):
 
         # inject defaults for absent non-variadic params
         for param in parameters:
-            if param.kind in {ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD}:
+            if param.kind in {Param.VAR_POSITIONAL, Param.VAR_KEYWORD}:
                 continue
             if param.name not in filtered and param.default is not NO_VAL:
                 filtered[param.name] = param.default
@@ -689,30 +689,30 @@ class AtomicInvokable(ABC):
             param
             for param in parameters
             if param.kind in {
-                ParamSpec.POSITIONAL_ONLY,
-                ParamSpec.POSITIONAL_OR_KEYWORD,
+                Param.POSITIONAL_ONLY,
+                Param.POSITIONAL_OR_KEYWORD,
             }
         ]
         positional_only_names = {
             param.name
             for param in parameters
-            if param.kind == ParamSpec.POSITIONAL_ONLY
+            if param.kind == Param.POSITIONAL_ONLY
         }
         keyword_bindable_names = {
             param.name
             for param in parameters
             if param.kind in {
-                ParamSpec.POSITIONAL_OR_KEYWORD,
-                ParamSpec.KEYWORD_ONLY,
+                Param.POSITIONAL_OR_KEYWORD,
+                Param.KEYWORD_ONLY,
             }
         }
 
         vararg_spec = next(
-            (param for param in parameters if param.kind == ParamSpec.VAR_POSITIONAL),
+            (param for param in parameters if param.kind == Param.VAR_POSITIONAL),
             None,
         )
         varkwarg_spec = next(
-            (param for param in parameters if param.kind == ParamSpec.VAR_KEYWORD),
+            (param for param in parameters if param.kind == Param.VAR_KEYWORD),
             None,
         )
 
@@ -794,7 +794,7 @@ class AtomicInvokable(ABC):
         parameters = self.parameters
 
         vararg_spec = next(
-            (param for param in parameters if param.kind == ParamSpec.VAR_POSITIONAL),
+            (param for param in parameters if param.kind == Param.VAR_POSITIONAL),
             None,
         )
         has_explicit_varargs = (
@@ -806,7 +806,7 @@ class AtomicInvokable(ABC):
         missing: list[str] = []
 
         for param in parameters:
-            if param.kind == ParamSpec.POSITIONAL_ONLY:
+            if param.kind == Param.POSITIONAL_ONLY:
                 if param.name in data:
                     args.append(data[param.name])
                 elif param.default is not NO_VAL:
@@ -815,7 +815,7 @@ class AtomicInvokable(ABC):
                     missing.append(param.name)
                 continue
 
-            if param.kind == ParamSpec.POSITIONAL_OR_KEYWORD:
+            if param.kind == Param.POSITIONAL_OR_KEYWORD:
                 if param.name in data:
                     value = data[param.name]
                 elif param.default is not NO_VAL:
@@ -830,7 +830,7 @@ class AtomicInvokable(ABC):
                     kwargs[param.name] = value
                 continue
 
-            if param.kind == ParamSpec.VAR_POSITIONAL:
+            if param.kind == Param.VAR_POSITIONAL:
                 if param.name not in data:
                     continue
 
@@ -844,7 +844,7 @@ class AtomicInvokable(ABC):
                 args.extend(value)
                 continue
 
-            if param.kind == ParamSpec.KEYWORD_ONLY:
+            if param.kind == Param.KEYWORD_ONLY:
                 if param.name in data:
                     kwargs[param.name] = data[param.name]
                 elif param.default is not NO_VAL:
@@ -853,7 +853,7 @@ class AtomicInvokable(ABC):
                     missing.append(param.name)
                 continue
 
-            if param.kind == ParamSpec.VAR_KEYWORD:
+            if param.kind == Param.VAR_KEYWORD:
                 if param.name not in data:
                     continue
 

@@ -23,7 +23,7 @@ from atomic_agentic.exceptions import (
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
@@ -70,8 +70,8 @@ def _a2a_sdk_skill_metadata(*, remote_name: str) -> A2AtomicSkillMetadata:
         description=f"Remote skill {remote_name}.",
         extra_description="",
         params=(
-            ParamSpec(name="a", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int"),
-            ParamSpec(name="b", index=1, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int"),
+            Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
+            Param(name="b", index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
         ),
         return_type="int",
     )

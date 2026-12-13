@@ -2,7 +2,7 @@ from __future__ import annotations
 import ast
 import re
 from typing import Any
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 
 # =============================================================================
 # Agent conversation storage
@@ -133,8 +133,8 @@ SELF_ASK_FINAL_SCHEMA_TEMPLATE: dict[str, Any] = {
 # The per-invocation runtime-variables channel. ``description`` is None on
 # purpose: any declaration of this name must be ``semantically_identical`` to
 # this spec, and that comparison includes descriptions.
-RUNTIME_PARAM: ParamSpec = ParamSpec(
-    name="runtime_context", index=0, kind=ParamSpec.VAR_KEYWORD,
+RUNTIME_PARAM: Param = Param(
+    name="runtime_context", index=0, kind=Param.VAR_KEYWORD,
     type=("Any",),
 )
 

@@ -9,7 +9,7 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.exceptions import A2AProxyError, MCPToolError, ToolDefinitionError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
@@ -53,11 +53,11 @@ def make_param(
     name: str,
     index: int,
     *,
-    kind: str = ParamSpec.POSITIONAL_OR_KEYWORD,
+    kind: str = Param.POSITIONAL_OR_KEYWORD,
     type_: str = "Any",
     default: Any = NO_VAL,
-) -> ParamSpec:
-    return ParamSpec(
+) -> Param:
+    return Param(
         name=name,
         index=index,
         kind=kind,
@@ -97,7 +97,7 @@ def mcp_metadata(
     return {
         "description": description,
         "parameters": [
-            make_param("query", 0, kind=ParamSpec.KEYWORD_ONLY, type_="str"),
+            make_param("query", 0, kind=Param.KEYWORD_ONLY, type_="str"),
         ],
         "return_type": "str",
         "extraction_mode": extraction_mode,

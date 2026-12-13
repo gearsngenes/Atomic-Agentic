@@ -11,7 +11,7 @@ from atomic_agentic.exceptions import AgentError, ToolDefinitionError, ToolInvoc
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 
@@ -310,10 +310,10 @@ class TestBasicAgentSchemaComposition:
             name="t",
             description="d",
             parameters=[
-                ParamSpec(
+                Param(
                     name="persona",
                     index=0,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type="Any",
                     default="a helper",
                 )
@@ -329,7 +329,7 @@ class TestBasicAgentSchemaComposition:
         agent = make_basic_agent(instructions=config)
 
         persona_param = next(p for p in agent.parameters if p.name == "persona")
-        assert persona_param.kind == ParamSpec.POSITIONAL_OR_KEYWORD
+        assert persona_param.kind == Param.POSITIONAL_OR_KEYWORD
 
     def test_pre_invoke_keyword_only_declaration_wins_reconciliation(self) -> None:
         def custom_pre(*, persona: str) -> str:
@@ -339,7 +339,7 @@ class TestBasicAgentSchemaComposition:
         agent = make_basic_agent(instructions=config, pre_invoke=custom_pre)
 
         persona_param = next(p for p in agent.parameters if p.name == "persona")
-        assert persona_param.kind == ParamSpec.KEYWORD_ONLY
+        assert persona_param.kind == Param.KEYWORD_ONLY
 
     def test_placeholder_can_be_passed_by_keyword_through_call(self) -> None:
         engine = FakeLLMEngine(response_fn=echo_latest_user())
@@ -359,7 +359,7 @@ class TestBasicAgentSchemaComposition:
             name="t",
             description="d",
             parameters=[
-                ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int")
+                Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")
             ],
         )
         with pytest.raises(AgentError):
@@ -433,10 +433,10 @@ class TestBasicAgentInvoke:
             name="t",
             description="d",
             parameters=[
-                ParamSpec(
+                Param(
                     name="persona",
                     index=0,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type="Any",
                     default="a helper",
                 )

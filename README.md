@@ -658,7 +658,7 @@ dependency hierarchy — no back-edges:
 | Layer | Packages | What lives here |
 |---|---|---|
 | Base | `exceptions/`, `constants/` | Exception classes and pure literals/sentinels; zero dependencies |
-| Data | `models/` | Dataclasses: `ParamSpec`, runtime records, result envelopes |
+| Data | `models/` | Dataclasses: `Param`, runtime records, result envelopes |
 | Functions | `utils/` | Pure functions: async bridging, parameter ops, MCP and agent helpers |
 | Contract | `invokables/` | Shared invocation contract: `AtomicInvokable` |
 | Domain | `agents/`, `tools/`, `composites/`, `llm/`, `mcp/`, `a2a/` | Behavior implementations |

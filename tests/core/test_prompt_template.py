@@ -9,9 +9,9 @@ import pytest
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.exceptions import SchemaError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 
-POK = ParamSpec.POSITIONAL_OR_KEYWORD
+POK = Param.POSITIONAL_OR_KEYWORD
 
 
 def make(template: str, parameters=None, description: str = "d") -> PromptTemplate:
@@ -91,8 +91,8 @@ class TestExplicitParameters:
         assert [p.name for p in tpl.parameters] == ["c", "a", "b"]
         assert [p.index for p in tpl.parameters] == [0, 1, 2]
 
-    def test_str_and_paramspec_entries_mix(self) -> None:
-        spec = ParamSpec(name="b", index=0, kind=POK, type="int", default=3)
+    def test_str_and_param_entries_mix(self) -> None:
+        spec = Param(name="b", index=0, kind=POK, type="int", default=3)
         tpl = make("{a} {b}", parameters=["a", spec])
 
         assert [p.name for p in tpl.parameters] == ["a", "b"]
@@ -100,11 +100,11 @@ class TestExplicitParameters:
         assert tpl.parameters[0].type == ("Any",)
         assert tpl.parameters[1].default == 3
 
-    def test_paramspec_kept_and_reindexed(self) -> None:
-        spec = ParamSpec(
+    def test_param_kept_and_reindexed(self) -> None:
+        spec = Param(
             name="b",
             index=7,
-            kind=ParamSpec.KEYWORD_ONLY,
+            kind=Param.KEYWORD_ONLY,
             type="int",
             default=5,
             description="the b value",
@@ -113,7 +113,7 @@ class TestExplicitParameters:
         b = tpl.parameters[1]
 
         assert b.index == 1
-        assert b.kind == ParamSpec.KEYWORD_ONLY
+        assert b.kind == Param.KEYWORD_ONLY
         assert b.type == ("int",)
         assert b.default == 5
         assert b.description == "the b value"
@@ -131,10 +131,10 @@ class TestExplicitParameters:
         assert tpl.invoke({}).result == "{a} and {b}"
 
     def test_positional_only_entry_renders_by_keyword(self) -> None:
-        spec = ParamSpec(name="a", index=0, kind=ParamSpec.POSITIONAL_ONLY, type="str")
+        spec = Param(name="a", index=0, kind=Param.POSITIONAL_ONLY, type="str")
         tpl = make("Hi {a}.", parameters=[spec])
 
-        assert tpl.parameters[0].kind == ParamSpec.POSITIONAL_ONLY
+        assert tpl.parameters[0].kind == Param.POSITIONAL_ONLY
         assert tpl.invoke({"a": "there"}).result == "Hi there."
 
     def test_tuple_is_accepted(self) -> None:
@@ -165,13 +165,13 @@ class TestConstructionErrors:
         with pytest.raises(TypeError):
             make("{a}", parameters={"a"})  # type: ignore[arg-type]
 
-    def test_entry_neither_str_nor_paramspec_raises(self) -> None:
+    def test_entry_neither_str_nor_param_raises(self) -> None:
         with pytest.raises(TypeError):
             make("{a}", parameters=[1])  # type: ignore[list-item]
 
-    @pytest.mark.parametrize("kind", [ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD])
-    def test_variadic_paramspec_raises(self, kind: str) -> None:
-        spec = ParamSpec(name="a", index=0, kind=kind, type="Any")
+    @pytest.mark.parametrize("kind", [Param.VAR_POSITIONAL, Param.VAR_KEYWORD])
+    def test_variadic_param_raises(self, kind: str) -> None:
+        spec = Param(name="a", index=0, kind=kind, type="Any")
 
         with pytest.raises(ValueError, match="variadic"):
             make("{a}", parameters=[spec])
@@ -189,7 +189,7 @@ class TestConstructionErrors:
             make("{a}", parameters=["a", "a"])
 
     def test_defaulted_entry_before_required_raises(self) -> None:
-        spec = ParamSpec(name="a", index=0, kind=POK, type="str", default="x")
+        spec = Param(name="a", index=0, kind=POK, type="str", default="x")
 
         with pytest.raises(SchemaError):
             make("{a} {b}", parameters=[spec, "b"])
@@ -213,13 +213,13 @@ class TestInvocation:
         assert result == "You are a Python expert in data science."
 
     def test_default_fills_when_absent(self) -> None:
-        spec = ParamSpec(name="language", index=0, kind=POK, type="str", default="English")
+        spec = Param(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
 
         assert tpl.invoke({}).result == "Respond in English."
 
     def test_caller_overrides_default(self) -> None:
-        spec = ParamSpec(name="language", index=0, kind=POK, type="str", default="English")
+        spec = Param(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
 
         assert tpl.invoke({"language": "French"}).result == "Respond in French."
@@ -272,7 +272,7 @@ class TestInvocation:
         assert tpl.invoke({}).result == "you are an expert on the history of the { character"
 
     def test_daisy_chain_deferred_field_via_placeholder_shaped_default(self) -> None:
-        spec = ParamSpec(
+        spec = Param(
             name="reasoning_trace",
             index=0,
             kind=POK,
@@ -314,7 +314,7 @@ class TestToDict:
         assert d["return_type"] == ["str"]
 
     def test_default_included_only_for_optional_params(self) -> None:
-        spec = ParamSpec(name="language", index=0, kind=POK, type="str", default="English")
+        spec = Param(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
         assert tpl.to_dict()["parameters"][0]["default"] == "English"
 

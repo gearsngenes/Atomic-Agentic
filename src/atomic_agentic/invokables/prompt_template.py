@@ -6,7 +6,7 @@ import dataclasses
 from collections.abc import Sequence
 from typing import Any
 
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..utils.core import normalize_name_key
 from ..utils.parameters import _normalize_prompt_template
 from .atomic_invokable import AtomicInvokable
@@ -25,7 +25,7 @@ class PromptTemplate(AtomicInvokable):
 
     ``parameters=None`` discovers every placeholder as a ``POSITIONAL_OR_KEYWORD``
     parameter of type ``Any``. An explicit list is exclusive: its order is the
-    signature order, entries are names (``str``) or full ``ParamSpec`` objects,
+    signature order, entries are names (``str``) or full ``Param`` objects,
     and placeholders that are not listed are escaped into literal text. An empty
     list declares no parameters, so every placeholder renders literally.
 
@@ -39,13 +39,13 @@ class PromptTemplate(AtomicInvokable):
         template: str,
         name: str,
         description: str,
-        parameters: Sequence[str | ParamSpec] | None = None,
+        parameters: Sequence[str | Param] | None = None,
     ) -> None:
         """
         1. Validate ``template`` (``str``, not blank) and ``parameters`` shape.
         2. Normalize the template, escaping unlisted placeholders when
            ``parameters`` is given.
-        3. Build the ``ParamSpec`` list (discovered, or the explicit entries
+        3. Build the ``Param`` list (discovered, or the explicit entries
            re-indexed to their list position); an unknown listed name raises.
         4. Defer duplicate-name and ordering checks to ``AtomicInvokable``.
         """
@@ -63,14 +63,14 @@ class PromptTemplate(AtomicInvokable):
                     f"got {type(parameters).__name__}"
                 )
             for entry in parameters:
-                if not isinstance(entry, (str, ParamSpec)):
+                if not isinstance(entry, (str, Param)):
                     raise TypeError(
                         f"PromptTemplate parameters entries must be str or "
-                        f"ParamSpec, got {type(entry).__name__}"
+                        f"Param, got {type(entry).__name__}"
                     )
-                if isinstance(entry, ParamSpec) and entry.kind in (
-                    ParamSpec.VAR_POSITIONAL,
-                    ParamSpec.VAR_KEYWORD,
+                if isinstance(entry, Param) and entry.kind in (
+                    Param.VAR_POSITIONAL,
+                    Param.VAR_KEYWORD,
                 ):
                     raise ValueError(
                         f"PromptTemplate parameter {entry.name!r} must not be "
@@ -88,11 +88,11 @@ class PromptTemplate(AtomicInvokable):
         )
 
         # 3. Build parameters
-        def default_spec(param_name: str, index: int) -> ParamSpec:
-            return ParamSpec(
+        def default_spec(param_name: str, index: int) -> Param:
+            return Param(
                 name=param_name,
                 index=index,
-                kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                kind=Param.POSITIONAL_OR_KEYWORD,
                 type="Any",
             )
 

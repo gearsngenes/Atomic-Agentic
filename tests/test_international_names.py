@@ -17,7 +17,7 @@ from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.composites.pipeline import Pipeline
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
 
 from .fake_engines import FakeLLMEngine
@@ -96,7 +96,7 @@ class TestReAct:
 
 class _Echo(AtomicInvokable):
     def __init__(self) -> None:
-        spec = ParamSpec(name=DEC, index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int")
+        spec = Param(name=DEC, index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")
         super().__init__(name="echo", description=".", parameters=[spec], return_type="int")
 
     def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -138,7 +138,7 @@ class TestKeywordsStillRejected:
 
     def test_keyword_parameter_name(self) -> None:
         with pytest.raises(ValueError, match="keyword"):
-            ParamSpec(name="class", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+            Param(name="class", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
     def test_keyword_context_variable(self) -> None:
         agent = _planact(["__result__ = 1"])

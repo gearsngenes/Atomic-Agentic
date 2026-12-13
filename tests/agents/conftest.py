@@ -13,7 +13,7 @@ from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
 from atomic_agentic.agents.sandbox import Sandbox
@@ -22,21 +22,21 @@ from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, T
 from ..fake_engines import FakeLLMEngine
 
 
-def param_source(name: str, params: list[str | ParamSpec]) -> AtomicInvokable:
+def param_source(name: str, params: list[str | Param]) -> AtomicInvokable:
     """A parameter source (an invokable whose declared parameters join an
     agent's signature) named ``name``, for tests that override
     ``_extra_parameter_sources``.
 
-    ``params`` holds names and/or ``ParamSpec`` objects. Returns a
+    ``params`` holds names and/or ``Param`` objects. Returns a
     ``PromptTemplate`` whose template is one ``{n}`` placeholder per name. A
-    variadic ``ParamSpec`` is not allowed in a ``PromptTemplate``, so then a
+    variadic ``Param`` is not allowed in a ``PromptTemplate``, so then a
     ``Tool`` over a generated function with that signature is returned (names
     and kinds only; the types are not carried over).
     """
     names = [p if isinstance(p, str) else p.name for p in params]
     if not any(
-        isinstance(p, ParamSpec)
-        and p.kind in (ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD)
+        isinstance(p, Param)
+        and p.kind in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
         for p in params
     ):
         return PromptTemplate(
@@ -50,13 +50,13 @@ def param_source(name: str, params: list[str | ParamSpec]) -> AtomicInvokable:
     for p in params:
         if isinstance(p, str):
             pieces.append(p)
-        elif p.kind == ParamSpec.VAR_POSITIONAL:
+        elif p.kind == Param.VAR_POSITIONAL:
             pieces.append(f"*{p.name}")
             keyword_only_open = True
-        elif p.kind == ParamSpec.VAR_KEYWORD:
+        elif p.kind == Param.VAR_KEYWORD:
             pieces.append(f"**{p.name}")
         else:
-            if p.kind == ParamSpec.KEYWORD_ONLY and not keyword_only_open:
+            if p.kind == Param.KEYWORD_ONLY and not keyword_only_open:
                 pieces.append("*")
                 keyword_only_open = True
             pieces.append(p.name)

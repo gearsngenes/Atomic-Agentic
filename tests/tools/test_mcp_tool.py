@@ -6,7 +6,7 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.exceptions import MCPToolError, ToolInvocationError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.tools.mcp import MCPProxyTool
@@ -17,10 +17,10 @@ def param(
     name: str,
     index: int,
     *,
-    kind: str = ParamSpec.KEYWORD_ONLY,
+    kind: str = Param.KEYWORD_ONLY,
     type_: str = "Any",
     default: Any = None,
-) -> ParamSpec:
+) -> Param:
     kwargs: dict[str, Any] = {
         "name": name,
         "index": index,
@@ -29,7 +29,7 @@ def param(
     }
     if default is not None:
         kwargs["default"] = default
-    return ParamSpec(**kwargs)
+    return Param(**kwargs)
 
 
 def search_metadata(
@@ -176,8 +176,8 @@ class TestMCPProxyToolSignatureAndMetadata:
         tool = make_tool()
 
         assert [(p.name, p.kind, p.type, p.default) for p in tool.parameters] == [
-            ("query", ParamSpec.KEYWORD_ONLY, ("str",), NO_VAL),
-            ("top_k", ParamSpec.KEYWORD_ONLY, ("int",), 5),
+            ("query", Param.KEYWORD_ONLY, ("str",), NO_VAL),
+            ("top_k", Param.KEYWORD_ONLY, ("int",), 5),
         ]
         assert tool.return_type == ("str",)
 
@@ -215,12 +215,12 @@ class TestMCPProxyToolSignatureAndMetadata:
             tools={
                 "search": {
                     **search_metadata(),
-                    "parameters": [{"not": "ParamSpec"}],
+                    "parameters": [{"not": "Param"}],
                 }
             }
         )
 
-        with pytest.raises(TypeError, match="list\\[ParamSpec\\]"):
+        with pytest.raises(TypeError, match="list\\[Param\\]"):
             make_tool(hub=hub)
 
     def test_invalid_metadata_return_type_raises(self) -> None:

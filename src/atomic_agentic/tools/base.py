@@ -13,7 +13,7 @@ from typing import (
 
 from ..exceptions import ToolDefinitionError, ToolInvocationError
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..utils.core import run_coro_sync
 from ..utils.parameters import extract_io
 from ..models.results.tools import ToolResult
@@ -51,9 +51,9 @@ class Tool(AtomicInvokable):
     Schema
     ------
     The parameter schema is exposed via :attr:`parameters` as an ordered list of
-    :class:`ParamSpec` objects.
+    :class:`Param` objects.
 
-    Each :class:`ParamSpec` is self-sufficient, containing:
+    Each :class:`Param` is self-sufficient, containing:
 
     - ``name``: parameter name
     - ``index``: parameter position
@@ -188,7 +188,7 @@ class Tool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     # Signature Building (Template Method)
     # ------------------------------------------------------------------ #
-    def _build_tool_signature(self) -> tuple[list[ParamSpec], tuple[str, ...]]:
+    def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
         """Build this Tool's parameter and return schema.
 
         An ``AtomicInvokable`` contributes its own declared ``parameters``
@@ -201,7 +201,7 @@ class Tool(AtomicInvokable):
 
         Returns
         -------
-        tuple[list[ParamSpec], tuple[str, ...]]
+        tuple[list[Param], tuple[str, ...]]
             Ordered parameter specs and the return type tuple.
         """
         if isinstance(self._function, AtomicInvokable):

@@ -22,7 +22,7 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.a2a_sdk import SKILL_ROUTING_KEY
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.conversations import Conversation
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import normalize_name_key
 
@@ -53,8 +53,8 @@ class TestFilterInputs:
         spec_kwargs: dict[str, Any] = {}
         if default is not None:
             spec_kwargs["default"] = default
-        spec = ParamSpec(
-            name=COMP, index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any", **spec_kwargs
+        spec = Param(
+            name=COMP, index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", **spec_kwargs
         )
         return PromptTemplate("{" + COMP + "}", name="t", description=".", parameters=[spec])
 

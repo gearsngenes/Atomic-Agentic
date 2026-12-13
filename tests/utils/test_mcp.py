@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.utils.mcp import (
     _build_mcp_tool_metadata,
@@ -197,9 +197,9 @@ class TestBuildMcpToolMetadata:
 
         params = metadata["parameters"]
         assert [(p.name, p.kind, p.type, p.default, p.description) for p in params] == [
-            ("query", ParamSpec.POSITIONAL_OR_KEYWORD, ("str",), NO_VAL, "The search query."),
-            ("top_k", ParamSpec.POSITIONAL_OR_KEYWORD, ("int",), 5, None),
-            ("debug", ParamSpec.POSITIONAL_OR_KEYWORD, ("bool",), None, None),
+            ("query", Param.POSITIONAL_OR_KEYWORD, ("str",), NO_VAL, "The search query."),
+            ("top_k", Param.POSITIONAL_OR_KEYWORD, ("int",), 5, None),
+            ("debug", Param.POSITIONAL_OR_KEYWORD, ("bool",), None, None),
         ]
 
 

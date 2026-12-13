@@ -20,7 +20,7 @@ from ..exceptions import (
     AgentInvocationError,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..llm.base import LLMEngine
 from ..models.results import AgentResult
 from ..adapters import to_tool
@@ -282,7 +282,7 @@ class Agent(AtomicInvokable, ABC):
         for tool, label in checked:
             for p in () if tool is None else tool.parameters:
                 if (
-                    p.kind == ParamSpec.VAR_KEYWORD or p.name == RUNTIME_PARAM.name
+                    p.kind == Param.VAR_KEYWORD or p.name == RUNTIME_PARAM.name
                 ) and not semantically_identical(p, RUNTIME_PARAM):
                     raise AgentError(
                         f"Agent.{label} parameter {p.name!r} (kind={p.kind!r}, "
@@ -351,7 +351,7 @@ class Agent(AtomicInvokable, ABC):
         # Input sources must be names the constructed agent accepts.
         accepted = {
             p.name for p in agent_parameters
-            if p.kind not in (ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD)
+            if p.kind not in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
         }
         unknown = sorted(set(inputs_binding) - accepted)
         if unknown:

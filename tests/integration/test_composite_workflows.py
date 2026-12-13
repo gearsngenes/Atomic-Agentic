@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.composites import Graph, Pipeline, Router
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult, RouterResult
 from atomic_agentic.tools.base import Tool
 
@@ -19,9 +19,9 @@ def make_step(function: Callable[..., Any], *, name: str) -> Tool:
     return Tool(function=function, name=name, description=f"Integration step {name}.")
 
 
-def kw_params(*names: str) -> list[ParamSpec]:
+def kw_params(*names: str) -> list[Param]:
     return [
-        ParamSpec(name=n, index=i, kind=ParamSpec.KEYWORD_ONLY, type=("Any",))
+        Param(name=n, index=i, kind=Param.KEYWORD_ONLY, type=("Any",))
         for i, n in enumerate(names)
     ]
 
