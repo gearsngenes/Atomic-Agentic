@@ -39,6 +39,13 @@ from ..agents.conftest import make_stub_tool_agent
 
 
 class TestDictToPart:
+    def test_bare_str_is_a_text_part(self) -> None:
+        assert _dict_to_part("hello").text == "hello"
+
+    def test_non_str_non_mapping_raises(self) -> None:
+        with pytest.raises(TypeError, match="str or a Mapping"):
+            _dict_to_part(42)  # type: ignore[arg-type]
+
     def test_text(self) -> None:
         part = _dict_to_part({"text": "hello"})
         assert part.text == "hello"
@@ -439,6 +446,16 @@ class TestGenericMode:
             result = tool.invoke({"parts": [{"text": "hi"}], "metadata": {"session": "abc"}})
             echoed = next(v for v in result.result["parts"] if v["data"] is not None)
             assert echoed["data"] == {"received_metadata": {"session": "abc"}}
+        finally:
+            hub.close()
+
+    def test_bare_str_item_and_result_shape(self, echo_fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
+        try:
+            result = A2AProxyTool(hub).invoke({"parts": ["plain text"]})
+            assert set(result.result) == {"parts", "task_id", "context_id", "state"}
+            assert result.result["parts"][0]["text"] == "plain text"
+            assert result.result["state"] is None
         finally:
             hub.close()
 

@@ -10,7 +10,8 @@ vs. generic (send-parts) mode, against two separately-run servers:
 - a2a_sdk_foreign_host_server.py (port 9001): a plain a2a-sdk agent with no
   Atomic-Agentic extension at all. Not invokable -- there is no skill to
   bind to -- so it is only reachable through generic mode's fixed
-  (parts, metadata) signature.
+  (parts, metadata, context_id, task_id) signature; the result is a dict
+  with the reply parts plus task id, context id and state.
 
 Start both servers first, each in its own terminal:
     python a2a_sdk_atomic_host_server.py

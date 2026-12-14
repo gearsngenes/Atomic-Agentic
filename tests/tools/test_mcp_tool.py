@@ -262,6 +262,18 @@ class TestMCPProxyToolInvocation:
 
         assert tool.invoke({"query": "hello"}).result == {"answer": 42}
 
+    def test_content_blocks_mode_converts_sdk_objects_to_plain_dicts(self) -> None:
+        from mcp import types as mcp_types
+
+        hub = FakeMCPClientHub(
+            tools={"search": search_metadata(extraction_mode="content_blocks")},
+            result={"content": [mcp_types.TextContent(type="text", text="hello")], "isError": False},
+        )
+        tool = make_tool(hub=hub)
+
+        blocks = tool.invoke({"query": "hello"}).result
+        assert blocks == [{"type": "text", "text": "hello", "annotations": None, "meta": None}]
+
     def test_content_blocks_mode_returns_content(self) -> None:
         hub = FakeMCPClientHub(
             tools={"search": search_metadata(extraction_mode="content_blocks")},
@@ -371,6 +383,38 @@ class TestMCPProxyToolInvocation:
 
 
 class TestMCPProxyToolAsync:
+    @staticmethod
+    def _limit_tool(hub_cls: Any = FakeMCPClientHub) -> tuple[Any, MCPProxyTool]:
+        metadata = search_metadata()
+        metadata["parameters"] = [
+            param("query", 0, type_="str"),
+            OptionalParam(name="limit", index=1, kind=Param.KEYWORD_ONLY, type=("int", "NoneType"), default=None),
+        ]
+        hub = hub_cls(tools={"search": metadata})
+        return hub, make_tool(hub=hub)
+
+    def test_unset_optional_argument_is_not_sent(self) -> None:
+        hub, tool = self._limit_tool()
+
+        tool.invoke({"query": "hello"})
+
+        assert hub.calls == [("search", {"query": "hello"})]
+
+    def test_unset_optional_argument_is_not_sent_on_the_async_path(self) -> None:
+        hub, tool = self._limit_tool()
+        hub.async_result = {"structuredContent": {"result": "x"}, "isError": False}
+
+        asyncio.run(tool.async_invoke({"query": "hello"}))
+
+        assert hub.async_calls == [("search", {"query": "hello"})]
+
+    def test_given_optional_argument_is_sent(self) -> None:
+        hub, tool = self._limit_tool()
+
+        tool.invoke({"query": "hello", "limit": 3})
+
+        assert hub.calls == [("search", {"query": "hello", "limit": 3})]
+
     def test_async_invoke_calls_fake_async_call_tool_and_extracts_result(self) -> None:
         hub = FakeMCPClientHub(
             async_result={

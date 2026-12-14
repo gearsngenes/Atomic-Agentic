@@ -6,7 +6,6 @@ from typing import Any
 import pytest
 
 from atomic_agentic.composites import Pipeline
-from atomic_agentic.exceptions import ToolDefinitionError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import Param
@@ -118,12 +117,12 @@ class TestConstruction:
             build([])
 
     def test_rejects_tuple_entry(self) -> None:
-        with pytest.raises(TypeError, match="state_maps"):
+        with pytest.raises(TypeError, match="expected a callable"):
             build([(add_one, "k")])
 
     @pytest.mark.parametrize("entry", [42, None, object()])
     def test_rejects_unsupported_entry(self, entry: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError, match="expected a callable"):
             build([entry])
 
     def test_rejects_bad_state_map_type(self) -> None:
@@ -187,7 +186,7 @@ class TestConstruction:
 
 class TestCoercion:
     def test_bare_str_step_is_rejected(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError, match="expected a callable"):
             build(["Hello {who}"], name="p")
 
     def test_prompt_template_step_is_kept(self) -> None:

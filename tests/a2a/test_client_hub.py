@@ -59,7 +59,10 @@ from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop
 # Fixture A2A server: a plain a2a-sdk AgentExecutor (not AA-specific) that
 # echoes back whatever Parts it receives, exposed over all three transports.
 # A DataPart shaped {"trigger": "fail"} makes it fail the task instead, for
-# TestFailureModes.
+# TestFailureModes. Other triggers drive the task-state tests in
+# TestSendPartsResult: "input" (input-required with a prompt), "both" (completed
+# with a status message plus an artifact), "auth" (auth-required) and "ids"
+# (replies with the context id the request carried).
 # --------------------------------------------------------------------------- #
 
 
@@ -76,6 +79,31 @@ class _EchoAgentExecutor(AgentExecutor):
             and MessageToDict(part.data) == {"trigger": "slow"}
             for part in parts
         )
+
+        trigger = next(
+            (
+                MessageToDict(part.data).get("trigger")
+                for part in parts
+                if part.WhichOneof("content") == "data"
+            ),
+            None,
+        )
+        if trigger in ("input", "both", "auth"):
+            task = new_task_from_user_message(context.message)
+            await event_queue.enqueue_event(task)
+            updater = TaskUpdater(event_queue, task.id, task.context_id)
+            if trigger == "input":
+                await updater.requires_input(updater.new_agent_message([new_text_part("which one?")]))
+            elif trigger == "auth":
+                await updater.requires_auth()
+            else:
+                await updater.add_artifact([new_text_part("artifact")])
+                await updater.complete(updater.new_agent_message([new_text_part("status")]))
+            return
+        if trigger == "ids":
+            ids = {"context_id": context.message.context_id, "task_id": context.message.task_id}
+            await event_queue.enqueue_event(new_message([new_data_part(ids)], role=Role.ROLE_AGENT))
+            return
 
         if should_fail:
             task = new_task_from_user_message(context.message)
@@ -260,6 +288,53 @@ class TestConstruction:
         hub = asyncio.run(_build())
         try:
             assert hub.transport_mode == TRANSPORT_JSON_RPC
+        finally:
+            hub.close()
+
+
+class TestSendPartsResult:
+    def test_message_reply_has_no_task_state(self, fixture_server: FixtureServer) -> None:
+        hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, False)
+        try:
+            result = hub.send_parts([new_text_part("hi")])
+            assert isinstance(result, A2ASendResult)
+            assert result.state is None
+            assert result.task_id is None
+        finally:
+            hub.close()
+
+    def test_input_required_is_returned_as_a_state(self, fixture_server: FixtureServer) -> None:
+        hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, False)
+        try:
+            result = hub.send_parts([new_data_part({"trigger": "input"})])
+            assert result.state == "TASK_STATE_INPUT_REQUIRED"
+            assert result.task_id and result.context_id
+            assert [p.text for p in result.parts] == ["which one?"]
+        finally:
+            hub.close()
+
+    def test_completed_task_keeps_status_message_and_artifacts(self, fixture_server: FixtureServer) -> None:
+        hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, False)
+        try:
+            result = hub.send_parts([new_data_part({"trigger": "both"})])
+            assert result.state == "TASK_STATE_COMPLETED"
+            assert [p.text for p in result.parts] == ["status", "artifact"]
+        finally:
+            hub.close()
+
+    def test_auth_required_still_raises(self, fixture_server: FixtureServer) -> None:
+        hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, False)
+        try:
+            with pytest.raises(A2AProxyError, match="unsupported state"):
+                hub.send_parts([new_data_part({"trigger": "auth"})])
+        finally:
+            hub.close()
+
+    def test_context_id_is_sent_on_the_outbound_message(self, fixture_server: FixtureServer) -> None:
+        hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, False)
+        try:
+            result = hub.send_parts([new_data_part({"trigger": "ids"})], context_id="ctx-1")
+            assert MessageToDict(result.parts[0].data)["context_id"] == "ctx-1"
         finally:
             hub.close()
 
