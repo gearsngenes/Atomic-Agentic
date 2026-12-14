@@ -98,7 +98,13 @@ def build_rig(*, approve_on_call: int | None = 2, max_traversal_depth: int = 12)
 
     loop = Graph("write_critique_loop", "Write and critique.", returns="draft",
                  max_traversal_depth=max_traversal_depth)
-    loop.add_sequence({"write": writer, "critique": critic}, repeat_until={"approved": True})
+
+    def until_approved(**state: Any) -> str | None:
+        """Loop back to write until the critic approves."""
+        return None if state.get("approved") is True else "write"
+
+    loop.add_nodes({"write": writer, "critique": critic})
+    loop.add_edges([("write", "critique"), ("critique", until_approved)])
     loop.set_start("write")
     pipeline = Pipeline("outline_write_critique", "Outline, then write and critique.", [outliner, loop])
     return Rig(pipeline, loop, outliner_engine, writer_engine, critic_engine)

@@ -2,7 +2,7 @@
 Atomic-only example:
 - Research Tool (Tavily SDK): query -> sources[list[str]] (clean formatted passages + URLs)
 - Graph loop: writer -> critic -> judge, repeated until the judge sees <<APPROVED>>
-  (add_sequence with repeat_until; max_traversal_depth caps a critic that never approves)
+  (a router sends the run back to the writer; max_traversal_depth caps a critic that never approves)
 - Pipeline: research -> writer/critic loop
 - Prints the final APA-style report
 
@@ -23,7 +23,7 @@ MAX_REVISIONS = 3
 
 # ---------------------------------------------------------------------
 # Writer/critic loop: the critic returns revision notes, the judge turns them
-# into {"approved": bool}, and the sequence repeats until approved.
+# into {"approved": bool}, and a router repeats the loop until approved.
 # ---------------------------------------------------------------------
 loop = Graph(
     name="research_report_loop",
@@ -31,10 +31,14 @@ loop = Graph(
     returns="draft",
     max_traversal_depth=MAX_REVISIONS * 3,
 )
-loop.add_sequence(
-    {"write": writer, "critique": critic, "judge": judge},
-    repeat_until={"approved": True},
-)
+
+
+def until_approved(approved: bool = False) -> str | None:
+    return None if approved else "write"
+
+
+loop.add_nodes({"write": writer, "critique": critic, "judge": judge})
+loop.add_edges([("write", "critique"), ("critique", "judge"), ("judge", until_approved)])
 loop.set_start("write")
 
 # ------------------------------------------------------

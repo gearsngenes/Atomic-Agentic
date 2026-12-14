@@ -127,7 +127,7 @@ class TestGraphState:
 
         namespace: dict[str, Any] = {}
         exec(f"def second({COMP}: int) -> int:\n    return {COMP} * 2", namespace)
-        pipe = Pipeline("pipe", "Test pipeline.", [(first, DEC), namespace["second"]])
+        pipe = Pipeline("pipe", "Test pipeline.", [first, namespace["second"]], state_maps={0: DEC})
         assert pipe.invoke({"value": 2}).result == 6
 
 

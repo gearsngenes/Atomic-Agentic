@@ -90,15 +90,15 @@ def merge_report(title: str, keywords: list[str], summary: str) -> dict[str, str
 
 def make_enrichment_graph() -> Graph:
     graph = Graph("enrich", "Parallel enrichment then merge.", returns="report")
-    graph.add_node("merge_report", make_step(merge_report, name="merge_report"))
-    graph.add_parallel(
+    graph.add_nodes({"merge_report": make_step(merge_report, name="merge_report")})
+    graph.add_nodes(
         {
             "title": make_step(make_title, name="title"),
             "keywords": make_step(make_keywords, name="keywords"),
             "summary": make_step(make_summary, name="summary"),
-        },
-        fan_in="merge_report",
+        }
     )
+    graph.add_edges([(branch, "merge_report") for branch in ("title", "keywords", "summary")])
     graph.set_start(["title", "keywords", "summary"])
     return graph
 
@@ -197,10 +197,14 @@ class TestCompositeWorkflows:
 
         def build(limit_depth: int) -> Pipeline:
             loop = Graph("loop", "Bump until approved.", max_traversal_depth=limit_depth)
-            loop.add_sequence(
-                {"bump": make_step(bump, name="bump"), "review": make_step(review, name="review")},
-                repeat_until={"approved": True},
+
+            def until_approved(**state: Any) -> str | None:
+                return None if state.get("approved") is True else "bump"
+
+            loop.add_nodes(
+                {"bump": make_step(bump, name="bump"), "review": make_step(review, name="review")}
             )
+            loop.add_edges([("bump", "review"), ("review", until_approved)])
             loop.set_start("bump")
             return Pipeline(
                 "init_loop_finalize",

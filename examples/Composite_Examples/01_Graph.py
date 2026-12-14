@@ -4,8 +4,8 @@
 Graph basics with plain functions (no LLM, no keys).
 
 Demonstrates:
-- nodes as functions: unbound (a returned dict merges whole into state) and
-  bound to a key with (function, "key")
+- nodes as functions: with no state map (a returned dict merges whole into state)
+  and with a state map (state_maps={"node": "key"} stores the whole response)
 - fixed edges, a shared start (fan-out) and a fan-in node
 - two independent routers on one node (loop-or-finalize, escalate once stuck)
 - a same-superstep write collision resolved by collision_handling_order
@@ -73,9 +73,8 @@ def build_review_graph() -> Graph:
             "fact_check": fact_check,
             "style_check": style_check,
             "triage": triage,
-            # a str binding stores the whole (non-mapping) response under a key
-            "finalize": (finalize, "outcome"),
-            "escalate": (escalate, "outcome"),
+            "finalize": finalize,
+            "escalate": escalate,
         },
         edges=[
             # one source with two targets: both checkers run in the same superstep
@@ -89,6 +88,8 @@ def build_review_graph() -> Graph:
             ("triage", escalate_if_stuck),
         ],
         start="draft",
+        # a str state map stores the whole (non-mapping) response under a key
+        state_maps={"finalize": "outcome", "escalate": "outcome"},
         # both checkers write "checked_by"; style_check wins the collision
         collision_handling_order=["style_check"],
         returns="outcome",

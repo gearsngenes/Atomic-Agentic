@@ -442,6 +442,26 @@ pipeline = Pipeline(
 print(pipeline.invoke({"x": 2, "y": 3}).result)  # {'result': 10}
 ```
 
+A step that returns something other than a mapping needs a state map, a `state_maps` entry keyed by the step's index. A `str` stores the whole response under that key, a list keeps only those keys of a mapping response and a dict renames them. The last step takes none: its response is the result, so a final function reshapes it.
+
+```python
+def triple(x: int) -> int:
+    return x * 3
+
+def label(value: int) -> str:
+    return f"value={value}"
+
+pipeline = Pipeline(
+    name="triple_then_label",
+    description="Triple a number, then label it.",
+    steps=[Tool(triple), Tool(label)],
+    state_maps={0: "value"},
+)
+print(pipeline.invoke({"x": 2}).result)  # value=6
+```
+
+A `Graph` takes the same maps by node name, `Graph(..., state_maps={"triple": "value"})`, and `set_state_maps` changes them later.
+
 An agent does the same through `post_invoke` (with `response_to_post="result"`): the function receives the agent's reply and returns the dict.
 
 ------------------------------------------------------------------------
@@ -498,7 +518,7 @@ print(result.result)
 
 ## Composites
 
-Composites orchestrate Atomic-Agentic primitives deterministically. Every step, node, selector or route is an invokable, a callable (wrapped as a `Tool`) or a string (a prompt template), so tools, agents and other composites mix freely.
+Composites orchestrate Atomic-Agentic primitives deterministically. Every step, node, selector or route is an invokable or a callable (wrapped as a `Tool`), so tools, agents and other composites mix freely.
 
 | Class | What it is | Returns |
 |---|---|---|
@@ -506,17 +526,21 @@ Composites orchestrate Atomic-Agentic primitives deterministically. Every step, 
 | `Pipeline` | Frozen ordered steps; each step feeds the next | plain `AtomicResult` |
 | `Router` | Frozen selector plus routes; only the chosen branch runs | `RouterResult` (`route`, `branch`) |
 
-`Pipeline` and `Router` are built over a private `Graph`. A `Graph` loop uses `add_sequence(..., repeat_until=...)` with plain tools:
+`Pipeline` and `Router` are built over a private `Graph`. A `Graph` loop is a node with a router that sends the run back until a condition holds:
 
 ```python
 from atomic_agentic.tools import Tool
 from atomic_agentic.composites import Graph
 
-def step(count: int) -> int:
-    return count + 3
+def step(count: int) -> dict[str, int]:
+    return {"count": count + 3}
+
+def until_nine(count: int) -> str | None:
+    return None if count >= 9 else "step"
 
 graph = Graph(name="count_up", description="Add 3 until the count reaches 9.", returns="count")
-graph.add_sequence({"step": (Tool(step), "count")}, repeat_until={"count": 9})
+graph.add_nodes({"step": Tool(step)})
+graph.add_edges([("step", until_nine)])
 graph.set_start("step")
 
 result = graph.invoke({"count": 0})
@@ -546,7 +570,7 @@ out = router.invoke({"n": 7})
 print(out.result, out.route, out.branch)  # 7 is odd odd parity_route_1
 ```
 
-**Results:** `GraphResult.trace` lists node names (routers do not appear), `RouterResult.route` is the selector's value and `RouterResult.branch` the chosen branch's name, and `Pipeline` returns the plain `AtomicResult`. A non-final `Pipeline` step must return a mapping unless it is given a binding; see Shaping a Step's Output. A `Graph` that still has nodes ready when it reaches `max_traversal_depth` raises `RuntimeError`.
+**Results:** `GraphResult.trace` lists node names (routers do not appear), `RouterResult.route` is the selector's value and `RouterResult.branch` the chosen branch's name, and `Pipeline` returns the plain `AtomicResult`. A non-final `Pipeline` step must return a mapping unless it has a state map; see Shaping a Step's Output. A `Graph` that still has nodes ready when it reaches `max_traversal_depth` raises `RuntimeError`.
 
 **For practical usage and advanced patterns, see the examples in:**
 `examples/Composite_Examples/`

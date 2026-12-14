@@ -7,8 +7,8 @@ Graph writer/critic loop.
 Demonstrates:
 - agents as composite steps; pre_invoke/post_invoke shape each agent's inputs
   and outputs into state keys
-- Graph.add_sequence(..., repeat_until={"approved": True}): write -> critique,
-  looping back to write until the critic approves
+- a Graph loop: write -> critique, with a router that sends the run back to write
+  until the critic approves
 - the outliner's {"outline": ...} seeding the loop, and the approved draft
   being the pipeline's final result
 - max_traversal_depth as the cap on a critic that never approves
@@ -123,7 +123,12 @@ def build_pipeline(max_traversal_depth: int = 12) -> Pipeline:
         returns="draft",
         max_traversal_depth=max_traversal_depth,
     )
-    loop.add_sequence({"write": writer, "critique": critic}, repeat_until={"approved": True})
+
+    def until_approved(approved: bool = False) -> str | None:
+        return None if approved else "write"
+
+    loop.add_nodes({"write": writer, "critique": critic})
+    loop.add_edges([("write", "critique"), ("critique", until_approved)])
     loop.set_start("write")
 
     # the outliner's {"outline": ...} seeds the loop's state

@@ -112,7 +112,13 @@ def make_live_pipeline() -> Pipeline:
         returns="draft",
         max_traversal_depth=MAX_DEPTH,
     )
-    loop.add_sequence({"write": writer, "critique": critic}, repeat_until={"approved": True})
+
+    def until_approved(**state: Any) -> str | None:
+        """Loop back to write until the critic approves."""
+        return None if state.get("approved") is True else "write"
+
+    loop.add_nodes({"write": writer, "critique": critic})
+    loop.add_edges([("write", "critique"), ("critique", until_approved)])
     loop.set_start("write")
     return Pipeline("live_outline_write_critique", "Live outline, write, critique.", [outliner, loop])
 

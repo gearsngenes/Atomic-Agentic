@@ -14,6 +14,10 @@ Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 - breaking: `NO_VAL` and `NO_VAL_REPR` are removed. `set_defaults({name: NO_VAL})` is gone (use `remove_defaults`), and `Step.value`, `Statement.value` and `AgentTask.generated_response` are `None` when unset.
 - breaking: in an MCP tool's schema the `required` list now beats a property `default`: a required name is a `Param` and its schema `default` is ignored.
 - breaking: `to_tool(None)` is the decorator form instead of an error.
+- breaking: `Graph` nodes and `Pipeline` steps are plain invokables or callables. The `(entry, binding)` tuple form is removed (a tuple raises `TypeError`), and so is the `str` member of the entry type hints (a `str` was already rejected). Bindings now go in the new `state_maps` argument: `Graph(..., state_maps={node_name: binding})` and `Pipeline(..., state_maps={step_index: binding})`. A node or step with no state map merges a mapping response whole, as before.
+- breaking: the `Graph` mutators are replaced. `add_node`, `add_edge`, `remove_node`, `remove_edge`, `update_node`, `disconnect_node`, `add_sequence` and `add_parallel` are removed. Use `add_nodes`, `add_edges`, `remove_nodes`, `remove_edges`, `replace_node(name, invokable, state_map=None)` and `set_state_maps`. `replace_node` discards the old state map unless one is passed. `add_sequence(repeat_until=...)` and the `start_from` / `end_at` / `fan_out` / `fan_in` bridges are gone; a loop is a router passed to `add_edges`. An empty argument to any of these raises `ValueError`.
+- breaking: `Graph.remove_nodes` removes the fixed edges that point at the removed node (the old `remove_node` raised while any existed). `Graph.Node.binding` is renamed `state_map`.
+- breaking: the last `Pipeline` step takes no state map (`ValueError`); its raw response is the result and `return_type` is that step's own. `Pipeline.Step` is removed and `Pipeline.steps` is a tuple of invokables. `Pipeline.to_dict()` writes `"steps"` as plain invokable dicts and `"state_maps"` as `[index, binding]` pairs; `Graph.to_dict()` writes `"nodes"` as plain invokable dicts and `"state_maps"` by node name.
 
 ### Added
 

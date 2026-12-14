@@ -25,11 +25,20 @@ class Graph(AtomicInvokable):
 
     Construction contract
     ---------------------
-    - ``nodes`` is an optional dict of name to entry (an invokable, a
-      callable, or ``(entry, binding)``); a graph may start empty. A callable
-      is wrapped by ``to_tool`` and named by its dict key.
-      A node name must satisfy the package name rule (a valid Python
-      identifier, Unicode allowed, not a keyword) or ``ValueError`` is raised.
+    - ``nodes`` is an optional dict of name to entry (an invokable or a
+      callable); a graph may start empty. A callable is wrapped by ``to_tool``
+      and named by its dict key. A node name must satisfy the package name rule
+      (a valid Python identifier, Unicode allowed, not a keyword) or
+      ``ValueError`` is raised. A tuple entry raises ``TypeError``: bindings
+      live in ``state_maps``.
+    - ``state_maps`` is an optional dict of node name to binding. A node's
+      state map says how its response is written into state: a ``str`` stores
+      the whole response under that key, a ``list[str]`` keeps those keys, a
+      ``dict`` is ``{selector: destination}``, and ``{}`` writes nothing. A node
+      with no entry merges a mapping response whole (a non-mapping response then
+      raises ``TypeError``). A key that is not a node raises ``ValueError``; a
+      ``None`` value raises ``TypeError`` (absence is how a node has no state
+      map).
     - ``edges`` are ``(source, target)`` pairs: a ``str`` target is a node name
       (fixed edge); a callable or invokable target is a router attached to
       ``source``. A node with no outgoing edges is terminal.
@@ -43,38 +52,42 @@ class Graph(AtomicInvokable):
 
     Mutation contract
     -----------------
-    - Nodes, edges and knobs change only through the mutators below, each of
-      which validates fully before changing anything (a failed call leaves the
-      graph untouched). Node records are replaced, never edited in place.
-    - Relations are sets: ``add_edge`` of an existing edge, ``remove_edge`` of an
-      absent one and ``disconnect_node`` with nothing attached return ``False``.
-      Names that do not exist, wrong types and invariant violations raise.
-    - ``add_node`` appends in declaration order, which ranks the new node below
-      existing ones in default collision handling.
+    - Nodes, edges, state maps and knobs change only through the mutators below,
+      each of which validates fully before changing anything (a failed call
+      leaves the graph untouched). Node records are replaced, never edited in
+      place. An empty argument raises ``ValueError``.
+    - ``add_nodes`` / ``remove_nodes`` change membership. A name that exists
+      raises on add, and a name that does not exist raises on remove; there is
+      no upsert. ``add_nodes`` appends in declaration order, which ranks the new
+      node below existing ones in default collision handling. ``remove_nodes``
+      also removes the node's own edges, routers and state map, every fixed edge
+      that points to it, and its entries in ``start`` and the collision order.
+    - ``add_edges`` / ``remove_edges`` return ``True`` when anything changed.
+      Relations are sets: adding an existing edge or removing an absent one is a
+      no-op. A router is removed by identity against the stored router invokable
+      (see ``graph.nodes[source].routers``): a callable passed to ``add_edges`` was
+      coerced, so the caller holds no handle on it.
+    - ``replace_node`` swaps a node's definition and discards its state map
+      unless one is passed; edges, routers, position and its entries in
+      ``start`` and the collision order are kept. ``set_state_maps`` changes
+      state maps only (``None`` clears one).
     - A run works from a snapshot taken at its start; mutation during a run
       affects only later runs.
-
-    Injection
-    ---------
-    - ``add_sequence`` and ``add_parallel`` add a dict of named nodes (same entry
-      forms as the constructor) and may bridge them to existing nodes
-      (``start_from``/``end_at``, ``fan_out``/``fan_in``). They only add edges,
-      are atomic, and never touch ``start`` or the collision order.
-    - ``add_sequence(..., repeat_until={key: value})`` loops the sequence until
-      every key matches in state; the depth cap ends a loop that never matches.
 
     Runtime contract
     ----------------
     - Call inputs seed state (the ``**kwargs`` payload is flattened into it).
     - Each superstep runs the ready nodes concurrently against one frozen state
-      snapshot, binds each response (``None`` merges a mapping whole), merges the
+      snapshot, applies each node's state map to its response, merges the
       writes, then runs routers against the merged state. A node fires at most
       once per superstep; cycles re-fire it in later supersteps.
     - Same-key writes in one superstep go to the highest-ranked writer: the
       ``collision_handling_order`` names first, then every other node in
       declaration order.
     - The run ends when nothing is ready. At ``max_traversal_depth`` with nodes
-      still ready it raises ``RuntimeError``.
+      still ready it raises ``RuntimeError``. A router that returns a name that
+      is no longer a node (removed after the router was added) raises
+      ``ValueError``.
     - ``returns`` selects the result: ``None`` whole state, ``str`` one key's
       value, ``list[str]`` a subset dict. State keys are NFKC-normalized
       wherever they are written, so a decomposed and a composed spelling of a
@@ -85,11 +98,11 @@ class Graph(AtomicInvokable):
 
     @dataclass(frozen=True)
     class Node:
-        """One node: the invokable, its output binding (None = merge a mapping
+        """One node: the invokable, its state map (None = merge a mapping
         response whole), its fixed outgoing node names and its routers."""
 
         invokable: AtomicInvokable
-        binding: Binding | None
+        state_map: Binding | None
         outgoing: tuple[str, ...]
         routers: tuple[AtomicInvokable, ...]
 
@@ -97,10 +110,10 @@ class Graph(AtomicInvokable):
         self,
         name: str,
         description: str,
-        nodes: dict[str, AtomicInvokable | str | Callable[..., Any] | tuple[Any, Binding | None]]
-        | None = None,
+        nodes: dict[str, AtomicInvokable | Callable[..., Any]] | None = None,
         edges: list[tuple[str, str | AtomicInvokable | Callable[..., Any]]] | None = None,
         start: str | list[str] | None = None,
+        state_maps: dict[str, Binding] | None = None,
         *,
         parameters: list[Param] | None = None,
         returns: str | list[str] | None = None,
@@ -111,12 +124,13 @@ class Graph(AtomicInvokable):
         nodes = {} if nodes is None else nodes
         if not isinstance(nodes, dict):
             raise TypeError(f"nodes must be a dict, got {type(nodes)!r}")
-        built: dict[str, tuple[AtomicInvokable, Binding | None]] = {}
+        built: dict[str, AtomicInvokable] = {}
         for raw_name, entry in nodes.items():
             node_name = self._node_name(name, raw_name)
             if node_name in built:
                 raise ValueError(f"{name}: duplicate node name {node_name!r}")
             built[node_name] = self._coerce_node(name, node_name, entry)
+        maps = self._check_state_maps(name, state_maps, built, allow_clear=False)
 
         # 2. edges
         edges = [] if edges is None else edges
@@ -160,11 +174,11 @@ class Graph(AtomicInvokable):
         self._nodes: dict[str, Graph.Node] = {
             node_name: Graph.Node(
                 invokable=invokable,
-                binding=binding,
+                state_map=maps.get(node_name),
                 outgoing=tuple(outgoing[node_name]),
                 routers=tuple(routers[node_name]),
             )
-            for node_name, (invokable, binding) in built.items()
+            for node_name, invokable in built.items()
         }
         self._router_count = router_count
         self._start = start_tuple
@@ -181,32 +195,67 @@ class Graph(AtomicInvokable):
         return validate_name(node_name, f"{graph_name}: node name")
 
     @staticmethod
-    def _coerce_node(
-        graph_name: str, node_name: Any, entry: Any
-    ) -> tuple[AtomicInvokable, Binding | None]:
-        """Turn a node entry into ``(invokable, binding)``."""
-        node_name = Graph._node_name(graph_name, node_name)
-        if isinstance(entry, tuple):
-            if len(entry) != 2:
-                raise ValueError(
-                    f"node {node_name!r} tuple must be (node, binding); got length {len(entry)}"
-                )
-            obj, raw_binding = entry
-        else:
-            obj, raw_binding = entry, None
-        binding = normalize_binding(
-            raw_binding, label=f"{graph_name} node {node_name!r} binding"
-        )
-        if obj is None:
+    def _coerce_node(graph_name: str, node_name: str, entry: Any) -> AtomicInvokable:
+        """Turn a node entry into an invokable named from ``node_name``."""
+        if entry is None:
             raise ToolDefinitionError(
                 f"node {node_name!r} of graph {graph_name!r}: expected a non-empty `component`."
             )
-        invokable = obj if isinstance(obj, AtomicInvokable) else to_tool(
-            obj,
+        if isinstance(entry, tuple):
+            raise TypeError(
+                f"node {node_name!r} of graph {graph_name!r}: entries no longer take "
+                "(entry, binding); pass the binding through state_maps"
+            )
+        if isinstance(entry, AtomicInvokable):
+            return entry
+        return to_tool(
+            entry,
             name=node_name,
             description=f"Node {node_name} of graph {graph_name}",
         )
-        return invokable, binding
+
+    @staticmethod
+    def _check_state_maps(
+        graph_name: str,
+        state_maps: Any,
+        nodes: Mapping[str, Any],
+        *,
+        allow_clear: bool,
+    ) -> dict[str, Binding | None]:
+        """Validate a node-name to binding dict against ``nodes``; keys come back normalized.
+
+        ``allow_clear`` (``set_state_maps``) lets a ``None`` value through, meaning
+        "clear this node's state map"; the constructor rejects it.
+        """
+        if state_maps is None:
+            if allow_clear:
+                raise TypeError("state_maps must be a dict, got None")
+            return {}
+        if not isinstance(state_maps, dict):
+            raise TypeError(f"state_maps must be a dict, got {type(state_maps)!r}")
+        checked: dict[str, Binding | None] = {}
+        for raw_key, value in state_maps.items():
+            if not isinstance(raw_key, str):
+                raise TypeError(f"state_maps keys must be str, got {type(raw_key)!r}")
+            key = normalize_name_key(raw_key)
+            if key not in nodes:
+                raise ValueError(f"{graph_name}: state_maps key {raw_key!r} is not a node")
+            if key in checked:
+                raise ValueError(
+                    f"{graph_name}: state_maps has keys that normalize to the same node: {key!r}"
+                )
+            if value is None:
+                if not allow_clear:
+                    raise TypeError(
+                        f"{graph_name}: state map for node {key!r} must not be None; "
+                        "leave the node out of state_maps instead"
+                    )
+                checked[key] = None
+                continue
+            checked[key] = normalize_binding(
+                value, label=f"{graph_name} node {key!r} state map"
+            )
+        return checked
 
     @staticmethod
     def _coerce_router(graph_name: str, target: Any, index: int) -> AtomicInvokable:
@@ -357,131 +406,183 @@ class Graph(AtomicInvokable):
     # ---------------------------------------------------------------- #
     # Node mutators
     # ---------------------------------------------------------------- #
-    def add_node(self, name: str, entry: Any) -> None:
-        """Add a node with no edges, appended in declaration order.
+    def add_nodes(self, nodes: dict[str, AtomicInvokable | Callable[..., Any]]) -> None:
+        """Add nodes with no edges and no state map, appended in declaration order.
 
-        1. Coerce ``entry`` (same forms as the constructor).
-        2. A name that is already a node raises ``ValueError``.
-        3. Append the record; ``start`` and the collision order are untouched.
+        1. ``nodes`` must be a non-empty dict; a name that repeats after
+           normalization or already exists raises ``ValueError`` (no upsert).
+        2. Coerce each entry (same forms as the constructor).
+        3. Append the records; ``start`` and the collision order are untouched.
         """
-        name = self._node_name(self.name, name)
-        invokable, binding = self._coerce_node(self.name, name, entry)
-        if name in self._nodes:
-            raise ValueError(f"{self.full_name}: {name!r} is already a node")
-        self._nodes[name] = Graph.Node(invokable, binding, (), ())
-        logger.debug("%s: added node %r", self.full_name, name)
+        if not isinstance(nodes, dict):
+            raise TypeError(f"nodes must be a dict, got {type(nodes)!r}")
+        if not nodes:
+            raise ValueError("nodes must not be empty")
+        staged: dict[str, Graph.Node] = {}
+        for raw_name, entry in nodes.items():
+            name = self._node_name(self.name, raw_name)
+            if name in staged:
+                raise ValueError(f"{self.full_name}: duplicate node name {name!r}")
+            if name in self._nodes:
+                raise ValueError(f"{self.full_name}: {name!r} is already a node")
+            staged[name] = Graph.Node(self._coerce_node(self.name, name, entry), None, (), ())
+        self._nodes.update(staged)
+        logger.debug("%s: added nodes %s", self.full_name, list(staged))
 
-    def update_node(self, name: str, entry: Any) -> None:
-        """Replace a node's invokable and binding, keeping its edges and position."""
-        node = self._require_node(name)
-        name = normalize_name_key(name)
-        invokable, binding = self._coerce_node(self.name, name, entry)
-        self._nodes[name] = replace(node, invokable=invokable, binding=binding)
-        logger.debug("%s: updated node %r", self.full_name, name)
+    def remove_nodes(self, names: list[str]) -> None:
+        """Remove nodes together with everything that names them.
 
-    def remove_node(self, name: str) -> None:
-        """Remove a node together with its own outgoing edges and routers.
+        1. ``names`` must be a non-empty list of existing node names, without
+           repeats.
+        2. Each node goes with its own outgoing edges, routers and state map;
+           fixed edges from other nodes that point to it are dropped.
+        3. The names leave ``start`` and the collision order (an emptied start
+           stays legal and raises only at run time).
 
-        Raises while another node has a fixed edge to it. The node is dropped from
-        ``start`` and ``collision_handling_order``. A self-loop does not block.
-        A router elsewhere that later returns the name fails at run time.
+        A router on another node that later returns a removed name fails at run
+        time with the "not a node" ``ValueError``.
         """
-        self._require_node(name)
-        name = normalize_name_key(name)
-        pointing = [n for n, node in self._nodes.items() if n != name and name in node.outgoing]
-        if pointing:
-            raise ValueError(
-                f"{self.full_name}: cannot remove {name!r}: nodes {pointing!r} have edges to it"
+        if not isinstance(names, list):
+            raise TypeError(f"names must be a list, got {type(names)!r}")
+        if not names:
+            raise ValueError("names must not be empty")
+        for name in names:
+            self._require_node(name)
+        keys = [normalize_name_key(name) for name in names]
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"{self.full_name}: names must not repeat a node: {names!r}")
+        gone = set(keys)
+        replacements = {
+            node_name: replace(
+                node, outgoing=tuple(t for t in node.outgoing if t not in gone)
             )
-        start = tuple(n for n in self._start if n != name)
+            for node_name, node in self._nodes.items()
+            if node_name not in gone and gone.intersection(node.outgoing)
+        }
+        start = tuple(n for n in self._start if n not in gone)
         order = self._collision_handling_order
         if order is not None:
-            order = tuple(n for n in order if n != name) or None
-        del self._nodes[name]
+            order = tuple(n for n in order if n not in gone) or None
+        for key in gone:
+            del self._nodes[key]
+        self._nodes.update(replacements)
         self._start = start
         self._collision_handling_order = order
-        logger.debug("%s: removed node %r", self.full_name, name)
+        logger.debug("%s: removed nodes %s", self.full_name, sorted(gone))
+
+    def replace_node(
+        self,
+        name: str,
+        invokable: AtomicInvokable | Callable[..., Any],
+        state_map: Binding | None = None,
+    ) -> None:
+        """Replace a node's definition; the old state map is discarded.
+
+        Edges, routers, incoming edges, declaration position and the entries in
+        ``start`` and the collision order are kept. ``state_map=None`` leaves the
+        node with no state map (a mapping response is merged whole).
+        """
+        node = self._require_node(name)
+        name = normalize_name_key(name)
+        invokable = self._coerce_node(self.name, name, invokable)
+        state_map = normalize_binding(state_map, label=f"{self.name} node {name!r} state map")
+        self._nodes[name] = replace(node, invokable=invokable, state_map=state_map)
+        logger.debug("%s: replaced node %r", self.full_name, name)
+
+    def set_state_maps(self, state_maps: dict[str, Binding | None]) -> None:
+        """Set state maps by node name (``None`` clears one); other nodes are untouched."""
+        if isinstance(state_maps, dict) and not state_maps:
+            raise ValueError("state_maps must not be empty")
+        checked = self._check_state_maps(self.name, state_maps, self._nodes, allow_clear=True)
+        for name, binding in checked.items():
+            self._nodes[name] = replace(self._nodes[name], state_map=binding)
+        logger.debug("%s: set state maps for %s", self.full_name, list(checked))
 
     # ---------------------------------------------------------------- #
     # Edge mutators (relations are sets: return True if changed)
     # ---------------------------------------------------------------- #
-    def add_edge(
-        self, source: str, target: str | AtomicInvokable | Callable[..., Any]
+    def add_edges(
+        self, edges: list[tuple[str, str | AtomicInvokable | Callable[..., Any]]]
     ) -> bool:
-        """Add a fixed edge (``str`` target) or a router (anything else).
+        """Add fixed edges (``str`` target) and routers (anything else).
 
-        Returns ``False`` for a fixed edge already present or a router invokable
-        already stored for ``source`` (by identity). A callable is coerced into
-        a new router each time.
+        A fixed edge already present, or a router invokable already stored on
+        the source (by identity), is a no-op. A callable is coerced into a new
+        router each time. Returns ``True`` when anything was added.
         """
-        node = self._require_node(source)
-        source = normalize_name_key(source)
-        if isinstance(target, str):
-            self._require_node(target)
-            target = normalize_name_key(target)
-            if target in node.outgoing:
-                logger.debug("%s: edge %r -> %r already present", self.full_name, source, target)
-                return False
-            self._nodes[source] = replace(node, outgoing=node.outgoing + (target,))
-            logger.debug("%s: added edge %r -> %r", self.full_name, source, target)
-            return True
-        if isinstance(target, AtomicInvokable) and any(r is target for r in node.routers):
-            logger.debug("%s: router already stored on %r", self.full_name, source)
-            return False
-        router = self._coerce_router(self.name, target, self._router_count)
-        self._router_count += 1
-        self._nodes[source] = replace(node, routers=node.routers + (router,))
-        logger.debug("%s: added router %s on %r", self.full_name, router.name, source)
-        return True
+        pairs = self._check_edge_list(edges)
+        working = dict(self._nodes)
+        counter = self._router_count
+        changed = False
+        for source, target in pairs:
+            source, target = self._check_edge_ends(source, target, self._nodes)
+            node = working[source]
+            if isinstance(target, str):
+                if target in node.outgoing:
+                    continue
+                working[source] = replace(node, outgoing=node.outgoing + (target,))
+            else:
+                if isinstance(target, AtomicInvokable) and any(r is target for r in node.routers):
+                    continue
+                router = self._coerce_router(self.name, target, counter)
+                counter += 1
+                working[source] = replace(node, routers=node.routers + (router,))
+            changed = True
+        self._nodes.update(working)
+        self._router_count = counter
+        logger.debug("%s: add_edges changed=%s", self.full_name, changed)
+        return changed
 
-    def remove_edge(self, source: str, target: str | AtomicInvokable) -> bool:
-        """Remove a fixed edge (``str``) or a stored router (by identity).
+    def remove_edges(self, edges: list[tuple[str, str | AtomicInvokable]]) -> bool:
+        """Remove fixed edges (``str`` target) and stored routers (matched by identity).
 
-        Returns ``False`` when the relation is not present. A raw callable cannot
-        match a router (it was coerced); pass the invokable from
-        ``graph.nodes[source].routers``.
+        An absent relation is a no-op. A raw callable cannot match a router (it
+        was coerced); pass the invokable from ``graph.nodes[source].routers``.
+        Returns ``True`` when anything was removed.
         """
-        node = self._require_node(source)
-        source = normalize_name_key(source)
-        if isinstance(target, str):
-            self._require_node(target)
-            target = normalize_name_key(target)
-            if target not in node.outgoing:
-                logger.debug("%s: no edge %r -> %r", self.full_name, source, target)
-                return False
-            remaining = tuple(t for t in node.outgoing if t != target)
-            self._nodes[source] = replace(node, outgoing=remaining)
-            logger.debug("%s: removed edge %r -> %r", self.full_name, source, target)
-            return True
-        if isinstance(target, AtomicInvokable):
-            if not any(r is target for r in node.routers):
-                logger.debug("%s: router not stored on %r", self.full_name, source)
-                return False
-            remaining_routers = tuple(r for r in node.routers if r is not target)
-            self._nodes[source] = replace(node, routers=remaining_routers)
-            logger.debug("%s: removed router %s from %r", self.full_name, target.name, source)
-            return True
-        raise TypeError(
-            f"remove_edge target must be a node name or a stored router invokable "
-            f"(see graph.nodes[{source!r}].routers), got {type(target)!r}"
-        )
-
-    def disconnect_node(self, name: str) -> bool:
-        """Remove every fixed edge to and from ``name`` and all of its routers."""
-        self._require_node(name)
-        name = normalize_name_key(name)
-        replacements: dict[str, Graph.Node] = {}
-        for node_name, node in self._nodes.items():
-            if node_name == name:
-                if node.outgoing or node.routers:
-                    replacements[node_name] = replace(node, outgoing=(), routers=())
-            elif name in node.outgoing:
-                replacements[node_name] = replace(
-                    node, outgoing=tuple(t for t in node.outgoing if t != name)
+        pairs = self._check_edge_list(edges)
+        working = dict(self._nodes)
+        changed = False
+        for source, target in pairs:
+            self._require_node(source)
+            source = normalize_name_key(source)
+            node = working[source]
+            if isinstance(target, str):
+                self._require_node(target)
+                target = normalize_name_key(target)
+                if target in node.outgoing:
+                    working[source] = replace(
+                        node, outgoing=tuple(t for t in node.outgoing if t != target)
+                    )
+                    changed = True
+            elif isinstance(target, AtomicInvokable):
+                if any(r is target for r in node.routers):
+                    working[source] = replace(
+                        node, routers=tuple(r for r in node.routers if r is not target)
+                    )
+                    changed = True
+            else:
+                raise TypeError(
+                    f"remove_edges target must be a node name or a stored router invokable "
+                    f"(see graph.nodes[{source!r}].routers), got {type(target)!r}"
                 )
-        self._nodes.update(replacements)
-        logger.debug("%s: disconnected %r (changed=%s)", self.full_name, name, bool(replacements))
-        return bool(replacements)
+        self._nodes.update(working)
+        logger.debug("%s: remove_edges changed=%s", self.full_name, changed)
+        return changed
+
+    @staticmethod
+    def _check_edge_list(edges: Any) -> list[tuple[Any, Any]]:
+        """``edges`` must be a non-empty list of ``(source, target)`` tuples."""
+        if not isinstance(edges, list):
+            raise TypeError(f"edges must be a list, got {type(edges)!r}")
+        if not edges:
+            raise ValueError("edges must not be empty")
+        for edge in edges:
+            if not isinstance(edge, tuple):
+                raise TypeError(f"each edge must be a (source, target) tuple, got {edge!r}")
+            if len(edge) != 2:
+                raise ValueError(f"each edge must be (source, target); got length {len(edge)}")
+        return edges
 
     # ---------------------------------------------------------------- #
     # Knob mutators
@@ -497,123 +598,6 @@ class Graph(AtomicInvokable):
     def set_collision_handling_order(self, order: list[str] | None) -> None:
         """Set the collision order (validated as at construction)."""
         self._collision_handling_order = self._check_order(order, self._nodes)
-
-    # ---------------------------------------------------------------- #
-    # Injection (add a group of named nodes, optionally bridged to existing ones)
-    # ---------------------------------------------------------------- #
-    def _stage_nodes(self, nodes: Any) -> dict[str, tuple[AtomicInvokable, Binding | None]]:
-        """Validate and coerce a dict of new nodes without changing the graph."""
-        if not isinstance(nodes, dict):
-            raise TypeError(f"nodes must be a dict, got {type(nodes)!r}")
-        if not nodes:
-            raise ValueError("nodes must not be empty")
-        staged: dict[str, tuple[AtomicInvokable, Binding | None]] = {}
-        for raw_name, entry in nodes.items():
-            name = self._node_name(self.name, raw_name)
-            if name in staged:
-                raise ValueError(f"{self.full_name}: duplicate node name {name!r}")
-            staged[name] = self._coerce_node(self.name, name, entry)
-        clashes = [n for n in staged if n in self._nodes]
-        if clashes:
-            raise ValueError(f"{self.full_name}: node name(s) already exist: {clashes!r}")
-        return staged
-
-    def _link_names(self, label: str, value: Any) -> tuple[str, ...]:
-        """Normalize a bridge argument (``None``, a name or a list) to existing node names."""
-        if value is None:
-            return ()
-        if isinstance(value, str):
-            names: tuple[str, ...] = (value,)
-        elif isinstance(value, list):
-            names = tuple(value)
-        else:
-            raise TypeError(f"{label} must be None, a str or a list[str], got {type(value)!r}")
-        return self._check_node_names(names, self._nodes, label)
-
-    def add_sequence(
-        self,
-        nodes: dict[str, Any],
-        *,
-        start_from: str | list[str] | None = None,
-        end_at: str | list[str] | None = None,
-        repeat_until: dict[str, Any] | None = None,
-    ) -> None:
-        """Add ``nodes`` as a chain in dict order, optionally bridged and looped.
-
-        1. Validate the new nodes and the bridge names; nothing changes yet.
-        2. ``start_from`` nodes get an edge to the first new node; the last new
-           node gets an edge to each ``end_at`` node.
-        3. ``repeat_until`` replaces that last edge with a router that returns the
-           first node until every key matches its value in state (a missing key
-           does not match), then the single ``end_at`` node or ``None``. The body
-           runs at least once; the depth cap ends a loop that never matches.
-        """
-        staged = self._stage_nodes(nodes)
-        sources = self._link_names("start_from", start_from)
-        sinks = self._link_names("end_at", end_at)
-        names = list(staged)
-        head = names[0]
-
-        router: AtomicInvokable | None = None
-        if repeat_until is not None:
-            if not isinstance(repeat_until, dict) or not all(
-                isinstance(k, str) for k in repeat_until
-            ):
-                raise TypeError(f"repeat_until must be a dict with str keys, got {repeat_until!r}")
-            if not repeat_until:
-                raise ValueError("repeat_until must not be empty")
-            if len(sinks) > 1:
-                raise ValueError("end_at must be a single node when repeat_until is given")
-            expected = self._normalize_state_keys(repeat_until, "repeat_until")
-            exit_to = sinks[0] if sinks else None
-
-            def decide(**state: Any) -> str | None:
-                done = all(k in state and state[k] == v for k, v in expected.items())
-                return exit_to if done else head
-
-            router = self._coerce_router(self.name, decide, self._router_count)
-
-        records: dict[str, Graph.Node] = {}
-        for i, node_name in enumerate(names):
-            invokable, binding = staged[node_name]
-            if i + 1 < len(names):
-                records[node_name] = Graph.Node(invokable, binding, (names[i + 1],), ())
-            elif router is not None:
-                records[node_name] = Graph.Node(invokable, binding, (), (router,))
-            else:
-                records[node_name] = Graph.Node(invokable, binding, sinks, ())
-        for source in sources:
-            node = self._nodes[source]
-            self._nodes[source] = replace(node, outgoing=node.outgoing + (head,))
-        self._nodes.update(records)
-        if router is not None:
-            self._router_count += 1
-        logger.debug("%s: added sequence %s", self.full_name, names)
-
-    def add_parallel(
-        self,
-        nodes: dict[str, Any],
-        *,
-        fan_out: str | list[str] | None = None,
-        fan_in: str | list[str] | None = None,
-    ) -> None:
-        """Add ``nodes`` as independent branches, optionally bridged.
-
-        Each ``fan_out`` node gets an edge to every branch and every branch gets an
-        edge to each ``fan_in`` node (which runs once, after all branches).
-        """
-        staged = self._stage_nodes(nodes)
-        sources = self._link_names("fan_out", fan_out)
-        sinks = self._link_names("fan_in", fan_in)
-        names = tuple(staged)
-        records = {
-            n: Graph.Node(invokable, binding, sinks, ()) for n, (invokable, binding) in staged.items()
-        }
-        for source in sources:
-            node = self._nodes[source]
-            self._nodes[source] = replace(node, outgoing=node.outgoing + names)
-        self._nodes.update(records)
-        logger.debug("%s: added parallel branches %s", self.full_name, list(names))
 
     # ---------------------------------------------------------------- #
     # Run helpers
@@ -636,12 +620,13 @@ class Graph(AtomicInvokable):
 
     def _bind(self, node_name: str, node: Graph.Node, response: Any) -> dict[str, Any]:
         """Apply the node's binding to its response and return the state writes."""
-        binding = node.binding
+        binding = node.state_map
         if binding is None:
             if not isinstance(response, Mapping):
                 raise TypeError(
                     f"{self.full_name}: node {node_name!r} is unbound and returned "
-                    f"{type(response)!r}; bind it with (node, 'key') to store a non-mapping response"
+                    f"{type(response)!r}; give it a state map (state_maps={{{node_name!r}: 'key'}}) "
+                    "to store a non-mapping response"
                 )
             writes = dict(response)
             return self._normalize_state_keys(
@@ -650,7 +635,7 @@ class Graph(AtomicInvokable):
         writes = slice_response(
             response,
             binding,
-            label=f"{self.full_name} node {node_name!r} binding",
+            label=f"{self.full_name} node {node_name!r} state map",
             on_missing="skip",
         )
         if isinstance(binding, dict):
@@ -777,7 +762,7 @@ class Graph(AtomicInvokable):
     # Serialization
     # ---------------------------------------------------------------- #
     def to_dict(self) -> dict[str, Any]:
-        """Serialize the graph's nodes, edges and knobs."""
+        """Serialize the graph's nodes, state maps, edges and knobs."""
         data = super().to_dict()
         edges: list[list[Any]] = []
         for node_name, node in self._nodes.items():
@@ -786,13 +771,15 @@ class Graph(AtomicInvokable):
         data.update(
             {
                 "nodes": {
-                    node_name: {
-                        "invokable": node.invokable.to_dict(),
-                        "binding": dict(node.binding)
-                        if isinstance(node.binding, dict)
-                        else node.binding,
-                    }
+                    node_name: node.invokable.to_dict()
                     for node_name, node in self._nodes.items()
+                },
+                "state_maps": {
+                    node_name: dict(node.state_map)
+                    if isinstance(node.state_map, dict)
+                    else node.state_map
+                    for node_name, node in self._nodes.items()
+                    if node.state_map is not None
                 },
                 "edges": edges,
                 "start": list(self._start),

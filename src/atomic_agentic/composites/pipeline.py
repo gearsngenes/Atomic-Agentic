@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..invokables.atomic_invokable import AtomicInvokable
@@ -18,48 +17,43 @@ class Pipeline(AtomicInvokable):
 
     Construction contract
     ---------------------
-    - ``steps`` is a non-empty list. Each entry is an invokable, a callable
-      (becomes a ``Tool``), or a
-      2-tuple ``(entry, binding)``. ``(entry, None)`` is the same as a bare
-      entry. Duplicate instances and a single step are legal.
-    - Entries are coerced by ``to_tool`` when not invokables; a coerced step
-      is named ``<pipeline name>_{i}`` and the private graph's node names match.
-    - The pipeline holds its graph by composition and has no mutators: topology
-      and step instances are fixed at construction (shallow immutability:
-      nested invokables keep their own mutability).
+    - ``steps`` is a non-empty list of invokables and callables. A callable
+      becomes a ``Tool`` named ``<pipeline name>_{i}``, and the private graph's
+      node names match. A tuple entry raises ``TypeError``: bindings live in
+      ``state_maps``. The same instance may appear more than once.
+    - ``state_maps`` is an optional dict of step index to binding (a ``str``
+      stores the whole response under that key, a ``list[str]`` keeps those
+      keys, a ``dict`` is ``{selector: destination}``, ``{}`` writes nothing).
+      Negative indices count from the end. The last step takes no state map
+      (``ValueError``): its response is returned whole, so reshape it with a
+      final callable step. A key that is not an int (a ``bool`` included) raises
+      ``TypeError``; an out-of-range key, two keys naming one step, or a
+      ``None`` value raises (``ValueError``, ``ValueError``, ``TypeError``).
+    - The pipeline holds its graph by composition and has no mutators: topology,
+      step instances and state maps are fixed at construction (shallow
+      immutability: nested invokables keep their own mutability).
     - ``parameters`` default to step 0's. Pass ``parameters=[...]`` to accept
       inputs step 0 does not declare (they are forwarded through the shared
       state to every later step); undeclared inputs are dropped.
-    - The last step's binding shapes the result and ``return_type``: bare ->
-      its raw response and its own return type; ``str`` -> the stored whole
-      response, ``Any``; list or dict -> a dict of the destination keys,
-      ``dict[str, Any]``.
+    - ``return_type`` is the last step's own.
 
     Runtime contract
     ----------------
-    - State flows by binding through the graph's shared state: a later step may
-      read any earlier bound key by name, and the call inputs stay visible to
-      every step. A bare intermediate step must return a mapping (merged into
-      state) or ``TypeError`` is raised by the graph; give it a binding to store
+    - State flows through the graph's shared state: a later step may read any
+      earlier state-mapped key by name, and the call inputs stay visible to every
+      step. A step with no state map must return a mapping (merged into state)
+      or the graph raises ``TypeError`` naming it; give it a state map to store
       a non-mapping response.
-    - A bare last step's raw response is the result. A ``str`` last binding
-      returns the stored value; a list or dict binding returns a dict of its
-      destination keys. A selector that never produced a value raises
-      ``KeyError``. The result is a plain ``AtomicResult`` (no trace).
+    - The last step's raw response is the result, whatever its type. The result
+      is a plain ``AtomicResult`` (no trace).
     """
-
-    @dataclass(frozen=True)
-    class Step:
-        """One configured step: the invokable and its output binding (None = bare)."""
-
-        invokable: AtomicInvokable
-        binding: Binding | None = None
 
     def __init__(
         self,
         name: str,
         description: str,
-        steps: list[AtomicInvokable | str | Callable[..., Any] | tuple[Any, Binding | None]],
+        steps: list[AtomicInvokable | Callable[..., Any]],
+        state_maps: dict[int, Binding] | None = None,
         *,
         parameters: list[Param] | None = None,
     ) -> None:
@@ -69,85 +63,89 @@ class Pipeline(AtomicInvokable):
         if not steps:
             raise ValueError("steps must not be empty")
 
-        # 2. unpack, normalize and coerce each step
-        built: list[Pipeline.Step] = []
+        # 2. coerce each step
+        built: list[AtomicInvokable] = []
         for index, entry in enumerate(steps):
-            if isinstance(entry, tuple):
-                if len(entry) != 2:
-                    raise ValueError(
-                        f"step {index} tuple must be (step, binding); got length {len(entry)}"
-                    )
-                obj, raw_binding = entry
-            else:
-                obj, raw_binding = entry, None
-            binding = normalize_binding(raw_binding, label=f"{name} step {index} binding")
-            if obj is None:
-                raise ToolDefinitionError(
-                    f"step {index} of pipeline {name!r}: expected a non-empty `component`."
+            if not isinstance(entry, Callable):
+                raise TypeError(f"step {index} of pipeline {name!r}: expected a callable "
+                                f"or AtomicInvokable, got {type(entry)!r}")
+            built.append(
+                entry
+                if isinstance(entry, AtomicInvokable)
+                else to_tool(
+                    entry,
+                    name=f"{name}_{index}",
+                    description=f"Step {index} of pipeline {name}",
                 )
-            invokable = obj if isinstance(obj, AtomicInvokable) else to_tool(
-                obj,
-                name=f"{name}_{index}",
-                description=f"Step {index} of pipeline {name}",
             )
-            built.append(Pipeline.Step(invokable, binding))
         steps_tuple = tuple(built)
 
-        # 3. the last step must name a destination when bound
-        last = steps_tuple[-1]
-        if last.binding is not None and not last.binding:
-            raise ValueError(f"{name}: the last step's binding must name at least one destination")
+        # 3. state maps: resolve indices, refuse the last step
+        maps = self._check_state_maps(name, state_maps, len(steps_tuple))
 
-        # 4. graph nodes: a bare last step is stored under the reserved result key
+        # 4. private graph: the last response is stored under the reserved result key
         node_names = [f"{name}_{i}" for i in range(len(steps_tuple))]
-        nodes: dict[str, Any] = {}
-        for node_name, step in zip(node_names, steps_tuple):
-            graph_binding = step.binding
-            if step is last and graph_binding is None:
-                graph_binding = "__result__"
-            nodes[node_name] = (step.invokable, graph_binding)
-
-        # 5. returns: raw response when bare, a dict of destinations when bound
-        if last.binding is None:
-            returns: str | list[str] = "__result__"
-        elif isinstance(last.binding, str):
-            returns = last.binding
-        else:
-            returns = list(last.binding.values())
-
-        # 6. private graph
+        graph_maps = {node_names[i]: binding for i, binding in maps.items()}
+        graph_maps[node_names[-1]] = "__result__"
         if parameters is None:
-            parameters = steps_tuple[0].invokable.parameters
+            parameters = steps_tuple[0].parameters
         graph = Graph(
             name,
             description,
-            nodes,
+            dict(zip(node_names, steps_tuple)),
             edges=list(zip(node_names, node_names[1:])),
             start=node_names[0],
+            state_maps=graph_maps,
             parameters=parameters,
-            returns=returns,
+            returns="__result__",
             max_traversal_depth=len(steps_tuple),
         )
 
-        # 7. base init
-        if last.binding is None:
-            return_type = last.invokable.return_type
-        elif isinstance(last.binding, str):
-            return_type = "Any"
-        else:
-            return_type = "dict[str, Any]"
+        # 5. base init
         super().__init__(
             name=name,
             description=description,
             parameters=parameters,
-            return_type=return_type,
+            return_type=steps_tuple[-1].return_type,
         )
         self._graph = graph
-        self._steps: tuple[Pipeline.Step, ...] = steps_tuple
+        self._steps: tuple[AtomicInvokable, ...] = steps_tuple
+        self._state_maps: dict[int, Binding] = maps
+
+    @staticmethod
+    def _check_state_maps(name: str, state_maps: Any, count: int) -> dict[int, Binding]:
+        """Resolve ``state_maps`` to a dict of non-negative step index to binding."""
+        if state_maps is None:
+            return {}
+        if not isinstance(state_maps, dict):
+            raise TypeError(f"state_maps must be a dict, got {type(state_maps)!r}")
+        resolved: dict[int, Binding] = {}
+        for key, value in state_maps.items():
+            if isinstance(key, bool) or not isinstance(key, int):
+                raise TypeError(f"{name}: state_maps keys must be int step indices, got {key!r}")
+            index = key + count if key < 0 else key
+            if not 0 <= index < count:
+                raise ValueError(f"{name}: state_maps key {key} is out of range for {count} steps")
+            if index in resolved:
+                raise ValueError(f"{name}: state_maps has two keys for step {index}")
+            if index == count - 1:
+                raise ValueError(
+                    f"{name}: the last step's response is returned whole and takes no state "
+                    "map; add a final callable step to reshape it"
+                )
+            if value is None:
+                raise TypeError(
+                    f"{name}: state map for step {index} must not be None; "
+                    "leave the step out of state_maps instead"
+                )
+            resolved[index] = normalize_binding(
+                value, label=f"{name} step {index} state map"
+            )
+        return dict(sorted(resolved.items()))
 
     @property
-    def steps(self) -> tuple[Pipeline.Step, ...]:
-        """The fixed tuple of configured ``Step`` objects."""
+    def steps(self) -> tuple[AtomicInvokable, ...]:
+        """The fixed tuple of step invokables."""
         return self._steps
 
     def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -159,18 +157,14 @@ class Pipeline(AtomicInvokable):
         return {"result": (await self._graph.async_invoke(inputs)).result}
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize the pipeline with each step and its binding."""
+        """Serialize the pipeline with its steps and their state maps."""
         data = super().to_dict()
         data.update(
             {
-                "steps": [
-                    {
-                        "invokable": step.invokable.to_dict(),
-                        "binding": dict(step.binding)
-                        if isinstance(step.binding, dict)
-                        else step.binding,
-                    }
-                    for step in self._steps
+                "steps": [step.to_dict() for step in self._steps],
+                "state_maps": [
+                    [index, dict(binding) if isinstance(binding, dict) else binding]
+                    for index, binding in self._state_maps.items()
                 ],
                 "step_count": len(self._steps),
             }
