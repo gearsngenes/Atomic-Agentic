@@ -51,7 +51,7 @@ from atomic_agentic.constants.a2a_sdk import (
     TRANSPORT_REST,
 )
 from atomic_agentic.exceptions import A2AProxyError
-from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
+from atomic_agentic.models.a2a_sdk import A2ASendResult, A2AtomicSkillMetadata
 from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop_background_loop
 
 
@@ -277,8 +277,8 @@ class TestSendParts:
                 new_url_part("https://example.com/file"),
             ):
                 result = hub.send_parts([part])
-                assert len(result) == 1
-                assert result[0].WhichOneof("content") == part.WhichOneof("content")
+                assert len(result.parts) == 1
+                assert result.parts[0].WhichOneof("content") == part.WhichOneof("content")
         finally:
             hub.close()
 
@@ -287,19 +287,19 @@ class TestSendParts:
         try:
             parts = [new_text_part("one"), new_text_part("two")]
             result = hub.send_parts(parts)
-            assert len(result) == 2
+            assert len(result.parts) == 2
         finally:
             hub.close()
 
     def test_async_send_parts(self, fixture_server: FixtureServer, persistent: bool) -> None:
         hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, persistent)
 
-        async def _call() -> tuple:
+        async def _call() -> Any:
             return await hub.async_send_parts([new_text_part("async hello")])
 
         try:
             result = asyncio.run(_call())
-            assert len(result) == 1
+            assert len(result.parts) == 1
         finally:
             hub.close()
 
@@ -351,7 +351,7 @@ class TestConcurrency:
             for thread in threads:
                 thread.join()
 
-            assert all(r is not None and len(r) == 1 for r in results)
+            assert all(r is not None and len(r.parts) == 1 for r in results)
         finally:
             hub.close()
 
@@ -372,7 +372,7 @@ class TestConcurrency:
             for thread in threads:
                 thread.join()
 
-            assert all(o is not None and len(o) == 1 for o in outcomes)
+            assert all(o is not None and len(o.parts) == 1 for o in outcomes)
         finally:
             hub.close()
 
@@ -400,7 +400,7 @@ class TestClose:
         # raising -- self._bg_loop is None is the single source of truth
         # every dispatch site checks.
         result = hub.send_parts([new_text_part("after-close")])
-        assert len(result) == 1
+        assert len(result.parts) == 1
 
     def test_non_persistent_close_is_a_harmless_no_op(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
@@ -844,7 +844,7 @@ class TestClientKwargs:
         try:
             hub.refresh(client_kwargs={"trust_env": False})
             assert dict(hub.client_kwargs) == {"trust_env": False}
-            assert len(hub.send_parts([new_text_part("after-refresh")])) == 1
+            assert len(hub.send_parts([new_text_part("after-refresh")]).parts) == 1
         finally:
             hub.close()
 
@@ -874,7 +874,7 @@ class TestClientKwargs:
             assert hub._client is original_client
             assert hub.agent_card == original_card
             assert hub.list_skills() == original_skills
-            assert len(hub.send_parts([new_text_part("still-works")])) == 1
+            assert len(hub.send_parts([new_text_part("still-works")]).parts) == 1
         finally:
             hub.close()
 
@@ -884,7 +884,7 @@ class TestRefreshContract:
         hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, persistent)
         try:
             hub.refresh()
-            assert len(hub.send_parts([new_text_part("after-bare-refresh")])) == 1
+            assert len(hub.send_parts([new_text_part("after-bare-refresh")]).parts) == 1
         finally:
             hub.close()
 
@@ -1223,7 +1223,7 @@ class TestCallAtomicSkillRemoteName:
 
         def fake_send_parts(parts: Any, metadata: Any = None) -> Any:
             sent.append(metadata)
-            return (new_data_part({"__atomic_result__": 5}),)
+            return A2ASendResult(parts=(new_data_part({"__atomic_result__": 5}),))
 
         monkeypatch.setattr(hub, "send_parts", fake_send_parts)
 
@@ -1234,7 +1234,7 @@ class TestCallAtomicSkillRemoteName:
             hub.call_atomic_skill(remote_name="  ", inputs={})
 
         async def fake_async_send_parts(parts: Any, metadata: Any = None) -> Any:
-            return (new_data_part({"__atomic_result__": 6}),)
+            return A2ASendResult(parts=(new_data_part({"__atomic_result__": 6}),))
 
         monkeypatch.setattr(hub, "async_send_parts", fake_async_send_parts)
         assert asyncio.run(hub.async_call_atomic_skill(remote_name="add", inputs={})) == 6

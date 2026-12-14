@@ -10,6 +10,7 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
+from atomic_agentic.constants.a2a_sdk import GENERIC_SHAPE_GUIDANCE
 from atomic_agentic.exceptions import A2AProxyError
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
@@ -183,8 +184,8 @@ class TestExtraDescription:
     def test_empty_by_default(self) -> None:
         assert A2AProxyTool(_FakeHub(), "add")._extra_description() == ""
 
-    def test_generic_mode_is_empty(self) -> None:
-        assert A2AProxyTool(_FakeHub())._extra_description() == ""
+    def test_generic_mode_carries_shape_guidance(self) -> None:
+        assert A2AProxyTool(_FakeHub())._extra_description() == GENERIC_SHAPE_GUIDANCE
 
 
 class TestPayload:

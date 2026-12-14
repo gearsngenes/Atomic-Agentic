@@ -9,6 +9,10 @@ Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
 ### Changed
 
+- breaking: `A2AClientHub.send_parts` / `async_send_parts` return an `A2ASendResult` (`parts`, `task_id`, `context_id`, `state`) instead of a tuple of parts, and take keyword-only `task_id` / `context_id`. A completed or input-required task returns its status-message parts followed by every artifact's parts; `input-required` no longer raises. `call_atomic_skill` and `A2AProxyToolResult` are unchanged.
+- breaking: the generic `A2AProxyTool` takes `context_id` and `task_id` and returns a dict `{parts, task_id, context_id, state}` (return type `dict`). A part item may be a bare string (a text part) and needs only its one content key; the shape guidance is now the tool's extra description, so a remote card description no longer hides it.
+- `A2AtomicExecutor` accepts a text-only message when the skill has exactly one required `str` parameter, and fails the task when more than one `DataPart` is sent.
+- `MCPProxyTool` no longer sends omitted optional arguments to the remote as `None`, returns `content_blocks` results as plain dicts, and drops its call-time `extraction_mode` check.
 - breaking: `ParamSpec` is renamed `Param`.
 - breaking: `Param` is a required parameter and has no `default` attribute; the new `OptionalParam` adds a keyword-only `default` (which may be `None`). `has_default` tells them apart, and `with_default(value)` / `without_default()` convert between them.
 - breaking: `NO_VAL` and `NO_VAL_REPR` are removed. `set_defaults({name: NO_VAL})` is gone (use `remove_defaults`), and `Step.value`, `Statement.value` and `AgentTask.generated_response` are `None` when unset.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from a2a.helpers import get_data_parts, new_data_part, new_task_from_user_message, new_text_part
+from a2a.helpers import get_data_parts, get_text_parts, new_data_part, new_task_from_user_message, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
@@ -11,6 +11,7 @@ from a2a.types import AgentCapabilities, AgentCard, AgentExtension, AgentInterfa
 from ..constants.a2a_sdk import ATOMIC_RESULT_KEY, PARAM_SCHEMA_EXT_URI, SKILL_ROUTING_KEY, VALID_TRANSPORT_MODES
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.a2a_sdk import A2AtomicSkillMetadata
+from ..models.parameters import Param
 from ..utils.core import normalize_name_key, validate_name
 
 __all__ = ["A2AtomicExecutor"]
@@ -27,7 +28,9 @@ class A2AtomicExecutor(AgentExecutor):
     complexity (agent-card invalidation, concurrent-access guards) with no
     reachable caller ever benefiting from it.
 
-    Deliberately routed-calls-only: a message arriving without a valid
+    Input is one DataPart, or plain text when the skill has exactly one
+    required str parameter (the text binds to it). Deliberately
+    routed-calls-only: a message arriving without a valid
     SKILL_ROUTING_KEY entry fails the task the same way an unknown skill id
     does. There is no natural-language/generic fallback here -- reachability
     for a foreign, non-AA-aware caller is a registration-time choice (wrap
@@ -203,15 +206,24 @@ class A2AtomicExecutor(AgentExecutor):
             )
             return
 
-        data_parts = get_data_parts(context.message.parts)
-        if not data_parts:
-            await updater.failed(
-                updater.new_agent_message([new_text_part("No DataPart inputs supplied.")])
-            )
-            return
-
-        inputs = data_parts[0]
         invokable = self._invokables[key]
+        data_parts = get_data_parts(context.message.parts)
+        failure: str | None = None
+        if len(data_parts) > 1:
+            failure = f"Expected one DataPart input; got {len(data_parts)}."
+        elif data_parts:
+            inputs = data_parts[0]
+        else:
+            text = "\n".join(get_text_parts(context.message.parts))
+            if not text:
+                failure = "No DataPart or text inputs supplied."
+            else:
+                inputs = self._bind_text(invokable, text)
+                if inputs is None:
+                    failure = "Text input needs a skill with exactly one required str parameter."
+        if failure is not None:
+            await updater.failed(updater.new_agent_message([new_text_part(failure)]))
+            return
 
         # Must be async_invoke, not a sync call -- that's what gives
         # cancel() below a real await point to interrupt.
@@ -226,6 +238,17 @@ class A2AtomicExecutor(AgentExecutor):
         response_part = new_data_part({ATOMIC_RESULT_KEY: result})
         await updater.add_artifact([response_part])
         await updater.complete()
+
+    @staticmethod
+    def _bind_text(invokable: AtomicInvokable, text: str) -> dict[str, str] | None:
+        """Bind text to the one required str parameter; None when there is not exactly one."""
+        required = [
+            p for p in invokable.parameters
+            if not p.has_default and p.kind not in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD)
+        ]
+        if len(required) != 1 or "str" not in required[0].type:
+            return None
+        return {required[0].name: text}
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         """

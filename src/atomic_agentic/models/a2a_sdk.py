@@ -11,9 +11,27 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from a2a.types import Part
+
 from .parameters import Param, normalize_type_tuple
 
-__all__ = ["A2AtomicSkillMetadata"]
+__all__ = ["A2AtomicSkillMetadata", "A2ASendResult"]
+
+
+@dataclass(frozen=True, slots=True)
+class A2ASendResult:
+    """One blocking send_parts exchange: the reply parts plus the task identity.
+
+    ``task_id`` / ``context_id`` are None when the remote reply carried none;
+    ``state`` is the TaskState name (e.g. ``"TASK_STATE_COMPLETED"``) for a task
+    reply and None for a plain message reply. Parts stay a2a-sdk ``Part``
+    objects (this track already depends on them).
+    """
+
+    parts: tuple[Part, ...]
+    task_id: str | None = None
+    context_id: str | None = None
+    state: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

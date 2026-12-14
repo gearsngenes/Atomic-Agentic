@@ -15,6 +15,7 @@ from ..models.parameters import Param
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..models.results.tools import MCPToolResult
 from ..utils.core import validate_name
+from ..utils.mcp import _plain_mcp_value
 from .base import Tool
 
 __all__ = ["MCPProxyTool"]
@@ -107,8 +108,14 @@ class MCPProxyTool(Tool):
         self,
         inputs: Mapping[str, Any],
     ) -> tuple[tuple[Any, ...], Dict[str, Any]]:
-        # MCP calls are always dict-first.
-        return tuple(), dict(inputs)
+        # MCP calls are always dict-first. An optional argument left unset
+        # arrives as its injected None filler; the remote must not see it.
+        params = {param.name: param for param in self.parameters}
+        return tuple(), {
+            key: value
+            for key, value in inputs.items()
+            if not (value is None and key in params and params[key].has_default and params[key].default is None)
+        }
 
     def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
         if args:
@@ -166,10 +173,6 @@ class MCPProxyTool(Tool):
 
     def _extract_proxy_result(self, raw_result: Mapping[str, Any]) -> Any:
         mode = self._mcpdata.get("extraction_mode")
-        if mode not in {"extract_result", "structured_content", "content_blocks"}:
-            raise ToolInvocationError(
-                f"{self.full_name}: invalid MCP extraction_mode {mode!r}."
-            )
 
         if mode == "extract_result":
             structured = raw_result.get("structuredContent")
@@ -199,7 +202,7 @@ class MCPProxyTool(Tool):
             raise ToolInvocationError(
                 f"{self.full_name}: MCP client hub result is missing 'content'."
             )
-        return raw_result["content"]
+        return [_plain_mcp_value(block) for block in raw_result["content"]]
 
     def _raise_mcp_tool_error(self, raw_result: Mapping[str, Any]) -> None:
         # Prefer the structured error payload when present. Otherwise surface the

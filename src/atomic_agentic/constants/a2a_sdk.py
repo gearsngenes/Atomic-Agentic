@@ -110,21 +110,10 @@ PART_CONTENT_KEYS: tuple[str, ...] = (
 # shape isn't enforced by any structured JSON-schema layer of its own.
 
 GENERIC_PARTS_DESCRIPTION = (
-    "Sequence of dicts; each dict describes exactly one A2A message part and "
-    "should include all six keys: 'text', 'data', 'raw_b64', 'url', "
-    "'filename', 'media_type'. Set exactly ONE of 'text'/'data'/'raw_b64'/"
-    "'url' to a non-null value -- that is the part's content, and picks its "
-    "kind -- and leave the other three of those four null. "
-    "'text' (str): plain prose. "
-    "'data' (any JSON value): a dict/list/str/number/bool/null payload. "
-    "'raw_b64' (str): base64-encoded binary content. "
-    "'url' (str): a URL reference to external content. "
-    "'filename' (str, optional, null unless set): only meaningful alongside "
-    "'raw_b64' or 'url'. "
-    "'media_type' (str, optional, null unless set): a MIME type describing "
-    "the content, e.g. 'text/plain', 'application/json', 'image/png', "
-    "'application/pdf'; valid alongside any content kind. "
-    "The call's result is a list of dicts in this exact same shape."
+    "Non-empty list of message parts. Each item is a plain string (a text "
+    "part) or a dict with exactly one of 'text', 'data', 'raw_b64', 'url' set "
+    "to a non-null value; 'filename' (only with 'raw_b64' or 'url') and "
+    "'media_type' are optional."
 )
 
 GENERIC_METADATA_DESCRIPTION = (
@@ -132,6 +121,28 @@ GENERIC_METADATA_DESCRIPTION = (
     "message-level metadata to the remote agent -- not part of any Part's "
     "content. Used only if the remote agent defines its own routing/session "
     "metadata convention; leave null (the default) otherwise."
+)
+
+GENERIC_CONTEXT_ID_DESCRIPTION = (
+    "Conversation id from an earlier reply; set it to continue that "
+    "conversation. Leave null to start a new one."
+)
+
+GENERIC_TASK_ID_DESCRIPTION = (
+    "Task id from an earlier reply whose state was input-required; set it to "
+    "answer that task. Leave null otherwise."
+)
+
+GENERIC_SHAPE_GUIDANCE = (
+    "Each part dict has six keys: 'text' (str), 'data' (any JSON value), "
+    "'raw_b64' (base64 str), 'url' (str), 'filename' (str, only with "
+    "'raw_b64' or 'url') and 'media_type' (MIME str); set exactly one of "
+    "text/data/raw_b64/url and omit or null the rest. A plain string item is "
+    "shorthand for a text part. The result is a dict: 'parts' (a list of "
+    "dicts in this same six-key shape), 'task_id', 'context_id', and 'state' "
+    "(null for a plain message reply; 'TASK_STATE_INPUT_REQUIRED' when the "
+    "remote agent is waiting for your answer -- reply with the same "
+    "context_id and task_id)."
 )
 
 
@@ -160,4 +171,7 @@ __all__ = [
     "PART_CONTENT_KEYS",
     "GENERIC_PARTS_DESCRIPTION",
     "GENERIC_METADATA_DESCRIPTION",
+    "GENERIC_CONTEXT_ID_DESCRIPTION",
+    "GENERIC_TASK_ID_DESCRIPTION",
+    "GENERIC_SHAPE_GUIDANCE",
 ]

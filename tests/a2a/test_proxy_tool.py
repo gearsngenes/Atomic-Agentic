@@ -392,8 +392,8 @@ class TestGenericMode:
             tool = A2AProxyTool(hub)
             assert tool.name == "send_parts"
             assert tool.remote_name is None
-            assert {p.name for p in tool.parameters} == {"parts", "metadata"}
-            assert tool.return_type == ("list",)
+            assert {p.name for p in tool.parameters} == {"parts", "metadata", "context_id", "task_id"}
+            assert tool.return_type == ("dict",)
         finally:
             hub.close()
 
@@ -414,7 +414,7 @@ class TestGenericMode:
             )
             assert isinstance(result, A2AProxyToolResult)
             assert result.remote_name is None
-            values = result.result
+            values = result.result["parts"]
             assert values[0]["text"] == "hello"
             assert values[1]["data"] == {"a": 1}
             assert values[2]["raw_b64"] == base64.b64encode(raw).decode("ascii")
@@ -428,7 +428,7 @@ class TestGenericMode:
         try:
             tool = A2AProxyTool(hub)
             result = asyncio.run(tool.async_invoke({"parts": [{"text": "async hi"}]}))
-            assert result.result[0]["text"] == "async hi"
+            assert result.result["parts"][0]["text"] == "async hi"
         finally:
             hub.close()
 
@@ -437,7 +437,7 @@ class TestGenericMode:
         try:
             tool = A2AProxyTool(hub)
             result = tool.invoke({"parts": [{"text": "hi"}], "metadata": {"session": "abc"}})
-            echoed = next(v for v in result.result if v["data"] is not None)
+            echoed = next(v for v in result.result["parts"] if v["data"] is not None)
             assert echoed["data"] == {"received_metadata": {"session": "abc"}}
         finally:
             hub.close()

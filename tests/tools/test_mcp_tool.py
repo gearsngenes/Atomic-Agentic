@@ -319,15 +319,6 @@ class TestMCPProxyToolInvocation:
         with pytest.raises(ToolInvocationError, match="missing 'content'"):
             tool.invoke({"query": "hello"})
 
-    def test_invalid_extraction_mode_raises(self) -> None:
-        hub = FakeMCPClientHub(
-            tools={"search": search_metadata(extraction_mode="bad_mode")}
-        )
-        tool = make_tool(hub=hub)
-
-        with pytest.raises(ToolInvocationError, match="invalid MCP extraction_mode"):
-            tool.invoke({"query": "hello"})
-
     def test_remote_is_error_true_raises_with_structured_payload(self) -> None:
         hub = FakeMCPClientHub(
             result={

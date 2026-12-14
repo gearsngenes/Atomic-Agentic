@@ -102,8 +102,8 @@ def main() -> None:
         send_parts_tool,
         {
             "parts": [
-                {"text": "hello there", "data": None, "raw_b64": None, "url": None, "filename": None, "media_type": None},
-                {"text": None, "data": {"a": 1, "b": 2}, "raw_b64": None, "url": None, "filename": None, "media_type": None},
+                "hello there",
+                {"data": {"a": 1, "b": 2}},
             ],
             "metadata": {"session": "demo-1"},
         },
@@ -124,7 +124,7 @@ def main() -> None:
         manual_tool,
         {
             "parts": [
-                {"text": None, "data": {"a": 12, "b": 5}, "raw_b64": None, "url": None, "filename": None, "media_type": None},
+                {"data": {"a": 12, "b": 5}},
             ],
             "metadata": None,
         },
@@ -135,7 +135,7 @@ def main() -> None:
         manual_tool,
         {
             "parts": [
-                {"text": None, "data": {"a": 12, "b": 5}, "raw_b64": None, "url": None, "filename": None, "media_type": None},
+                {"data": {"a": 12, "b": 5}},
             ],
             "metadata": {SKILL_ROUTING_KEY: "add"},
         },

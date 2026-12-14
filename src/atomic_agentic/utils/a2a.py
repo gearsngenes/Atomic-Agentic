@@ -30,16 +30,18 @@ from ..constants.a2a_sdk import (
 __all__ = ["_dict_to_part", "_part_to_dict"]
 
 
-def _dict_to_part(d: Mapping[str, Any]) -> Part:
+def _dict_to_part(d: str | Mapping[str, Any]) -> Part:
     """
-    Normalize one plain dict into an a2a-sdk Part.
+    Normalize one plain dict (or a bare str, a text part) into an a2a-sdk Part.
 
     Exactly one of PART_CONTENT_KEYS must be present with a non-None value.
     filename is only valid alongside raw_b64/url. raw_b64 accepts either a
     base64-encoded str or literal bytes.
     """
+    if isinstance(d, str):
+        return new_text_part(d)
     if not isinstance(d, Mapping):
-        raise TypeError(f"_dict_to_part: expected a Mapping, got {type(d)!r}")
+        raise TypeError(f"_dict_to_part: expected a str or a Mapping, got {type(d)!r}")
 
     # Step 1: locate the one set content key.
     present = [key for key in PART_CONTENT_KEYS if d.get(key) is not None]
