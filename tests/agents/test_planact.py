@@ -404,7 +404,9 @@ class TestPlanActContext:
         assert agent.invoke({"prompt": "run"}).result == 11
 
     def test_writable_variable_updated_and_persisted(self) -> None:
-        agent = make_planact_agent(["total = add(total, 2)\n__result__ = total"], record_enabled=True)
+        agent = make_planact_agent(
+            ["total = add(total, 2)\n__result__ = total"], record_enabled=True, context_map=["total"]
+        )
         agent.get_conversation().remember("total", 10, "Running total")
         assert agent.invoke({"prompt": "run"}).result == 12
         variable = agent.get_conversation().context["total"]
@@ -1034,12 +1036,14 @@ class TestPlanActPostInvokeRouting:
         )
         assert agent.invoke({"prompt": "go"}).result == "second=5"
 
-    def test_response_to_context_routes(self) -> None:
+    def test_only_a_mapped_target_persists(self) -> None:
         agent = make_planact_agent(
-            ["pair = [4, 5]\n__result__ = pair"], record_enabled=True, response_to_context={0: "first"},
+            ["pair = [4, 5]\nother = 1\n__result__ = pair"], record_enabled=True, context_map=["pair"],
         )
         agent.invoke({"prompt": "go"})
-        assert agent.get_conversation().context["first"].value == 4
+        context = agent.get_conversation().context
+        assert context["pair"].value == [4, 5]
+        assert "other" not in context
 
     def test_async_post_invoke_routing(self) -> None:
         agent = make_planact_agent(
@@ -1220,13 +1224,15 @@ class TestPlanActConclude:
 # --------------------------------------------------------------------------- #
 class TestMutationAndSafety:
     def test_method_call_mutates_the_tasks_copy_and_record_saves_it(self) -> None:
-        agent = make_planact_agent([fenced("x = items.append(99)\n__result__ = items")], record_enabled=True)
+        agent = make_planact_agent(
+            [fenced("x = items.append(99)\n__result__ = items")], record_enabled=True, context_map=["items"]
+        )
         agent.get_conversation().remember("items", [1, 2, 3])
 
         result = agent.invoke({"prompt": "mutate"})
 
         assert result.result == [1, 2, 3, 99]
-        # record's sweep writes the whole writable context back: an in-place change persists
+        # record's sweep writes the mapped destinations back: an in-place change persists
         assert agent.get_conversation().context["items"].value == [1, 2, 3, 99]
 
     def test_without_recording_the_conversations_value_is_untouched(self) -> None:

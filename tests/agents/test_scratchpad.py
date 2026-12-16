@@ -692,29 +692,23 @@ class TestInstructionRendering:
         assert calls(agent)[0][0]["content"] == "Focus on costs."
         assert calls(agent)[1][0]["content"] == ROLE
 
-    def test_each_instructions_invokable_takes_only_its_own_names_and_the_runtime_dict(self) -> None:
+    def test_each_instructions_invokable_takes_only_its_own_names(self) -> None:
         seen: dict[str, Any] = {}
 
-        def main(persona: str, **runtime_context: Any) -> str:
-            seen["main"] = (persona, dict(runtime_context))
+        def main(persona: str) -> str:
+            seen["main"] = persona
             return "main"
 
-        def think(angle: str, **runtime_context: Any) -> str:
-            seen["think"] = (angle, dict(runtime_context))
+        def think(angle: str) -> str:
+            seen["think"] = angle
             return "think"
 
-        agent = make_agent(
-            ["t1", "R"], instructions=main, thinking_instructions=think,
-            use_runtime_context=True,
-        )
+        agent = make_agent(["t1", "R"], instructions=main, thinking_instructions=think)
 
-        agent.invoke({
-            "prompt": "hi", "persona": "chef", "angle": "costs",
-            "runtime_context": {"k": 1},
-        })
+        agent.invoke({"prompt": "hi", "persona": "chef", "angle": "costs"})
 
-        assert seen["main"] == ("chef", {"k": 1})
-        assert seen["think"] == ("costs", {"k": 1})
+        assert seen["main"] == "chef"
+        assert seen["think"] == "costs"
 
     def test_stop_early_frames_the_rendered_thinking_instructions(self) -> None:
         agent = make_agent(

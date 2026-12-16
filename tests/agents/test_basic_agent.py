@@ -245,18 +245,12 @@ class TestBasicAgentInstructionRendering:
         agent.pre_process(task)
         assert seen == {"persona": "x"}
 
-    def test_instructions_declaring_runtime_context_receives_exactly_the_runtime_dict(self) -> None:
-        seen: dict[str, Any] = {}
-
-        def instructions_fn(persona: str, **runtime_context: Any) -> str:
-            seen["runtime"] = dict(runtime_context)
+    def test_instructions_with_a_var_keyword_parameter_raises(self) -> None:
+        def instructions_fn(persona: str, **extras: Any) -> str:
             return persona
 
-        agent = make_basic_agent(instructions=instructions_fn, use_runtime_context=True)
-
-        agent.invoke({"prompt": "hi", "persona": "x", "runtime_context": {"a": 1}})
-
-        assert seen["runtime"] == {"a": 1}
+        with pytest.raises(AgentError, match="extras"):
+            make_basic_agent(instructions=instructions_fn)
 
     def test_instructions_placeholder_overlapping_pre_invoke_warns_and_pre_wins(self) -> None:
         def pre(prompt: str, persona: str = "pre") -> str:
@@ -818,9 +812,9 @@ class TestBasicAgentTaskBlock:
         assert _user_message(engines[0]) == _user_message(engines[1])
 
     def test_bound_response_appears_next_call(self) -> None:
-        engine = FakeLLMEngine(responses=["first reply", "second reply"])
+        engine = FakeLLMEngine(responses=[{"draft": "first reply"}, {"draft": "second reply"}])
         agent = make_basic_agent(
-            engine=engine, record_enabled=True, response_to_context="draft"
+            engine=engine, record_enabled=True, context_map=["draft"]
         )
         agent.get_conversation().remember("draft", "seed")
 

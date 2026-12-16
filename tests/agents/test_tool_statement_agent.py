@@ -67,29 +67,29 @@ class TestNamespace:
 
 class TestSeedTask:
     def test_a_context_name_that_is_a_registered_tool_id_is_rejected(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": "add"})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
         with pytest.raises(AgentInvocationError, match="add"):
             _new_task(agent)
 
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": "add"})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
         with pytest.raises(AgentInvocationError, match=r"\['add'\] are also registered tool ids"):
             _new_task(agent)
 
     @pytest.mark.parametrize(
-        "name", ["__attr__", "py_builtin", "__result__", "__builtins__", "len", "id", "input", "_SUB_0", "_SUB_x"]
+        "name", ["__attr__", "py_builtin", "__builtins__", "len", "id", "input", "_SUB_0", "_SUB_x"]
     )
     def test_a_reserved_context_name_is_rejected(self, name: str) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": name})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
         with pytest.raises(AgentInvocationError, match="are reserved"):
             _new_task(agent)
 
     @pytest.mark.parametrize("name", ["_hidden", "__random_name__"])
     def test_a_non_reserved_context_name_is_allowed(self, name: str) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": name})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
         _new_task(agent)
 
@@ -281,7 +281,7 @@ class TestInPlaceChangesPersist:
             "items.append(4)", "__result__ = len(items)"
         ]
         engine = FakeLLMEngine(replies)
-        agent = agent_cls(name="a", description="d", llm_engine=engine)
+        agent = agent_cls(name="a", description="d", llm_engine=engine, context_map=["items"])
         agent.get_conversation().remember("items", [1, 2])
 
         assert agent.invoke({"prompt": "go"}).result == 3

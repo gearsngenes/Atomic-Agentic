@@ -102,7 +102,7 @@ class PlanActAgent(ToolStatementAgent):
     run.
 
     Values live in ``task.context``: a plan may reference any context variable
-    by name (conversation, runtime and input-bound values, a prior turn's
+    by name (conversation and input-bound values, a prior turn's
     result as the read-only ``task_result_i``, and every name an earlier
     statement of this invoke bound). A writable name is updated in place, and
     only declared destinations persist (see ``Agent.record``).
@@ -133,10 +133,8 @@ class PlanActAgent(ToolStatementAgent):
         sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        inputs_to_context: Iterable[str] | Mapping[str, str] = (),
-        response_to_context: str | Iterable[str] | Mapping[Any, str] = (),
+        context_map: Iterable[str] | Mapping[Any, str] | None = None,
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
-        use_runtime_context: bool = False,
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
@@ -167,10 +165,8 @@ class PlanActAgent(ToolStatementAgent):
             trace_tool_calls=trace_tool_calls,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
-            inputs_to_context=inputs_to_context,
-            response_to_context=response_to_context,
+            context_map=context_map,
             response_to_post=response_to_post,
-            use_runtime_context=use_runtime_context,
             records_window=records_window,
             sandbox=sandbox,
             instructions=instructions,

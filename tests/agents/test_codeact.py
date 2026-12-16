@@ -108,12 +108,12 @@ class TestSurface:
         assert snapshot["rewrite_limit"] == 2 and snapshot["timeout"] is None
         assert snapshot["stdout_hint_limit"] is None and snapshot["trace_tool_calls"] is False
 
-    @pytest.mark.parametrize("name", ["price_of", "len", "__result__", "__name__", "_SUB_1"])
+    @pytest.mark.parametrize("name", ["price_of", "len", "__name__", "_SUB_1"])
     def test_an_unusable_context_name_raises_before_any_model_call(self, name: str) -> None:
-        agent = make("__result__ = 1", use_runtime_context=True)
+        agent = make("__result__ = 1", context_map={"prompt": name})
 
         with pytest.raises(AgentInvocationError):
-            agent.invoke({"prompt": "go", name: 1})
+            agent.invoke({"prompt": "go"})
         assert agent.llm_engine.sent == []
 
 
@@ -254,7 +254,10 @@ class TestAct:
 class TestContext:
     @pytest.mark.parametrize("mode", MODES)
     def test_held_names_are_updated_and_readonly_ones_are_not(self, mode: str) -> None:
-        agent = make("basket.append('tea')\nfrozen.append(1)\nscratch = 1\n__result__ = len(basket)")
+        agent = make(
+            "basket.append('tea')\nfrozen.append(1)\nscratch = 1\n__result__ = len(basket)",
+            context_map=["basket", "frozen"],
+        )
         remember(
             agent,
             ContextVariable(name="basket", value=["coffee"]),
@@ -267,7 +270,7 @@ class TestContext:
 
     def test_a_saved_class_instance_is_a_copy_of_the_namespaces(self) -> None:
         script = "class Box:\n    pass\nbox = Box()\nbox.items = [1]\n__result__ = box"
-        agent = make(script)
+        agent = make(script, context_map=["box"])
         remember(agent, ContextVariable(name="box", value=0))
 
         result = agent.invoke({"prompt": "go"}).result
@@ -293,7 +296,7 @@ class TestContext:
     def test_sandbox_names_and_non_data_are_not_written(self) -> None:
         names = ("len", "price_of", "gen", "helper", "kept")
         script = "len = 1\nprice_of = 2\ngen = (i for i in [1])\ndef helper():\n    pass\nx: int = 1\nkept = 3"
-        agent = make(script, response_to_context={})
+        agent = make(script)
         task = agent.create_task({"prompt": "go"})
         task = agent.pre_process(agent.summarize(task))
 
@@ -303,7 +306,7 @@ class TestContext:
         assert "x" in task.context
 
     def test_instances_of_script_classes_are_written(self) -> None:
-        agent = make("class A:\n    pass\nitem = A()")
+        agent = make("class A:\n    pass\nitem = A()", context_map=["item"])
         remember(agent, ContextVariable(name="item", value=None))
 
         agent.invoke({"prompt": "go"})
@@ -315,7 +318,7 @@ class TestContext:
             "class Cart:\n    def __init__(self, items):\n        self.items = items\n"
             "    def total(self):\n        return sum([price_of(i) for i in self.items])"
         )
-        agent = make(first, "__result__ = Cart(['tea', 'tea']).total()")
+        agent = make(first, "__result__ = Cart(['tea', 'tea']).total()", context_map=["Cart"])
         remember(agent, ContextVariable(name="Cart", value=None))
         agent.invoke({"prompt": "go"})
 
@@ -343,7 +346,7 @@ class TestContext:
         assert planner.invoke({"prompt": "go"}).result == 1
 
     def test_a_declared_response_variable_that_is_a_function_is_not_saved(self) -> None:
-        agent = make("__result__ = len", response_to_context="kept")
+        agent = make("kept = len\n__result__ = 1", context_map=["kept"])
 
         agent.invoke({"prompt": "go"})
 

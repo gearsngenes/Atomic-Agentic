@@ -2,7 +2,6 @@ from __future__ import annotations
 import ast
 import re
 from typing import Any
-from ..models.parameters import Param
 
 # =============================================================================
 # Agent conversation storage
@@ -127,16 +126,6 @@ SELF_ASK_FINAL_SCHEMA_TEMPLATE: dict[str, Any] = {
 }
 """``SelfAskAgent`` reply for the last thinking round: no ``followup``."""
 
-# =============================================================================
-# Built-in agent parameters
-# =============================================================================
-# The per-invocation runtime-variables channel. ``description`` is None on
-# purpose: any declaration of this name must be ``semantically_identical`` to
-# this spec, and that comparison includes descriptions.
-RUNTIME_PARAM: Param = Param(
-    name="runtime_context", index=0, kind=Param.VAR_KEYWORD,
-    type=("Any",),
-)
 
 # =============================================================================
 # PlanActAgent code-statement reserved literals
@@ -293,7 +282,6 @@ __all__ = [
     "SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE",
     "SELF_ASK_FINAL_SCHEMA_TEMPLATE",
     # Built-in agent parameters
-    "RUNTIME_PARAM",
     # PlanActAgent code-statement reserved literals
     "SUB_NAME_PREFIX",
     "TASK_RESULT_PREFIX",

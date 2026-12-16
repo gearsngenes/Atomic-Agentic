@@ -75,7 +75,7 @@ class TestPlanAct:
         assert not any(DEC in text for text in messages)
 
     def test_context_variable_in_script(self) -> None:
-        agent = _planact(["__result__ = 7", f"__result__ = {DEC}_n + 1"], response_to_context=f"{DEC}_n")
+        agent = _planact([f"{DEC}_n = 7\n__result__ = {DEC}_n", f"__result__ = {DEC}_n + 1"], context_map=[f"{DEC}_n"])
         assert agent.invoke({"prompt": "first"}).result == 7
         assert list(agent.get_conversation().context) == [f"{COMP}_n"]
         assert agent.invoke({"prompt": "second"}).result == 8

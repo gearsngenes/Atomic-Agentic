@@ -146,10 +146,8 @@ class ToolAgent(Agent, ABC):
         sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        inputs_to_context: Iterable[str] | Mapping[str, str] = (),
-        response_to_context: str | Iterable[str] | Mapping[Any, str] = (),
+        context_map: Iterable[str] | Mapping[Any, str] | None = None,
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
-        use_runtime_context: bool = False,
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
@@ -179,8 +177,8 @@ class ToolAgent(Agent, ABC):
             tools and settings). A tool list builds a default sandbox for the
             family and registers the tools (a duplicate name raises); ``None``
             builds an empty one.
-        pre_invoke, post_invoke, inputs_to_context, response_to_context,
-            response_to_post, use_runtime_context, record_enabled,
+        pre_invoke, post_invoke, context_map,
+            response_to_post, record_enabled,
             records_window
             Forwarded to ``Agent.__init__`` unchanged (``record_enabled``
             defaults to ``True``).
@@ -210,10 +208,8 @@ class ToolAgent(Agent, ABC):
             record_enabled=record_enabled,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
-            inputs_to_context=inputs_to_context,
-            response_to_context=response_to_context,
+            context_map=context_map,
             response_to_post=response_to_post,
-            use_runtime_context=use_runtime_context,
             records_window=records_window,
         )
 
@@ -517,7 +513,7 @@ class ToolAgent(Agent, ABC):
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {reserved!r} are reserved (a framework name, "
                 "a Python builtin or a `_SUB_` name). Rename or forget the "
-                "variable; a runtime-context key is renamed at the call."
+                "variable."
             )
 
     def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:

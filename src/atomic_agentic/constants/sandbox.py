@@ -223,7 +223,7 @@ _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", 
 # script's deadline (the copy of a saved value, a preview or log line, a dict or set lookup).
 # Each runs script code at a time the timeout does not cover; the cost is documented.
 #   __new__ (copy reconstruction), __hash__ and __eq__ (memo and container lookups), __repr__ and
-#   __str__ (previews, logs, the answer's text), __getitem__ (a `response_to_context` or
+#   __str__ (previews, logs, the answer's text), __getitem__ (a `context_map` or
 #   `response_to_post` selector indexes the answer).
 FRAMEWORK_REACHABLE_DUNDERS: frozenset[str] = frozenset({
     "__new__", "__hash__", "__eq__", "__repr__", "__str__", "__getitem__",

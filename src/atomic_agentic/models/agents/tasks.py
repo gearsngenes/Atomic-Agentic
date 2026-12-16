@@ -103,15 +103,17 @@ class AgentTask:
         is allowed), each value a ``best_effort_copy`` so the task never works
         on an object a caller or a conversation holds. ``Agent._write_context``
         writes into it: ``create_task``
-        replaces or creates variables from the call's ``runtime_context`` dict
-        (when the agent's ``use_runtime_context`` is on) and then from
-        ``inputs_to_context``, and ``post_process`` replaces or creates
-        variables from ``response_to_context``. Any other writer (subclass loop
+        replaces or creates variables from the mapped inputs, and ``BasicAgent.act``
+        from the mapped response keys. Any other writer (subclass loop
         steps) must call ``_write_context``, or skip or raise on a ``readonly``
         variable itself. This dict is not guarded. Persistence beyond the call
         is ``record``'s sweep (``_context_to_commit``): every writable variable
-        that is data and a declared destination or still held by the
-        conversation is offered, changed in place or not.
+        that is data and a ``context_map`` destination is offered, changed in
+        place or not.
+
+    context_map : dict[Any, str]
+        The agent's ``context_map`` as it was when ``create_task`` ran (a
+        later assignment does not reach this call).
 
     pre_inputs, post_inputs, agentic_inputs : dict[str, Any]
         Views of ``inputs`` sliced by consumer (pre-invoke, post-invoke,
@@ -141,6 +143,7 @@ class AgentTask:
 
     conversation: str | None = None
     context: dict[str, ContextVariable] = field(default_factory=dict)
+    context_map: dict[Any, str] = field(default_factory=dict)
     pre_inputs: dict[str, Any] = field(default_factory=dict)
     post_inputs: dict[str, Any] = field(default_factory=dict)
     agentic_inputs: dict[str, Any] = field(default_factory=dict)

@@ -825,7 +825,9 @@ class TestReActContextBinding:
         assert agent.get_conversation().context == {}
 
     def test_writable_variable_updated_by_assignment_is_persisted(self) -> None:
-        agent = make_react_agent(["total = add(2, 3)", "__result__ = total"], record_enabled=True)
+        agent = make_react_agent(
+            ["total = add(2, 3)", "__result__ = total"], record_enabled=True, context_map=["total"]
+        )
         agent.get_conversation().remember("total", 0, "Running total")
 
         agent.invoke({"prompt": "run"})
@@ -981,7 +983,7 @@ class TestReActRendering:
 
 
 # --------------------------------------------------------------------------- #
-# post_invoke / response_to_post / response_to_context routing
+# post_invoke / response_to_post / context_map routing
 # --------------------------------------------------------------------------- #
 def shout(result: Any) -> str:
     return f"{result}!"
@@ -1005,15 +1007,15 @@ class TestReActPostInvokeRouting:
         )
         assert agent.invoke({"prompt": "go"}).result == "second=5"
 
-    def test_response_to_post_and_context_can_route_together(self) -> None:
+    def test_response_to_post_and_a_mapped_target_can_work_together(self) -> None:
         agent = make_react_agent(
             ["pair = [4, 5]", "__result__ = pair"], record_enabled=True,
-            post_invoke=second_item, response_to_post={1: "second"}, response_to_context={0: "first"},
+            post_invoke=second_item, response_to_post={1: "second"}, context_map=["pair"],
         )
         result = agent.invoke({"prompt": "go"})
 
         assert result.result == "second=5"
-        assert agent.get_conversation().context["first"].value == 4
+        assert agent.get_conversation().context["pair"].value == [4, 5]
 
     def test_async_post_invoke_routing(self) -> None:
         agent = make_react_agent(
