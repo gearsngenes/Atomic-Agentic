@@ -3564,6 +3564,13 @@ class TestContextMapInputs:
 
         assert "ghost" not in task.context
 
+    def test_an_index_source_creates_nothing_on_the_input_side(self) -> None:
+        agent = make_value_agent("r", context_map={0: "first", "ghost": "ghost"})
+
+        task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
+
+        assert "first" not in task.context
+
     def test_post_parameter_also_declared_by_pre_is_a_valid_source(self) -> None:
         def post(topic: str) -> str:
             return topic

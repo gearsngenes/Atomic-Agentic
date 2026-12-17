@@ -239,7 +239,7 @@ class ScratchpadAgent(ThinkingAgent):
 
         1. ``super()._render_slots(task)`` (the main instructions).
         2. ``thinking_rounds == 0``: return (thinking never runs).
-        3. Invoke the thinking instructions once with only its own parameter names;
+        3. Invoke the thinking instructions once over ``task.inputs``;
            a non-``str`` result raises ``TypeError``; store the text in
            ``task.thinking_instructions``.
         """

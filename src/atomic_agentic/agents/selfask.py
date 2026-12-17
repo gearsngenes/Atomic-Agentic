@@ -302,10 +302,10 @@ class SelfAskAgent(ThinkingAgent):
         """
         1. ``super()._render_slots(task)`` (the main instructions)
         2. ``thinking_rounds == 0``: return (thinking never runs)
-        3. invoke the opening question once with only its own parameter names;
+        3. invoke the opening question once over ``task.inputs``;
            ``check_text`` its result into ``task.next_question``
-        4. invoke the thinking instructions once with only its own parameter
-           names; a non-``str`` result raises ``TypeError``; store it in
+        4. invoke the thinking instructions once over ``task.inputs``;
+           a non-``str`` result raises ``TypeError``; store it in
            ``task.thinking_instructions``
         """
         super()._render_slots(task)

@@ -614,7 +614,7 @@ class Agent(AtomicInvokable, ABC):
         """Build this invocation's task from the filtered ``inputs``.
 
         Reads: the active conversation (name and records), ``records_window``,
-        the pre/post/agentic parameter names, ``inputs``. Writes (onto the new
+        ``inputs``. Writes (onto the new
         task): ``conversation`` (the active name, snapshotted here so a later
         ``switch_conversation`` cannot retarget this call), ``turns`` (a
         pinned copy of the window: ``records_window == 0`` -> ``[]``,

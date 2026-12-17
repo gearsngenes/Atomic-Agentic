@@ -215,12 +215,12 @@ class PlanAskAgent(ThinkingAgent):
         """The plan step.
 
         1. ``super()._render_slots(task)`` (the main instructions).
-        2. Invoke the questions supplier once with only its own parameter names;
+        2. Invoke the questions supplier once over ``task.inputs``;
            check the result with ``check_text_list``; store the tuple in
            ``task.questions``.
         3. No questions: return (thinking never runs).
-        4. Invoke the thinking instructions once with only its own parameter
-           names; a non-``str`` result raises ``TypeError``; store the text in
+        4. Invoke the thinking instructions once over ``task.inputs``;
+           a non-``str`` result raises ``TypeError``; store the text in
            ``task.thinking_instructions``.
         """
         super()._render_slots(task)
