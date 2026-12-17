@@ -390,9 +390,7 @@ class TestAgentTaskContextFields:
         assert task.conversation is None
         assert task.context == {}
         assert not hasattr(task, "changed_context")
-        assert task.pre_inputs == {}
-        assert task.post_inputs == {}
-        assert task.agentic_inputs == {}
+        assert not hasattr(task, "pre_inputs")
         assert task.run_id is None
         assert not hasattr(task, "started_at")
         assert not hasattr(task, "ended_at")
@@ -402,14 +400,8 @@ class TestAgentTaskContextFields:
         second = AgentTask(turns=[], inputs={})
 
         first.context["x"] = ContextVariable(name="x", value=1)
-        first.pre_inputs["a"] = 1
-        first.post_inputs["b"] = 2
-        first.agentic_inputs["c"] = 3
 
         assert second.context == {}
-        assert second.pre_inputs == {}
-        assert second.post_inputs == {}
-        assert second.agentic_inputs == {}
 
     @pytest.mark.parametrize(
         "task_cls", [ToolAgentTask, ToolStatementTask, PlanActTask, ReActTask, ThinkingTask]

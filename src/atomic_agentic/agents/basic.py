@@ -165,16 +165,12 @@ class BasicAgent(Agent):
     def _render_slots(self, task: AgentTask) -> None:
         """Render the instructions into ``task.instructions``.
 
-        1. Take only the instructions' own parameter names from ``task.agentic_inputs``.
-        2. Invoke the instructions once; errors from it propagate unwrapped.
-        3. A non-``str`` result raises ``TypeError`` naming the instructions.
+        1. Invoke the instructions once over ``task.inputs`` (it filters them
+           itself); errors from it propagate unwrapped.
+        2. A non-``str`` result raises ``TypeError`` naming the instructions.
         """
         instructions = self._instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = instructions.invoke(inputs).result
+        text = instructions.invoke(task.inputs).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "
@@ -186,11 +182,7 @@ class BasicAgent(Agent):
         """Async twin of ``_render_slots``; awaits the instructions' ``async_invoke``
         so an agent used as the instructions never has its sync ``invoke`` called."""
         instructions = self._instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await instructions.async_invoke(inputs)).result
+        text = (await instructions.async_invoke(task.inputs)).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "

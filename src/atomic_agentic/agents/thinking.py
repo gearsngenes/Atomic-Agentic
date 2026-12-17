@@ -105,11 +105,7 @@ class ThinkingAgent(BasicAgent):
         result raises ``TypeError``. A strategy calls this from its
         ``_render_slots`` at the point where thinking will run."""
         thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = thinking_instructions.invoke(inputs).result
+        text = thinking_instructions.invoke(task.inputs).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "
@@ -120,11 +116,7 @@ class ThinkingAgent(BasicAgent):
     async def _async_render_thinking_instructions(self, task: ThinkingTask) -> None:
         """Async twin of ``_render_thinking_instructions`` (awaits ``async_invoke``)."""
         thinking_instructions = self._thinking_instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in thinking_instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await thinking_instructions.async_invoke(inputs)).result
+        text = (await thinking_instructions.async_invoke(task.inputs)).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: thinking instructions ({thinking_instructions.name!r}) returned "

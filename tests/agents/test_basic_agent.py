@@ -241,16 +241,21 @@ class TestBasicAgentInstructionRendering:
             agent.filter_inputs({"prompt": "hi", "persona": "x", "topic": "y"})
         )
 
-        assert task.agentic_inputs == {"persona": "x"}
         agent.pre_process(task)
         assert seen == {"persona": "x"}
 
-    def test_instructions_with_a_var_keyword_parameter_raises(self) -> None:
+    def test_instructions_may_own_the_var_keyword_and_receive_undeclared_inputs(self) -> None:
+        seen: dict[str, Any] = {}
+
         def instructions_fn(persona: str, **extras: Any) -> str:
+            seen["extras"] = dict(extras)
             return persona
 
-        with pytest.raises(AgentError, match="extras"):
-            make_basic_agent(instructions=instructions_fn)
+        agent = make_basic_agent(instructions=instructions_fn)
+
+        agent.invoke({"prompt": "hi", "persona": "x", "other": 1})
+
+        assert seen["extras"]["other"] == 1 and "persona" not in seen["extras"]
 
     def test_instructions_placeholder_overlapping_pre_invoke_warns_and_pre_wins(self) -> None:
         def pre(prompt: str, persona: str = "pre") -> str:

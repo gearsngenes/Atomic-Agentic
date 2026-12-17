@@ -115,17 +115,6 @@ class AgentTask:
         The agent's ``context_map`` as it was when ``create_task`` ran (a
         later assignment does not reach this call).
 
-    pre_inputs, post_inputs, agentic_inputs : dict[str, Any]
-        Views of ``inputs`` sliced by consumer (pre-invoke, post-invoke,
-        agent-specific -- the names the agent's parameter sources declare,
-        i.e. the instructions). ``agentic_inputs`` is the union over all
-        sources; each source takes only its own names from it. A name
-        consumed by more than one goes into every
-        bucket that declares it. ``post_process`` then overlays the response
-        pieces bound by ``response_to_post`` onto ``post_inputs`` (always names
-        the post stage declares), so afterwards it is exactly what
-        ``post_invoke`` received.
-
     run_id : str | None
         Identity shared by the result and the record built from this task.
         ``None`` when the agent does not record (``record_enabled`` False).
@@ -144,9 +133,6 @@ class AgentTask:
     conversation: str | None = None
     context: dict[str, ContextVariable] = field(default_factory=dict)
     context_map: dict[Any, str] = field(default_factory=dict)
-    pre_inputs: dict[str, Any] = field(default_factory=dict)
-    post_inputs: dict[str, Any] = field(default_factory=dict)
-    agentic_inputs: dict[str, Any] = field(default_factory=dict)
     run_id: str | None = None
     thinking_complete: bool = True
     instructions: str = ""

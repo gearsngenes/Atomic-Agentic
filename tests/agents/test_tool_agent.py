@@ -271,12 +271,18 @@ class TestToolAgentConstruction:
         asyncio.run(agent.async_pre_process(task))
         assert task.instructions == "Be kind."
 
-    def test_slot_with_a_var_keyword_parameter_raises(self) -> None:
+    def test_slot_may_own_the_var_keyword_and_receive_undeclared_inputs(self) -> None:
+        seen: dict[str, Any] = {}
+
         def guidance(loops: int, **extras: Any) -> str:
+            seen["extras"] = dict(extras)
             return f"Repeat {loops} times."
 
-        with pytest.raises(AgentError, match="extras"):
-            make_stub_tool_agent(instructions=guidance)
+        agent = make_stub_tool_agent(instructions=guidance)
+
+        agent.invoke({"prompt": "go", "loops": 2, "other": 1})
+
+        assert seen["extras"]["other"] == 1
 
 
 # --------------------------------------------------------------------------- #

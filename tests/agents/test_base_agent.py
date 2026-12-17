@@ -1455,17 +1455,18 @@ class TestParameterSources:
         assert lang_param.kind == "KEYWORD_ONLY"
         assert lang_param.default == "English"
 
-    def test_source_var_keyword_raises(self) -> None:
+    def test_source_var_keyword_is_accepted(self) -> None:
         specs = [
             Param(name="items", index=0, kind=Param.VAR_KEYWORD, type="Any"),
         ]
-        with pytest.raises(AgentError, match="extras"):
-            _MinimalAgent(
-                name="a",
-                description="d",
-                llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
-                sources=[param_source("extras", specs)],
-            )
+        agent = _MinimalAgent(
+            name="a",
+            description="d",
+            llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
+            sources=[param_source("extras", specs)],
+        )
+        items = next(p for p in agent.parameters if p.name == "items")
+        assert items.kind == Param.VAR_KEYWORD
 
     def test_source_var_positional_is_accepted(self) -> None:
         specs = [
@@ -1564,15 +1565,15 @@ class TestPeerOverlapReconciliation:
 
     def test_same_named_variadic_with_conflicting_kind_across_sources_raises(self) -> None:
         # A same-named variadic declared under different kinds by two peer
-        # sources (pre_invoke's *extra vs post_invoke's **extra) now fails
-        # earlier, at the **kwargs ban on post_invoke.
+        # sources (pre_invoke's *extra vs post_invoke's **extra) fails
+        # reconciliation.
         def pre_with_var_positional(*extra: Any) -> str:
             return str(extra)
 
         def post_with_var_keyword(result: str, **extra: Any) -> str:
             return result
 
-        with pytest.raises(AgentError, match=r"\*\*kwargs"):
+        with pytest.raises(AgentError, match="extra"):
             _MinimalAgent(
                 name="a",
                 description="d",
@@ -2066,7 +2067,7 @@ class TestCreateTask:
         inputs = agent.filter_inputs(_INPUTS)
         assert agent.create_task(inputs).inputs is inputs
 
-    def test_views_are_slices_not_a_partition(self) -> None:
+    def test_inputs_is_the_one_view_and_each_slot_filters_its_own_names(self) -> None:
         def pre(subject: str, shared: str = "p") -> str:
             return f"{subject}:{shared}"
 
@@ -2083,18 +2084,10 @@ class TestCreateTask:
             {"subject": "s", "shared": "x", "only_post": "y", "lang": "fr"}
         )
 
-        task = agent.create_task(inputs)
+        task = agent.pre_process(agent.create_task(inputs))
 
-        assert task.pre_inputs == {"subject": "s", "shared": "x"}
-        assert task.post_inputs == {"shared": "x", "only_post": "y"}
-        # source names only; "lang" is in no other view.
-        assert task.agentic_inputs == {"lang": "fr"}
-        assert "lang" not in task.pre_inputs
-        assert "lang" not in task.post_inputs
-
-
-class TestPreviewLimitRendering:
-    """History is limited by the bound conversation's limits, read at build time."""
+        assert task.inputs == inputs
+        assert task.user_prompt == "s:x"
 
     def _agent(self, **limits: int | None) -> _EchoAgent:
         agent = make_agent(record_enabled=True)
@@ -2355,16 +2348,12 @@ class TestPostProcessAndRecord:
         assert payload["llm_model_data"] == agent.llm_engine.model_data
         assert "started_at" not in payload and "ended_at" not in payload
 
-    def test_post_process_overlays_the_response_onto_post_inputs(self) -> None:
+    def test_post_process_feeds_the_response_to_the_post_stage(self) -> None:
         agent = make_agent(post_invoke=post_with_suffix)
-        task = agent.pre_process(agent.create_task(agent.filter_inputs({**_INPUTS, "suffix": "!"})))
-        while not task.complete:
-            task = agent.act(task)
-        before = dict(task.post_inputs)
 
-        agent.post_process(task)
+        result = agent.invoke({**_INPUTS, "suffix": "!"}).result
 
-        assert task.post_inputs == {**before, "result": task.generated_response}
+        assert result.startswith("ECHO: ") and result.endswith("!")
 
     def test_async_post_process_matches_sync(self) -> None:
         agent = make_agent()
@@ -2849,26 +2838,24 @@ class TestContextMapGrammar:
 class TestBindingConstruction:
     """Construction checks of the pre and post stages."""
 
-    def test_kwargs_in_pre_invoke_raises(self) -> None:
+    def test_a_second_kwargs_owner_raises_naming_both(self) -> None:
         def pre_kwargs(prompt: str, **rest: Any) -> str:
             return prompt
 
-        with pytest.raises(AgentError, match=r"pre_invoke.*\*\*kwargs"):
-            make_agent(pre_invoke=pre_kwargs)
+        with pytest.raises(AgentError, match=r"post_invoke.*pre_invoke.*at most one"):
+            make_agent(pre_invoke=pre_kwargs, post_invoke=post_with_kwargs, response_to_post="items")
 
-    def test_kwargs_in_post_invoke_raises(self) -> None:
-        with pytest.raises(AgentError, match=r"post_invoke.*\*\*kwargs"):
-            make_agent(post_invoke=post_with_kwargs, response_to_post="items")
+    def test_kwargs_in_post_invoke_alone_is_accepted(self) -> None:
+        agent = make_agent(post_invoke=post_with_kwargs, response_to_post="items")
 
-    def test_args_in_pre_and_post_invoke_accepted(self) -> None:
+        assert agent._response_to_post == "items"
+
+    def test_a_second_args_owner_raises(self) -> None:
         def pre_args(*parts: Any) -> str:
             return "".join(str(p) for p in parts)
 
-        agent = make_agent(
-            pre_invoke=pre_args, post_invoke=post_with_args, response_to_post="items"
-        )
-
-        assert agent._response_to_post == "items"
+        with pytest.raises(AgentError, match=r"\*args.*at most one"):
+            make_agent(pre_invoke=pre_args, post_invoke=post_with_args, response_to_post="items")
 
     def test_post_result_key_is_removed(self) -> None:
         assert not hasattr(make_agent(), "post_result_key")
@@ -3026,7 +3013,7 @@ class TestPostStageBinding:
         with pytest.raises(AgentError, match="not post_invoke parameters"):
             make_value_agent("response", post_invoke=None, response_to_post="resp")
 
-    def test_post_process_overlays_bound_values_onto_post_inputs(self) -> None:
+    def test_post_receives_the_inputs_with_the_bound_response_pieces(self) -> None:
         def post(resp: str, tag: str = "t") -> str:
             return f"{resp}|{tag}"
 
@@ -3037,23 +3024,7 @@ class TestPostStageBinding:
             context_map={"b": "ghost"},
         )
 
-        task = agent.create_task(agent.filter_inputs({"prompt": "x", "tag": "T"}))
-        assert task.post_inputs == {"tag": "T"}
-        task = agent.pre_process(task)
-        while not task.complete:
-            task = agent.act(agent.think(task))
-        agent.post_process(task)
-
-        # The sliced piece lands on the task's post inputs; a context-only
-        # name is not added; caller inputs are kept.
-        assert task.post_inputs == {"tag": "T", "resp": 1}
-
-    def test_no_post_stage_leaves_post_inputs_untouched(self) -> None:
-        agent = make_value_agent("response", context_map=["resp"])
-
-        task, _ = _run_until_post(agent, {"prompt": "x"})
-
-        assert task.post_inputs == {}
+        assert agent.invoke({"prompt": "x", "tag": "T"}).result == "1|T"
 
     @pytest.mark.parametrize("binding", [None, ["resp"]])
     def test_zero_parameter_post_runs_and_leaves_signature_alone(self, binding: Any) -> None:
@@ -3735,19 +3706,60 @@ class TestVarKeyword:
 
         assert "x" not in task.inputs and "x" not in task.context
 
-    def test_pre_invoke_var_keyword_raises(self) -> None:
+    def test_pre_invoke_owns_the_var_keyword_and_receives_undeclared_inputs(self) -> None:
+        seen: dict[str, Any] = {}
+
+        def pre(prompt: str, **extras: Any) -> str:
+            seen.update(extras)
+            return prompt
+
+        agent = make_value_agent("r", pre_invoke=pre)
+
+        agent.invoke({"prompt": "p", "tone": "calm"})
+
+        assert seen == {"tone": "calm"}
+
+    def test_post_invoke_owns_the_var_keyword(self) -> None:
+        seen: dict[str, Any] = {}
+
+        def post(resp: Any, **extras: Any) -> Any:
+            seen.update(extras)
+            return resp
+
+        agent = make_value_agent("r", post_invoke=post, response_to_post="resp")
+
+        agent.invoke({"prompt": "p", "tone": "calm"})
+
+        assert seen["tone"] == "calm"
+
+    def test_an_undeclared_input_is_mapped_into_context_through_the_owner(self) -> None:
         def pre(prompt: str, **extras: Any) -> str:
             return prompt
 
-        with pytest.raises(AgentError, match="extras"):
-            make_value_agent("r", pre_invoke=pre)
+        agent = make_value_agent("r", pre_invoke=pre, context_map=["tone"], record_enabled=True)
 
-    def test_post_invoke_var_keyword_raises(self) -> None:
-        def post(resp: Any, **extras: Any) -> Any:
+        agent.invoke({"prompt": "p", "tone": "calm"})
+
+        assert agent.get_conversation().context["tone"].value == "calm"
+
+    def test_a_source_and_pre_invoke_cannot_both_own_the_var_keyword(self) -> None:
+        def pre(prompt: str, **extras: Any) -> str:
+            return prompt
+
+        source = param_source("extras", [Param(name="more", index=0, kind=Param.VAR_KEYWORD, type="Any")])
+
+        with pytest.raises(AgentError, match="at most one"):
+            make_value_agent("r", pre_invoke=pre, sources=[source])
+
+    def test_a_var_keyword_named_like_an_ordinary_parameter_of_another_source_raises(self) -> None:
+        def pre(prompt: str, **tone: Any) -> str:
+            return prompt
+
+        def post(resp: Any, tone: str = "x") -> Any:
             return resp
 
-        with pytest.raises(AgentError, match="extras"):
-            make_value_agent("r", post_invoke=post, response_to_post="resp")
+        with pytest.raises(AgentError, match="tone"):
+            make_value_agent("r", pre_invoke=pre, post_invoke=post, response_to_post="resp")
 
     def test_parameter_named_runtime_context_is_an_ordinary_name(self) -> None:
         def pre(prompt: str, runtime_context: str = "x") -> str:

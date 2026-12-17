@@ -225,12 +225,8 @@ class PlanAskAgent(ThinkingAgent):
         """
         super()._render_slots(task)
         supplier = self._questions_supplier
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in supplier.parameters if p.name in task.agentic_inputs
-        }
         task.questions = check_text_list(
-            supplier.invoke(inputs).result,
+            supplier.invoke(task.inputs).result,
             f"{self.full_name}: questions supplier ({supplier.name!r}) result",
         )
         if not task.questions:
@@ -241,12 +237,8 @@ class PlanAskAgent(ThinkingAgent):
         """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
         await super()._async_render_slots(task)
         supplier = self._questions_supplier
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in supplier.parameters if p.name in task.agentic_inputs
-        }
         task.questions = check_text_list(
-            (await supplier.async_invoke(inputs)).result,
+            (await supplier.async_invoke(task.inputs)).result,
             f"{self.full_name}: questions supplier ({supplier.name!r}) result",
         )
         if not task.questions:

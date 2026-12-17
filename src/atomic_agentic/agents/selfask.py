@@ -312,12 +312,8 @@ class SelfAskAgent(ThinkingAgent):
         if self._thinking_rounds == 0:
             return
         opener = self._opening_question
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in opener.parameters if p.name in task.agentic_inputs
-        }
         task.next_question = check_text(
-            opener.invoke(inputs).result,
+            opener.invoke(task.inputs).result,
             f"{self.full_name}: opening question ({opener.name!r}) result",
         )
         self._render_thinking_instructions(task)
@@ -328,12 +324,8 @@ class SelfAskAgent(ThinkingAgent):
         if self._thinking_rounds == 0:
             return
         opener = self._opening_question
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in opener.parameters if p.name in task.agentic_inputs
-        }
         task.next_question = check_text(
-            (await opener.async_invoke(inputs)).result,
+            (await opener.async_invoke(task.inputs)).result,
             f"{self.full_name}: opening question ({opener.name!r}) result",
         )
         await self._async_render_thinking_instructions(task)

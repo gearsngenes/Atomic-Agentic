@@ -285,17 +285,13 @@ class ToolAgent(Agent, ABC):
         """Render the user instructions into ``task.instructions``.
 
         1. No instructions: return.
-        2. Invoke it once with only its own parameter names from
-           ``task.agentic_inputs``; a non-``str`` result raises ``TypeError``.
+        2. Invoke it once over ``task.inputs`` (it filters them itself); a
+           non-``str`` result raises ``TypeError``.
         """
         instructions = self._instructions
         if instructions is None:
             return
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = instructions.invoke(inputs).result
+        text = instructions.invoke(task.inputs).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "
@@ -308,11 +304,7 @@ class ToolAgent(Agent, ABC):
         instructions = self._instructions
         if instructions is None:
             return
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await instructions.async_invoke(inputs)).result
+        text = (await instructions.async_invoke(task.inputs)).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "

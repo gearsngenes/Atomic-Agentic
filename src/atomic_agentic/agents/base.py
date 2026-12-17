@@ -143,10 +143,13 @@ class Agent(AtomicInvokable, ABC):
 
     Variadics
     ---------
-    A ``**kwargs`` parameter on ``pre_invoke``, ``post_invoke`` or a parameter
-    source raises ``AgentError`` (every name a source consumes must be
-    enumerable at construction); ``*args`` is allowed. Per-call variables come
-    from the conversation (``remember``) or from a declared input.
+    At most one ``*args`` parameter and one ``**kwargs`` parameter across
+    ``pre_invoke``, ``post_invoke`` and the parameter sources (any source may
+    own either); a second of a kind raises ``AgentError``. The owner of
+    ``**kwargs`` makes the agent's signature accept undeclared keywords and
+    receives every input it does not name itself (including keys other slots
+    declare); ``context_map`` can name a key of that payload. The ``*args``
+    owner receives its explicit list or tuple payload under its own name.
 
     ``record_enabled`` / ``records_window``
     ----------------------------------------
@@ -246,23 +249,28 @@ class Agent(AtomicInvokable, ABC):
         # Called once; subclasses have already set their instructions attributes.
         sources = self._extra_parameter_sources()
 
-        # ── Variadic keywords ─────────────────────────────────────────────────────
-        # A **kwargs parameter is not accepted: every name a source consumes
-        # must be enumerable at construction.
+        # ── Variadics ─────────────────────────────────────────────────────────────
+        # At most one *args owner and one **kwargs owner (the latter receives
+        # every undeclared input).
         checked = [
             (pre_tool, "pre_invoke"),
             (post_tool, "post_invoke"),
             *((src, src.name) for src in sources),
         ]
+        owners: dict[str, tuple[str, str]] = {}
         for tool, label in checked:
             for p in () if tool is None else tool.parameters:
-                if p.kind == Param.VAR_KEYWORD:
+                if p.kind not in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD):
+                    continue
+                if p.kind in owners:
+                    shown = "*args" if p.kind == Param.VAR_POSITIONAL else "**kwargs"
                     raise AgentError(
-                        f"Agent.{label} parameter {p.name!r} is a **kwargs parameter, "
-                        "which an agent does not accept (every name a source consumes "
-                        "must be enumerable at construction). Wrap the callable to "
-                        "drop it."
+                        f"Agent.{label} parameter {p.name!r} is a {shown} parameter, "
+                        f"but Agent.{owners[p.kind][0]} already declares "
+                        f"{owners[p.kind][1]!r}; an agent accepts at most one of each. "
+                        "Wrap one callable to drop it."
                     )
+                owners[p.kind] = (label, p.name)
 
         # ── Bindings ─────────────────────────────────────────────────────────
         # A post parameter filled by response_to_post that no other source
@@ -308,9 +316,6 @@ class Agent(AtomicInvokable, ABC):
         self._post_invoke: Optional[AtomicInvokable] = post_tool
         self._context_map: dict[Any, str] = self._normalize_context_map(context_map)
         self._response_to_post = post_binding  # str | dict[Any, str]; {} when unbound
-        self._pre_names = frozenset(p.name for p in pre_declared)
-        self._post_names = frozenset(p.name for p in post_params)
-        self._agentic_names = frozenset(p.name for ps in source_params for p in ps)
 
         # Store Agent runtime configuration.
         self._llm_engine: LLMEngine = llm_engine
@@ -617,22 +622,18 @@ class Agent(AtomicInvokable, ABC):
         mapping, untouched), ``context`` (``WorkingVariable``s of the bound
         conversation's context, each value a ``best_effort_copy``, built by
         ``_seed_context`` -- the seed point; a later ``remember()`` is not
-        visible to the task), the ``pre_inputs``/
-        ``post_inputs``/``agentic_inputs`` views, ``run_id`` (minted only
-        when ``record_enabled``). Right after the task is built (before ``_seed_task``
+        visible to the task), ``context_map`` (the call's snapshot),
+        ``run_id`` (minted only when ``record_enabled``). Right after the task is built (before ``_seed_task``
         and ``pre_process``) ``_seed_context`` writes
         the mapped inputs into ``task.context``: a created variable
         persists only if it is a ``context_map`` destination (``record`` decides).
         ``BasicAgent.act`` writes the mapped response keys the same way
         (create or replace); any other writer must go through ``_write_context``.
 
-        The three views are slices of ``inputs`` by name -- views, not a
-        partition: a name consumed by several buckets goes into each. Post
-        receives the caller inputs for its declared parameters, with bound
-        values overlaid by ``post_process``. ``agentic_inputs`` holds the
-        names the agent's parameter sources declare (the instructions); it is
-        the union over all sources, and each source takes only its own names
-        from it.
+        ``inputs`` is the one view: every slot (``pre_invoke``, the
+        instructions, ``post_invoke``) is invoked over it and filters out its
+        own names; the post stage also gets the ``response_to_post`` pieces
+        overlaid.
 
         The task class comes from ``_TASK_CLS``; ``_seed_task`` then does any
         family-specific seeding. Not overridden by subclasses. Pure
@@ -655,9 +656,6 @@ class Agent(AtomicInvokable, ABC):
             conversation=active_key,
             context={},
             context_map=dict(self._context_map),
-            pre_inputs={k: v for k, v in inputs.items() if k in self._pre_names},
-            post_inputs={k: v for k, v in inputs.items() if k in self._post_names},
-            agentic_inputs={k: v for k, v in inputs.items() if k in self._agentic_names},
             run_id=uuid4().hex if self._record_enabled else None,
         )
         memo = self._seed_context(task, conversation.context)
@@ -674,8 +672,9 @@ class Agent(AtomicInvokable, ABC):
            holds any value; ``record`` saves only data back).
         2. ``task.context_map`` contributes each ``str`` source present in
            ``task.inputs`` (a defaulted one counts, since ``filter_inputs``
-           already injected it) under its destination; an absent source is
-           skipped and a later entry wins a shared destination.
+           already injected it), else in the ``**kwargs`` payload, under its
+           destination; an absent source is skipped and a later entry wins a
+           shared destination.
         3. One ``_write_context`` with ``create=True``: a writable variable is
            replaced, a readonly one skipped, an absent one created.
         4. Every value is replaced by ``best_effort_copy`` with one memo for the
@@ -687,10 +686,18 @@ class Agent(AtomicInvokable, ABC):
         task.context.update(
             {name: WorkingVariable.from_variable(variable) for name, variable in context.items()}
         )
-        bound = {
-            dest: task.inputs[src] for src, dest in task.context_map.items()
-            if isinstance(src, str) and src in task.inputs
-        }
+        kwargs_name = next(
+            (p.name for p in self.parameters if p.kind == Param.VAR_KEYWORD), None
+        )
+        payload = task.inputs.get(kwargs_name, {})
+        bound = {}
+        for src, dest in task.context_map.items():
+            if not isinstance(src, str):
+                continue
+            if src in task.inputs:
+                bound[dest] = task.inputs[src]
+            elif src in payload:
+                bound[dest] = payload[src]
         self._write_context(task, bound, create=True)
         memo: dict[int, Any] = {}
         for name, variable in list(task.context.items()):
@@ -741,7 +748,7 @@ class Agent(AtomicInvokable, ABC):
     def pre_process(self, task: AgentTask) -> AgentTask:
         """Produce the prompt, then render the instructions.
 
-        1. Run ``pre_invoke`` over ``task.pre_inputs``; always overwrites
+        1. Run ``pre_invoke`` over ``task.inputs``; always overwrites
            ``task.user_prompt``. A non-``str`` result raises ``TypeError``
            naming the stage; errors the stage raises propagate unchanged.
         2. Last step: ``_render_slots(task)`` renders the agent's
@@ -750,7 +757,7 @@ class Agent(AtomicInvokable, ABC):
         Returns ``task``.
         """
         logger.debug(f"Agent.{self.name}.pre_invoke preprocessing inputs")
-        raw_prompt = self._pre_invoke.invoke(task.pre_inputs).result
+        raw_prompt = self._pre_invoke.invoke(task.inputs).result
         if not isinstance(raw_prompt, str):
             raise TypeError(
                 f"{self._pre_invoke.name!r} returned {type(raw_prompt).__name__}; "
@@ -764,7 +771,7 @@ class Agent(AtomicInvokable, ABC):
         """Async mirror of ``pre_process``; ends with
         ``_async_render_slots(task)``."""
         logger.debug(f"Agent.{self.name}.pre_invoke preprocessing inputs asynchronously")
-        raw_prompt = (await self._pre_invoke.async_invoke(task.pre_inputs)).result
+        raw_prompt = (await self._pre_invoke.async_invoke(task.inputs)).result
         if not isinstance(raw_prompt, str):
             raise TypeError(
                 f"{self._pre_invoke.name!r} returned {type(raw_prompt).__name__}; "
@@ -898,15 +905,14 @@ class Agent(AtomicInvokable, ABC):
         entries = render_context_entries(task.context, limit=limit)
         return render_task_block(task.user_prompt, entries, self._CONTEXT_PREAMBLE)
 
-    def _bind_response(self, task: AgentTask) -> None:
-        """Slice the generated response per ``response_to_post``.
+    def _bind_response(self, task: AgentTask) -> dict[str, Any]:
+        """Slice the generated response per ``response_to_post`` and return the
+        pieces (every destination is a post parameter, checked at construction).
 
-        1. The response is sliced first (``slice_response``, skipping missing
-           selectors), so a bad response shape raises before anything runs or
-           is written. A ``str``/``bytes``/``bytearray`` response with selectors raises
-           ``AgentInvocationError``; any other ``TypeError`` propagates.
-        2. The pieces overwrite those entries of ``task.post_inputs`` (every
-           destination is a post parameter, checked at construction).
+        The response is sliced with ``slice_response`` (skipping missing
+        selectors), so a bad response shape raises before anything runs. A
+        ``str``/``bytes``/``bytearray`` response with selectors raises
+        ``AgentInvocationError``; any other ``TypeError`` propagates.
         """
         response = task.generated_response
         try:
@@ -917,7 +923,7 @@ class Agent(AtomicInvokable, ABC):
             if isinstance(response, (str, bytes, bytearray)):
                 raise AgentInvocationError(str(exc)) from exc
             raise
-        task.post_inputs.update(post_bound)
+        return post_bound
     @staticmethod
     def _write_context(
         task: AgentTask, bound: Mapping[str, Any], *, create: bool = False
@@ -941,31 +947,30 @@ class Agent(AtomicInvokable, ABC):
     def post_process(self, task: AgentTask) -> dict[str, Any]:
         """Resolve response bindings, run ``post_invoke`` and build the result.
 
-        1. Slice ``task.generated_response`` per ``response_to_post`` and
-           overlay the pieces onto
-           ``task.post_inputs`` (can raise before anything runs).
+        1. Slice ``task.generated_response`` per ``response_to_post``
+           (can raise before anything runs).
         2. With no post stage the response is the result; otherwise ``post_invoke``
-           runs over ``task.post_inputs``.
+           runs over ``task.inputs`` with those pieces overlaid.
         3. Build the result payload from the task.
         Errors from steps 1-2 propagate unchanged, before ``record``, so
         nothing is written and the turn is not recorded.
         """
         logger.debug(f"Agent.{self.name}.post_invoke postprocessing result")
-        self._bind_response(task)
+        pieces = self._bind_response(task)
         if self._post_invoke is None:
             result = task.generated_response
         else:
-            result = self._post_invoke.invoke(task.post_inputs).result
+            result = self._post_invoke.invoke({**task.inputs, **pieces}).result
         return self.result_payload_from_task(task, result)
 
     async def async_post_process(self, task: AgentTask) -> dict[str, Any]:
         """Async mirror of ``post_process``."""
         logger.debug(f"Agent.{self.name}.post_invoke postprocessing result asynchronously")
-        self._bind_response(task)
+        pieces = self._bind_response(task)
         if self._post_invoke is None:
             result = task.generated_response
         else:
-            result = (await self._post_invoke.async_invoke(task.post_inputs)).result
+            result = (await self._post_invoke.async_invoke({**task.inputs, **pieces})).result
         return self.result_payload_from_task(task, result)
 
     def _record_base_fields(self, task: AgentTask) -> dict[str, Any]:
