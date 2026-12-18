@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 from typing import Any, Mapping
 
 import pytest
 
-from atomic_agentic.models.parameters import ParamSpec, normalize_type_tuple
-from atomic_agentic.constants.core import NO_VAL
+from atomic_agentic.models.parameters import OptionalParam, Param, normalize_type_tuple
 
 
 class TestNormalizeTypeTuple:
@@ -44,59 +43,56 @@ class TestNormalizeTypeTuple:
         with pytest.raises(TypeError, match="my_field"):
             normalize_type_tuple(3, label="my_field")  # type: ignore[arg-type]
 
-    def test_param_spec_type_accepts_a_set(self) -> None:
-        spec = ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type={"str", "int"})
+    def test_param_type_accepts_a_set(self) -> None:
+        spec = Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type={"str", "int"})
         assert spec.type == ("int", "str")
+
+
+_REQUIRED = object()
 
 
 def make_param(
     name: str,
     index: int,
-    kind: str = ParamSpec.POSITIONAL_OR_KEYWORD,
+    kind: str = Param.POSITIONAL_OR_KEYWORD,
     *,
     type_: str = "Any",
-    default: Any = NO_VAL,
+    default: Any = _REQUIRED,
     description: str | None = None,
-) -> ParamSpec:
-    return ParamSpec(
-        name=name,
-        index=index,
-        kind=kind,
-        type=type_,
-        default=default,
-        description=description,
-    )
+) -> Param:
+    fields = dict(name=name, index=index, kind=kind, type=type_, description=description)
+    if default is _REQUIRED:
+        return Param(**fields)
+    return OptionalParam(**fields, default=default)
 
 
-class TestParamSpec:
-    def test_paramspec_attribute_view_is_warning_free(self) -> None:
-        spec = ParamSpec(
+class TestParam:
+    def test_param_attribute_view_is_warning_free(self) -> None:
+        spec = Param(
             name="x",
             index=0,
-            kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+            kind=Param.POSITIONAL_OR_KEYWORD,
             type="int",
-            default=NO_VAL,
         )
 
         assert spec.name == "x"
         assert spec.index == 0
-        assert spec.kind == ParamSpec.POSITIONAL_OR_KEYWORD
+        assert spec.kind == Param.POSITIONAL_OR_KEYWORD
         assert spec.type == ("int",)
-        assert spec.default is NO_VAL
+        assert not spec.has_default
 
-    def test_paramspec_mapping_getitem_is_not_supported(self) -> None:
-        spec = ParamSpec(
+    def test_param_mapping_getitem_is_not_supported(self) -> None:
+        spec = Param(
             name="x",
             index=0,
-            kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+            kind=Param.POSITIONAL_OR_KEYWORD,
             type="int",
-            default=NO_VAL,
         )
 
         with pytest.raises(TypeError):
             _ = spec["name"]  # type: ignore[index]
 
-    def test_paramspec_mapping_helpers_are_not_supported(self) -> None:
+    def test_param_mapping_helpers_are_not_supported(self) -> None:
         spec = make_param("x", 0, type_="int")
 
         with pytest.raises(AttributeError):
@@ -117,11 +113,11 @@ class TestParamSpec:
         with pytest.raises(AttributeError):
             spec.values()  # type: ignore[attr-defined]
 
-    def test_paramspec_stores_default_when_present(self) -> None:
-        spec = ParamSpec(
+    def test_param_stores_default_when_present(self) -> None:
+        spec = OptionalParam(
             name="limit",
             index=0,
-            kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+            kind=Param.POSITIONAL_OR_KEYWORD,
             type="int",
             default=10,
         )
@@ -129,24 +125,24 @@ class TestParamSpec:
         assert spec.to_dict()["default"] == 10
         assert spec.default == 10
 
-    def test_paramspec_omits_default_key_when_default_is_no_val(self) -> None:
+    def test_param_omits_default_key_when_required(self) -> None:
         spec = make_param("x", 0)
 
         assert "default" not in spec.to_dict()
-        assert spec.default is NO_VAL
+        assert not spec.has_default
 
-    def test_replace_default_leaves_original_spec_and_hash_unchanged(self) -> None:
-        spec = ParamSpec(
+    def test_with_default_leaves_original_spec_and_hash_unchanged(self) -> None:
+        spec = Param(
             name="x",
             index=0,
-            kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+            kind=Param.POSITIONAL_OR_KEYWORD,
             type="int",
         )
         original_hash = hash(spec)
 
-        new = replace(spec, default=5)
+        new = spec.with_default(5)
 
-        assert spec.default is NO_VAL
+        assert not spec.has_default
         assert hash(spec) == original_hash
         assert new.default == 5
         assert (new.name, new.index, new.kind, new.type) == (
@@ -156,75 +152,76 @@ class TestParamSpec:
             spec.type,
         )
 
-    def test_paramspec_is_mapping_immutable_via_setitem(self) -> None:
+    def test_param_is_mapping_immutable_via_setitem(self) -> None:
         spec = make_param("x", 0)
 
         with pytest.raises(TypeError):
             spec["name"] = "y"
 
-    def test_paramspec_is_mapping_immutable_via_delitem(self) -> None:
+    def test_param_is_mapping_immutable_via_delitem(self) -> None:
         spec = make_param("x", 0)
 
         with pytest.raises(TypeError):
             del spec["name"]
 
-    def test_paramspec_to_dict_round_trip_without_default(self) -> None:
+    def test_param_to_dict_round_trip_without_default(self) -> None:
         spec = make_param("x", 0, type_="str")
 
         data = spec.to_dict()
-        round_trip = ParamSpec.from_dict(data)
+        round_trip = Param.from_dict(data)
 
         assert data == {
             "name": "x",
             "index": 0,
-            "kind": ParamSpec.POSITIONAL_OR_KEYWORD,
+            "kind": Param.POSITIONAL_OR_KEYWORD,
             "type": ["str"],
         }
         assert round_trip.name == spec.name
         assert round_trip.index == spec.index
         assert round_trip.kind == spec.kind
         assert round_trip.type == spec.type
-        assert round_trip.default is NO_VAL
+        assert type(round_trip) is Param
+        assert not round_trip.has_default
 
-    def test_paramspec_to_dict_round_trip_with_default(self) -> None:
+    def test_param_to_dict_round_trip_with_default(self) -> None:
         spec = make_param("limit", 0, type_="int", default=10)
 
         data = spec.to_dict()
-        round_trip = ParamSpec.from_dict(data)
+        round_trip = Param.from_dict(data)
 
         assert data == {
             "name": "limit",
             "index": 0,
-            "kind": ParamSpec.POSITIONAL_OR_KEYWORD,
+            "kind": Param.POSITIONAL_OR_KEYWORD,
             "type": ["int"],
             "default": 10,
         }
         assert round_trip.default == 10
 
-    def test_paramspec_from_dict_requires_mapping(self) -> None:
+    def test_param_from_dict_requires_mapping(self) -> None:
         with pytest.raises(TypeError):
-            ParamSpec.from_dict(["not", "a", "mapping"])  # type: ignore[arg-type]
+            Param.from_dict(["not", "a", "mapping"])  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         "data",
         [
             {},
-            {"name": "x", "index": 0, "kind": ParamSpec.POSITIONAL_OR_KEYWORD},
-            {"name": "x", "index": "0", "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": "Any"},
-            {"name": 123, "index": 0, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": "Any"},
+            {"name": "x", "index": 0, "kind": Param.POSITIONAL_OR_KEYWORD},
+            {"name": "x", "index": "0", "kind": Param.POSITIONAL_OR_KEYWORD, "type": "Any"},
+            {"name": 123, "index": 0, "kind": Param.POSITIONAL_OR_KEYWORD, "type": "Any"},
             {"name": "x", "index": 0, "kind": 123, "type": "Any"},
-            {"name": "x", "index": 0, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": 123},
+            {"name": "x", "index": 0, "kind": Param.POSITIONAL_OR_KEYWORD, "type": 123},
         ],
     )
-    def test_paramspec_from_dict_rejects_malformed_mapping(
+    def test_param_from_dict_rejects_malformed_mapping(
         self,
         data: Mapping[str, Any],
     ) -> None:
         with pytest.raises(TypeError):
-            ParamSpec.from_dict(data)
+            Param.from_dict(data)
 
 
-class TestParamSpecDescription:
+class TestParamDescription:
     def test_description_defaults_to_none(self) -> None:
         spec = make_param("x", 0)
         assert spec.description is None
@@ -234,37 +231,37 @@ class TestParamSpecDescription:
         assert spec.description == "the x value"
 
     def test_description_strips_surrounding_whitespace(self) -> None:
-        spec = ParamSpec(
-            name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+        spec = Param(
+            name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
             type="Any", description="  hello  ",
         )
         assert spec.description == "hello"
 
     def test_description_whitespace_only_coerced_to_none(self) -> None:
-        spec = ParamSpec(
-            name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+        spec = Param(
+            name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
             type="Any", description="   ",
         )
         assert spec.description is None
 
     def test_description_empty_string_coerced_to_none(self) -> None:
-        spec = ParamSpec(
-            name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+        spec = Param(
+            name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
             type="Any", description="",
         )
         assert spec.description is None
 
     def test_description_none_explicit_accepted(self) -> None:
-        spec = ParamSpec(
-            name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+        spec = Param(
+            name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
             type="Any", description=None,
         )
         assert spec.description is None
 
     def test_description_wrong_type_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
-            ParamSpec(
-                name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+            Param(
+                name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
                 type="Any", description=123,  # type: ignore[arg-type]
             )
 
@@ -282,17 +279,17 @@ class TestParamSpecDescription:
         assert data == {
             "name": "x",
             "index": 0,
-            "kind": ParamSpec.POSITIONAL_OR_KEYWORD,
+            "kind": Param.POSITIONAL_OR_KEYWORD,
             "type": ["str"],
             "description": "the value",
         }
-        round_trip = ParamSpec.from_dict(data)
+        round_trip = Param.from_dict(data)
         assert round_trip.description == "the value"
 
     def test_from_dict_absent_description_key_yields_none(self) -> None:
-        spec = ParamSpec.from_dict({
+        spec = Param.from_dict({
             "name": "x", "index": 0,
-            "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": "Any",
+            "kind": Param.POSITIONAL_OR_KEYWORD, "type": "Any",
         })
         assert spec.description is None
 
@@ -308,3 +305,69 @@ class TestParamSpecDescription:
 
         result = to_parameter_list(["x", "y"])
         assert all(p.description is None for p in result)
+
+
+class TestOptionalParam:
+    def test_required_param_has_no_default_attribute(self) -> None:
+        spec = make_param("x", 0)
+
+        assert spec.has_default is False
+        with pytest.raises(AttributeError):
+            spec.default  # noqa: B018
+
+    def test_optional_param_none_default_is_real(self) -> None:
+        spec = make_param("x", 0, default=None)
+
+        assert isinstance(spec, OptionalParam)
+        assert spec.has_default is True
+        assert spec.default is None
+
+    def test_param_and_optional_param_with_equal_fields_are_not_equal(self) -> None:
+        required = make_param("x", 0)
+        optional = required.with_default(None)
+
+        assert required != optional
+
+    def test_with_default_and_without_default_round_trip_keep_every_field(self) -> None:
+        spec = make_param("x", 0, type_="int", description="the x")
+
+        optional = spec.with_default(3)
+        back = optional.without_default()
+
+        assert type(optional) is OptionalParam
+        assert optional.default == 3
+        assert type(back) is Param
+        assert back == spec
+        assert optional.description == "the x"
+
+    def test_with_default_on_optional_param_replaces_the_default(self) -> None:
+        spec = make_param("x", 0, default=1)
+
+        assert spec.with_default(2).default == 2
+
+    def test_to_dict_omits_default_for_param_and_keeps_none_for_optional(self) -> None:
+        assert "default" not in make_param("x", 0).to_dict()
+        assert make_param("x", 0, default=None).to_dict()["default"] is None
+
+    def test_from_dict_picks_class_by_default_key(self) -> None:
+        base = {"name": "x", "index": 0, "kind": Param.POSITIONAL_OR_KEYWORD, "type": ["int"]}
+
+        assert type(Param.from_dict(base)) is Param
+        assert type(OptionalParam.from_dict(base)) is Param
+        with_none = Param.from_dict({**base, "default": None})
+        assert type(with_none) is OptionalParam
+        assert with_none.default is None
+
+    def test_optional_param_default_is_keyword_only(self) -> None:
+        spec = OptionalParam("x", 0, Param.POSITIONAL_OR_KEYWORD, ("int",), default=1)
+
+        assert spec.default == 1
+        with pytest.raises(TypeError):
+            OptionalParam("x", 0, Param.POSITIONAL_OR_KEYWORD, ("int",), None, 1)  # type: ignore[misc]
+
+    def test_deepcopied_required_param_equals_original(self) -> None:
+        import copy
+
+        spec = make_param("q", 0, Param.KEYWORD_ONLY, type_="str")
+
+        assert copy.deepcopy(spec) == spec

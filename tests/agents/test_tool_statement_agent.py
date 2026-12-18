@@ -46,12 +46,6 @@ class TestToolStatementAgentContract:
     def test_abstract_set_is_exactly_the_six_hooks(self) -> None:
         assert ToolStatementAgent.__abstractmethods__ == frozenset(_HOOKS)
 
-    def test_prepare_defaults_to_a_no_op(self) -> None:
-        agent = make_stub_tool_statement_agent()
-        task = _new_task(agent)
-
-        assert agent.prepare(task) is task
-
     def test_the_stub_implements_every_hook(self) -> None:
         assert StubToolStatementAgent.__abstractmethods__ == frozenset()
 
@@ -73,29 +67,29 @@ class TestNamespace:
 
 class TestSeedTask:
     def test_a_context_name_that_is_a_registered_tool_id_is_rejected(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": "add"})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
         with pytest.raises(AgentInvocationError, match="add"):
             _new_task(agent)
 
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": "add"})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
         with pytest.raises(AgentInvocationError, match=r"\['add'\] are also registered tool ids"):
             _new_task(agent)
 
     @pytest.mark.parametrize(
-        "name", ["__attr__", "py_builtin", "__result__", "__builtins__", "len", "id", "input", "_SUB_0", "_SUB_x"]
+        "name", ["__attr__", "py_builtin", "__builtins__", "len", "id", "input", "_SUB_0", "_SUB_x"]
     )
     def test_a_reserved_context_name_is_rejected(self, name: str) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": name})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
         with pytest.raises(AgentInvocationError, match="are reserved"):
             _new_task(agent)
 
     @pytest.mark.parametrize("name", ["_hidden", "__random_name__"])
     def test_a_non_reserved_context_name_is_allowed(self, name: str) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], inputs_to_context={"prompt": name})
+        agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
         _new_task(agent)
 
@@ -246,22 +240,32 @@ class TestCommitBindsNonData:
 
         assert agent._commit(_new_task(agent), [_statement(source, agent)]) == []
 
+    def test_a_result_assignment_is_filed_but_never_bound(self) -> None:
+        agent = make_stub_tool_statement_agent(sandbox=[add])
+        task = _new_task(agent)
+
+        failed = agent._commit(task, [_statement("__result__ = add(1, 2)", agent)])
+
+        assert failed == []
+        assert [s.source for s in task.completed] == ["__result__ = add(1, 2)"]
+        assert "__result__" not in task.context
+
     def test_a_non_data_return_is_kept(self) -> None:
         agent = make_stub_tool_statement_agent()
         task = _new_task(agent)
 
-        assert agent._commit(task, [_statement("return zip([1], [2])", agent)]) == []
+        assert agent._commit(task, [_statement("__result__ = zip([1], [2])", agent)]) == []
         assert list(task.completed[0].value) == [(1, 2)]
 
     def test_planact_answers_with_non_data_and_the_next_turn_still_runs(self) -> None:
-        engine = FakeLLMEngine(["return iter([1])", "return 2"])
+        engine = FakeLLMEngine(["__result__ = iter([1])", "__result__ = 2"])
         agent = PlanActAgent(name="p", description="d", llm_engine=engine)
 
         assert list(agent.invoke({"prompt": "go"}).result) == [1]
         assert agent.invoke({"prompt": "again"}).result == 2
 
     def test_react_binds_a_non_data_value_and_uses_it_next_round(self) -> None:
-        engine = FakeLLMEngine(["m = iter([1, 2])", "return list(m)"])
+        engine = FakeLLMEngine(["m = iter([1, 2])", "__result__ = list(m)"])
         agent = ReActAgent(name="r", description="d", llm_engine=engine)
 
         result = agent.invoke({"prompt": "go"})
@@ -273,18 +277,18 @@ class TestCommitBindsNonData:
 class TestInPlaceChangesPersist:
     @pytest.mark.parametrize("agent_cls", [PlanActAgent, ReActAgent])
     def test_an_in_place_change_to_a_held_variable_is_saved(self, agent_cls: Any) -> None:
-        replies = ["items.append(4)\nreturn len(items)"] if agent_cls is PlanActAgent else [
-            "items.append(4)", "return len(items)"
+        replies = ["items.append(4)\n__result__ = len(items)"] if agent_cls is PlanActAgent else [
+            "items.append(4)", "__result__ = len(items)"
         ]
         engine = FakeLLMEngine(replies)
-        agent = agent_cls(name="a", description="d", llm_engine=engine)
+        agent = agent_cls(name="a", description="d", llm_engine=engine, context_map=["items"])
         agent.get_conversation().remember("items", [1, 2])
 
         assert agent.invoke({"prompt": "go"}).result == 3
         assert agent.get_conversation().context["items"].value == [1, 2, 4]
 
     def test_a_scratch_name_is_not_saved(self) -> None:
-        engine = FakeLLMEngine(["tmp = [1]", "return len(tmp)"])
+        engine = FakeLLMEngine(["tmp = [1]", "__result__ = len(tmp)"])
         agent = ReActAgent(name="r", description="d", llm_engine=engine)
 
         assert agent.invoke({"prompt": "go"}).result == 1

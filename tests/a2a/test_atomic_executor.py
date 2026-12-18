@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from a2a.helpers import new_data_part, new_text_part
 from a2a.server.agent_execution import RequestContext
 from a2a.server.events import EventQueueLegacy
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -24,7 +25,7 @@ from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import PARAM_SCHEMA_EXT_URI, TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.exceptions import A2AProxyError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop_background_loop
 
 
@@ -33,8 +34,8 @@ from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop
 # --------------------------------------------------------------------------- #
 
 
-def make_param(name: str, index: int) -> ParamSpec:
-    return ParamSpec(name=name, index=index, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+def make_param(name: str, index: int) -> Param:
+    return Param(name=name, index=index, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
 
 class AddInvokable(AtomicInvokable):
@@ -53,6 +54,20 @@ def make_add_invokable(name: str = "add") -> AddInvokable:
         description="Adds two numbers.",
         parameters=[make_param("a", 0), make_param("b", 1)],
         return_type="int",
+    )
+
+
+class ShoutInvokable(AtomicInvokable):
+    def _invoke_impl(self, inputs): return {"result": inputs["text"].upper()}
+    async def _async_invoke_impl(self, inputs): return {"result": inputs["text"].upper()}
+
+
+def make_shout_invokable(name: str = "shout") -> ShoutInvokable:
+    return ShoutInvokable(
+        name=name,
+        description="Upper-cases text.",
+        parameters=[Param(name="text", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str")],
+        return_type="str",
     )
 
 
@@ -182,10 +197,10 @@ def make_described_invokable(name: str = "described") -> DescribedInvokable:
         name=name,
         description="Described invokable.",
         parameters=[
-            ParamSpec(
+            Param(
                 name="value",
                 index=0,
-                kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                kind=Param.POSITIONAL_OR_KEYWORD,
                 type="Any",
                 description="The value to echo back.",
             )
@@ -287,7 +302,11 @@ def fixture_server():
     http_url = f"http://127.0.0.1:{port}"
 
     executor = A2AtomicExecutor(
-        {"add": make_add_invokable("add"), "boom": make_failing_invokable("boom")}
+        {
+            "add": make_add_invokable("add"),
+            "boom": make_failing_invokable("boom"),
+            "shout": make_shout_invokable("shout"),
+        }
     )
     card = executor.to_agent_card(
         http_url, name="AtomicFixtureAgent", description="Fixture.", transport_mode=TRANSPORT_JSON_RPC
@@ -375,11 +394,38 @@ class TestEndToEndDispatch:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             skills = hub.list_skills()
-            assert set(skills) == {"add", "boom"}
+            assert set(skills) == {"add", "boom", "shout"}
             assert skills["add"].description == "Adds two numbers."
             assert len(skills["add"].params) == 2
         finally:
             hub.close()
+
+
+class TestTextInput:
+    @staticmethod
+    def _send(fixture_server: FixtureServer, skill: str, parts: list[Any]) -> Any:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
+        try:
+            return hub.send_parts(parts, metadata={"skill_id": skill})
+        finally:
+            hub.close()
+
+    def test_text_binds_to_the_single_required_str_parameter(self, fixture_server: FixtureServer) -> None:
+        sent = self._send(fixture_server, "shout", [new_text_part("hello")])
+
+        assert sent.state == "TASK_STATE_COMPLETED"
+        assert sent.task_id and sent.context_id
+        assert MessageToDict(sent.parts[0].data) == {"__atomic_result__": "HELLO"}
+
+    def test_text_for_a_multi_parameter_skill_fails_the_task(self, fixture_server: FixtureServer) -> None:
+        with pytest.raises(A2AProxyError, match="TASK_STATE_FAILED"):
+            self._send(fixture_server, "add", [new_text_part("hello")])
+
+    def test_more_than_one_data_part_fails_the_task(self, fixture_server: FixtureServer) -> None:
+        parts = [new_data_part({"a": 1, "b": 2}), new_data_part({"a": 3, "b": 4})]
+
+        with pytest.raises(A2AProxyError, match="TASK_STATE_FAILED"):
+            self._send(fixture_server, "add", parts)
 
 
 class TestHubNameFiltering:
@@ -400,7 +446,7 @@ class TestHubNameFiltering:
             fixture_server.http_url, TRANSPORT_JSON_RPC, exclude_names=["boom"]
         )
         try:
-            assert set(hub.list_skills()) == {"add"}
+            assert set(hub.list_skills()) == {"add", "shout"}
         finally:
             hub.close()
 

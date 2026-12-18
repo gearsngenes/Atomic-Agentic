@@ -9,7 +9,6 @@ from ...constants.agents import (
     KWARGS_UNPACK_KEY,
     PY_BUILTIN_ALIAS,
 )
-from ...constants.core import NO_VAL
 from ...utils.core import render_value as _render
 from ..results import AtomicResult
 
@@ -72,7 +71,7 @@ class Step:
     carries its ``error``.
 
     output : Any
-        What the step produced, ``NO_VAL`` until it runs: the full
+        What the step produced, ``None`` until it runs (read ``status``): the full
         ``AtomicResult`` envelope for a tool step, the plain value for an eval
         step. Read it through ``result`` and ``value``.
     error : Exception | None
@@ -86,7 +85,7 @@ class Step:
     name: Optional[str] = None
     args: tuple[Any, ...] = ()
     kwargs: Optional[dict[str, Any]] = field(default_factory=dict)
-    output: Any = NO_VAL
+    output: Any = None
     error: Optional[Exception] = None
     status: str = "not_run"
 
@@ -123,9 +122,9 @@ class Step:
 
     @property
     def value(self) -> Any:
-        """The plain value (``result.result`` for a tool step); ``NO_VAL`` until it runs."""
+        """The plain value (``result.result`` for a tool step); ``None`` unless it ran."""
         if self.status != "ran":
-            return NO_VAL
+            return None
         return self.output.result if self.kind == "tool" else self.output
 
     def to_dict(self) -> dict[str, Any]:
@@ -138,7 +137,7 @@ class Step:
             "args": [_render(v) for v in self.args],
             "kwargs": None if self.kwargs is None else {k: _render(v) for k, v in self.kwargs.items()},
             "result": None if self.result is None else self.result.to_dict(),
-            "value": None if self.value is NO_VAL else self.value,
+            "value": self.value,
             "error": None if self.error is None else repr(self.error),
             "status": self.status,
         }
@@ -158,11 +157,9 @@ class Statement:
         Position among the statements of the run.
     source : str
         The statement as written (``ast.unparse`` of the parsed node).
-    kind : str
-        ``"assign"`` (binds ``target``), ``"call"`` (a bare call) or
-        ``"return"``.
     target : str | None
-        The name an assignment binds; ``None`` for a bare call or a return.
+        The name an assignment binds; ``None`` for a bare call.
+        ``__result__`` marks the statement that ends the work.
     steps : tuple[Step, ...]
 
     Derived from the steps (never stored)
@@ -171,12 +168,11 @@ class Statement:
         ``"failed"`` if any step failed, ``"done"`` if the own (last) step
         ran, else ``"not_run"``.
     value : Any
-        The own step's value once done; ``NO_VAL`` otherwise.
+        The own step's value once done; ``None`` otherwise.
     """
 
     ordinal: int
     source: str
-    kind: str
     target: Optional[str]
     steps: tuple[Step, ...]
 
@@ -188,16 +184,15 @@ class Statement:
 
     @property
     def value(self) -> Any:
-        return self.steps[-1].value if self.status == "done" else NO_VAL
+        return self.steps[-1].value if self.status == "done" else None
 
     def to_dict(self) -> dict[str, Any]:
         """Debugging/observability snapshot; never used to rebuild a statement."""
         return {
             "ordinal": self.ordinal,
             "source": self.source,
-            "kind": self.kind,
             "target": self.target,
             "steps": [step.to_dict() for step in self.steps],
             "status": self.status,
-            "value": None if self.value is NO_VAL else self.value,
+            "value": self.value,
         }

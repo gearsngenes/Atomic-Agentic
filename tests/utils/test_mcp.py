@@ -5,8 +5,7 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.models.parameters import ParamSpec
-from atomic_agentic.constants.core import NO_VAL
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.utils.mcp import (
     _build_mcp_tool_metadata,
     _infer_mcp_extraction_mode,
@@ -196,10 +195,10 @@ class TestBuildMcpToolMetadata:
         assert metadata["raw_metadata"]["title"] == "Search"
 
         params = metadata["parameters"]
-        assert [(p.name, p.kind, p.type, p.default, p.description) for p in params] == [
-            ("query", ParamSpec.POSITIONAL_OR_KEYWORD, ("str",), NO_VAL, "The search query."),
-            ("top_k", ParamSpec.POSITIONAL_OR_KEYWORD, ("int",), 5, None),
-            ("debug", ParamSpec.POSITIONAL_OR_KEYWORD, ("bool",), None, None),
+        assert [(p.name, p.kind, p.type, getattr(p, "default", "<required>"), p.description) for p in params] == [
+            ("query", Param.POSITIONAL_OR_KEYWORD, ("str",), "<required>", "The search query."),
+            ("top_k", Param.POSITIONAL_OR_KEYWORD, ("int",), 5, None),
+            ("debug", Param.POSITIONAL_OR_KEYWORD, ("bool",), None, None),
         ]
 
 
@@ -275,7 +274,25 @@ class TestMcpParameterNames:
         meta = _build_mcp_tool_metadata(self._tool({DEC: {"type": "string"}}, [COMP]))
         spec = meta["parameters"][0]
         assert spec.name == COMP
-        assert spec.default is NO_VAL
+        assert not spec.has_default
+
+    def test_required_name_ignores_schema_default(self) -> None:
+        meta = _build_mcp_tool_metadata(self._tool({"q": {"type": "string", "default": "x"}}, ["q"]))
+        spec = meta["parameters"][0]
+        assert type(spec) is Param
+        assert not spec.has_default
+
+    def test_optional_name_with_null_default_is_optional_none(self) -> None:
+        meta = _build_mcp_tool_metadata(self._tool({"q": {"type": "string", "default": None}}))
+        spec = meta["parameters"][0]
+        assert type(spec) is OptionalParam
+        assert spec.default is None
+
+    def test_optional_name_without_default_key_is_optional_none(self) -> None:
+        meta = _build_mcp_tool_metadata(self._tool({"q": {"type": "string"}}))
+        spec = meta["parameters"][0]
+        assert type(spec) is OptionalParam
+        assert spec.default is None
 
     def test_keyword_property_raises_a_clear_error(self) -> None:
         with pytest.raises(ValueError, match="MCP tool 'remote': parameter 'class' is not a usable parameter name"):

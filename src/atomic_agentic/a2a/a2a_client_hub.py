@@ -29,7 +29,7 @@ from ..constants.a2a_sdk import (
 )
 from ..constants.core import HeaderValue
 from ..exceptions import A2AProxyError
-from ..models.a2a_sdk import A2AtomicSkillMetadata
+from ..models.a2a_sdk import A2AtomicSkillMetadata, A2ASendResult
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
@@ -427,7 +427,7 @@ class A2AClientHub:
         spec-compliant A2A server that never published AA's extension is a
         legitimate, expected case, not a malformed one. A malformed *present*
         entry (bad shape once the extension IS there) raises naturally out of
-        A2AtomicSkillMetadata.from_dict/ParamSpec.from_dict and propagates to
+        A2AtomicSkillMetadata.from_dict/Param.from_dict and propagates to
         the caller (constructor or refresh).
 
         include_names/exclude_names (already validated) prune the raw
@@ -538,14 +538,14 @@ class A2AClientHub:
         result DataPart the remote A2AtomicExecutor wraps its result in.
         """
         part, metadata = self._prepare_atomic_call(remote_name, inputs)
-        parts = self.send_parts([part], metadata=metadata)
-        return self._unwrap_atomic_result(parts)
+        sent = self.send_parts([part], metadata=metadata)
+        return self._unwrap_atomic_result(sent.parts)
 
     async def async_call_atomic_skill(self, remote_name: str, inputs: Mapping[str, Any]) -> Any:
         """Async counterpart to call_atomic_skill."""
         part, metadata = self._prepare_atomic_call(remote_name, inputs)
-        parts = await self.async_send_parts([part], metadata=metadata)
-        return self._unwrap_atomic_result(parts)
+        sent = await self.async_send_parts([part], metadata=metadata)
+        return self._unwrap_atomic_result(sent.parts)
 
     @staticmethod
     def _prepare_atomic_call(remote_name: str, inputs: Mapping[str, Any]) -> tuple[Part, dict[str, str]]:
@@ -720,30 +720,50 @@ class A2AClientHub:
         self,
         parts: Sequence[Part],
         metadata: Mapping[str, Any] | None = None,
-    ) -> tuple[Part, ...]:
+        *,
+        task_id: str | None = None,
+        context_id: str | None = None,
+    ) -> A2ASendResult:
         """
+        Send one list of Parts and return the reply as an A2ASendResult (parts
+        plus task id, context id and state). task_id/context_id continue an
+        earlier exchange.
+
         Dispatches onto the background loop if one is currently held
         (persistent mode, not yet closed); else runs a fresh open/send/close
         cycle -- safe because nothing outlives that one call.
         """
-        return run_coro_sync(self._do_send_parts(parts, self._client, metadata), loop=self._bg_loop)
+        return run_coro_sync(
+            self._do_send_parts(parts, self._client, metadata, task_id=task_id, context_id=context_id),
+            loop=self._bg_loop,
+        )
 
     async def async_send_parts(
         self,
         parts: Sequence[Part],
         metadata: Mapping[str, Any] | None = None,
-    ) -> tuple[Part, ...]:
+        *,
+        task_id: str | None = None,
+        context_id: str | None = None,
+    ) -> A2ASendResult:
         """Async counterpart to send_parts."""
+        coro = self._do_send_parts(
+            parts, self._client if self._bg_loop is not None else None, metadata,
+            task_id=task_id, context_id=context_id,
+        )
         if self._bg_loop is not None:
-            return await run_coro_async(self._do_send_parts(parts, self._client, metadata), loop=self._bg_loop)
-        return await self._do_send_parts(parts, None, metadata)
+            return await run_coro_async(coro, loop=self._bg_loop)
+        return await coro
 
     async def _do_send_parts(
         self,
         parts: Sequence[Part],
         client: Client | None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> tuple[Part, ...]:
+        *,
+        task_id: str | None = None,
+        context_id: str | None = None,
+    ) -> A2ASendResult:
         """
         Core send/receive logic. client=None (always true for non-persistent
         mode, and true for a persistent mode already torn down by close())
@@ -754,9 +774,10 @@ class A2AClientHub:
         1. Validate parts. 2. Connect if client is None. 3-4. Build and send
         an outbound Message/SendMessageRequest, consuming exactly one
         StreamResponse (streaming=False guarantees this). 5-7. Unwrap the
-        response into a Part tuple, raising A2AProxyError for any
-        non-terminal-completed outcome. 8. Close the connection if it was
-        opened just for this call.
+        response into an A2ASendResult: a completed or input-required task
+        returns its status-message parts followed by every artifact's parts;
+        any other state raises A2AProxyError. 8. Close the connection if it
+        was opened just for this call.
         """
         if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)) or not parts:
             raise ValueError("parts must be a non-empty sequence of a2a-sdk Part objects.")
@@ -780,6 +801,8 @@ class A2AClientHub:
                 role=Role.ROLE_USER,
                 parts=list(parts),
                 message_id=str(uuid.uuid4()),
+                task_id=task_id,
+                context_id=context_id,
             )
             # metadata rides on the *request* wrapper, not the Message --
             # RequestContext.metadata (what A2AtomicExecutor.execute() reads
@@ -806,23 +829,32 @@ class A2AClientHub:
                 raise A2AProxyError(f"{type(self).__name__}: send_parts received no response.")
 
             if stream_response.HasField("message"):
-                return tuple(stream_response.message.parts)
+                reply = stream_response.message
+                return A2ASendResult(
+                    parts=tuple(reply.parts),
+                    task_id=reply.task_id or None,
+                    context_id=reply.context_id or None,
+                )
 
             if stream_response.HasField("task"):
                 task = stream_response.task
                 state = task.status.state
-                if state == TaskState.TASK_STATE_COMPLETED:
-                    if task.status.HasField("message"):
-                        return tuple(task.status.message.parts)
-                    return tuple(part for artifact in task.artifacts for part in artifact.parts)
+                if state in (TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_INPUT_REQUIRED):
+                    status_parts = tuple(task.status.message.parts) if task.status.HasField("message") else ()
+                    return A2ASendResult(
+                        parts=status_parts + tuple(part for artifact in task.artifacts for part in artifact.parts),
+                        task_id=task.id or None,
+                        context_id=task.context_id or None,
+                        state=TaskState.Name(state),
+                    )
                 if state in TERMINAL_FAILURE_STATES:
                     raise A2AProxyError(
                         f"{type(self).__name__}: remote task ended in state {TaskState.Name(state)!r}"
                     )
                 raise A2AProxyError(
-                    f"{type(self).__name__}: remote task returned unsupported/non-terminal state "
-                    f"{TaskState.Name(state)!r} (submitted/working shouldn't occur under blocking "
-                    f"config; input-required/auth-required are explicitly out of scope for this track)"
+                    f"{type(self).__name__}: remote task returned unsupported state "
+                    f"{TaskState.Name(state)!r}; only completed and input-required are returned "
+                    f"(submitted/working shouldn't occur under blocking config)"
                 )
 
             raise A2AProxyError(f"{type(self).__name__}: response had neither task nor message")

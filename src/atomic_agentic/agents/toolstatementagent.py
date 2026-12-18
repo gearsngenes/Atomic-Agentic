@@ -24,6 +24,7 @@ from collections.abc import Sequence
 from typing import Any, ClassVar, Optional
 
 from .toolagent import ToolAgent
+from ..constants.agents import SCRIPT_RESULT_NAME
 from ..models.agents.records import ToolStatementAgentRecord
 from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
@@ -82,7 +83,9 @@ class ToolStatementAgent(ToolAgent, ABC):
         ``_write_context`` that binds every success even when others failed. A
         bare call has no target, so its value is discarded. A value that is not
         data binds like any other (every agent's task context holds ``WorkingVariable``s); it is
-        simply not saved to the conversation. A ``return`` may answer with anything.
+        simply not saved to the conversation. A ``__result__``
+        assignment is the answer, not a variable: it is filed with ``completed`` but never
+        bound into the context.
         """
         failed: list[Statement] = []
         bound: dict[str, Any] = {}
@@ -92,7 +95,7 @@ class ToolStatementAgent(ToolAgent, ABC):
                 task.failed_statements.append(statement)  # STATE
                 continue
             task.completed.append(statement)  # STATE
-            if statement.target is not None:
+            if statement.target is not None and statement.target != SCRIPT_RESULT_NAME:
                 bound[statement.target] = statement.value
         # STATE: one write binds every success, even when others failed
         self._write_context(task, bound, create=True)

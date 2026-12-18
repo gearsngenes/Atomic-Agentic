@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, Callable, Mapping, Optional
 
 
@@ -52,10 +52,8 @@ class BasicAgent(Agent):
         instructions: str | Callable[..., Any] | AtomicInvokable = DEFAULT_INSTRUCTIONS,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        inputs_to_context: Iterable[str] | Mapping[str, str] = (),
-        response_to_context: str | Iterable[str] | Mapping[Any, str] = (),
+        context_map: Iterable[str] | Mapping[Any, str] | None = None,
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
-        use_runtime_context: bool = False,
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
@@ -89,12 +87,39 @@ class BasicAgent(Agent):
             record_enabled=record_enabled,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
-            inputs_to_context=inputs_to_context,
-            response_to_context=response_to_context,
+            context_map=context_map,
             response_to_post=response_to_post,
-            use_runtime_context=use_runtime_context,
             records_window=records_window,
         )
+
+    # ------------------------------------------------------------------ #
+    # Response -> context
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _write_response(task: AgentTask) -> None:
+        """Write the response keys the call's ``context_map`` names.
+
+        1. A response that is not a ``Mapping`` or a ``Sequence`` (``str``,
+           ``bytes`` and ``bytearray`` excluded) writes nothing.
+        2. Each ``(source, destination)`` of ``task.context_map`` in order is
+           looked up in the response; a ``KeyError``, ``IndexError`` or
+           ``TypeError`` (a wrong selector kind) skips the entry. A present
+           ``None`` is kept. A later entry wins a shared destination.
+        3. The pieces replace or create ``task.context`` variables
+           (``_write_context``, readonly skipped), over any seeded input.
+        """
+        response = task.generated_response
+        if isinstance(response, (str, bytes, bytearray)) or not isinstance(
+            response, (Mapping, Sequence)
+        ):
+            return
+        pieces: dict[str, Any] = {}
+        for source, destination in task.context_map.items():
+            try:
+                pieces[destination] = response[source]
+            except (KeyError, IndexError, TypeError):
+                continue
+        Agent._write_context(task, pieces, create=True)
 
     # ------------------------------------------------------------------ #
     # Instructions API
@@ -140,16 +165,12 @@ class BasicAgent(Agent):
     def _render_slots(self, task: AgentTask) -> None:
         """Render the instructions into ``task.instructions``.
 
-        1. Take only the instructions' own parameter names from ``task.agentic_inputs``.
-        2. Invoke the instructions once; errors from it propagate unwrapped.
-        3. A non-``str`` result raises ``TypeError`` naming the instructions.
+        1. Invoke the instructions once over ``task.inputs`` (it filters them
+           itself); errors from it propagate unwrapped.
+        2. A non-``str`` result raises ``TypeError`` naming the instructions.
         """
         instructions = self._instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = instructions.invoke(inputs).result
+        text = instructions.invoke(task.inputs).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "
@@ -161,11 +182,7 @@ class BasicAgent(Agent):
         """Async twin of ``_render_slots``; awaits the instructions' ``async_invoke``
         so an agent used as the instructions never has its sync ``invoke`` called."""
         instructions = self._instructions
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await instructions.async_invoke(inputs)).result
+        text = (await instructions.async_invoke(task.inputs)).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "
@@ -203,8 +220,8 @@ class BasicAgent(Agent):
         """Advance (and complete) a single-turn BasicAgent invocation.
 
         ``BasicAgent`` always finishes in exactly one ``act`` call: render
-        the task, call the engine, validate the response, and mark the
-        task complete.
+        the task, call the engine, write the mapped response keys into
+        ``task.context`` (``_write_response``), and mark the task complete.
         """
         messages = self.render_task(task)
         engine_result = self._llm_engine.invoke({
@@ -218,6 +235,7 @@ class BasicAgent(Agent):
         )
         task.llm_records.append(llm_record)
         task.generated_response = text
+        self._write_response(task)
         task.complete = True
         return task
 
@@ -235,6 +253,7 @@ class BasicAgent(Agent):
         )
         task.llm_records.append(llm_record)
         task.generated_response = text
+        self._write_response(task)
         task.complete = True
         return task
 

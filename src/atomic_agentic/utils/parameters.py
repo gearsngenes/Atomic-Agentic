@@ -1,43 +1,43 @@
 """Parameter utility functions for schema normalization, extraction, and validation.
 
-This module provides the utility layer that operates on ``ParamSpec`` instances.
+This module provides the utility layer that operates on ``Param`` instances.
 It sits one tier above ``models/parameters.py`` in the dependency topology
 (``utils/`` depends on ``models/``) and is the canonical home for all logic that
-*uses* ``ParamSpec`` shapes rather than defining them.
+*uses* ``Param`` shapes rather than defining them.
 
 Public surface
 --------------
 - ``to_parameter_list`` — normalize any supported schema input (``None``,
-  ``TypedDict``, string sequences, ``list[ParamSpec]``) into a fresh canonical
-  ``list[ParamSpec]``.
-- ``extract_io`` — callable-only schema extraction: ``(list[ParamSpec], return_type)``.
+  ``TypedDict``, string sequences, ``list[Param]``) into a fresh canonical
+  ``list[Param]``.
+- ``extract_io`` — callable-only schema extraction: ``(list[Param], return_type)``.
 - ``parameter_overlap``, ``parameter_collisions`` — cross-source name
-  compatibility over lists of ``ParamSpec`` lists (``extract_io(f)[0]`` or
+  compatibility over lists of ``Param`` lists (``extract_io(f)[0]`` or
   ``invokable.parameters``).
 - ``is_valid_parameter_order`` — bool predicate: ``True`` if the list satisfies
   Python-compatible ordering rules, ``False`` on ``SchemaError``, propagates
   ``TypeError``.
 - ``semantically_compatible``, ``semantically_identical`` — same-name
-  compatibility/identity checks between two ``ParamSpec`` instances.
+  compatibility/identity checks between two ``Param`` instances.
   Curated into the root ``atomic_agentic`` public export surface --
   developers may import either directly from there.
-- ``insert_by_category`` — batch-inserts new ``ParamSpec`` items into an
+- ``insert_by_category`` — batch-inserts new ``Param`` items into an
   already-valid composed list at the position that preserves a valid
   Python-style ordering.
 - ``n_way_type_witness`` — for a group of type-tuples, returns the set of
   type tokens compatible with every opinionated (non-``("Any",)``) tuple;
   the literal ``"Any"`` token is excluded from candidacy even inside a
   mixed tuple, though it still works as a receiving-side wildcard.
-- ``n_way_kind_compatible`` — whether a group of ``ParamSpec.kind`` values
+- ``n_way_kind_compatible`` — whether a group of ``Param.kind`` values
   is jointly compatible: any mix of non-variadic kinds is fine; a variadic
   kind requires every source to agree on that exact kind.
 - ``build_parameter_report``/``build_parameter_reports`` — compute a
   ``ParameterReport`` (witness types, kind compatibility, winning source,
   identity) for one already-assembled dense observation list, or group N
-  priority-ordered ``list[ParamSpec]`` sources by name and do so for every
+  priority-ordered ``list[Param]`` sources by name and do so for every
   distinct name.
 - ``apply_parameter_reports`` — traverse a list of ``ParameterReport``
-  (raise on any conflict, construct the reconciled ``ParamSpec`` list,
+  (raise on any conflict, construct the reconciled ``Param`` list,
   batch-warn on compatible-but-not-identical names). Shared by every
   composite class doing true N-way peer reconciliation.
 
@@ -51,7 +51,7 @@ Private helpers
 - ``_insertion_category`` — sort key (kind priority, default tier) consumed by
   ``insert_by_category``.
 - ``_format_annotation``, ``_is_typed_dict_class``, ``_validate_schema_name``,
-  ``_paramspec_list_from_strings`` — low-level helpers consumed by the public
+  ``_param_list_from_strings`` — low-level helpers consumed by the public
   functions above.
 - ``_normalize_prompt_template``, ``_try_parse_clean_field`` — template-string
   field discovery/escaping for ``PromptTemplate``
@@ -65,6 +65,7 @@ from __future__ import annotations
 import inspect
 import keyword
 import warnings
+from dataclasses import replace
 from collections.abc import Set as AbstractSet
 from types import UnionType
 from typing import (
@@ -81,10 +82,9 @@ from typing import (
     get_type_hints,
 )
 
-from ..constants.core import NO_VAL
 from ..constants.parameters import KIND_PRIORITY as _KIND_PRIORITY
 from ..exceptions import SchemaError
-from ..models.parameters import ParameterReport, ParamSpec
+from ..models.parameters import OptionalParam, ParameterReport, Param
 from .core import normalize_name_key, validate_name
 
 __all__ = [
@@ -182,7 +182,7 @@ def _format_annotation(ann: Any) -> str:
 
 
 def _format_annotation_tuple(ann: Any) -> tuple[str, ...]:
-    """Format an annotation as a canonical ``ParamSpec.type`` tuple.
+    """Format an annotation as a canonical ``Param.type`` tuple.
 
     Top-level, tuple-producing entry point -- the only place a top-level
     ``Union``/``Optional``/``X | Y`` gets split into multiple members.
@@ -241,8 +241,8 @@ def _validate_schema_name(name: str) -> str:
         raise SchemaError(str(exc)) from exc
 
 
-def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
-    """Parse a string schema into a canonical ``list[ParamSpec]``.
+def _param_list_from_strings(items: list[str]) -> list[Param]:
+    """Parse a string schema into a canonical ``list[Param]``.
 
     Supported string grammar
     ------------------------
@@ -254,7 +254,7 @@ def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
     - ``"*args"``    -> VAR_POSITIONAL and starts keyword-only mode
     - ``"**kwargs"`` -> VAR_KEYWORD and must be final
     """
-    normalized: list[ParamSpec] = []
+    normalized: list[Param] = []
 
     saw_slash = False
     keyword_only_mode = False
@@ -277,18 +277,17 @@ def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
                 raise SchemaError("'/' marker requires at least one preceding parameter")
 
             for spec in normalized:
-                if spec.kind != ParamSpec.POSITIONAL_OR_KEYWORD:
+                if spec.kind != Param.POSITIONAL_OR_KEYWORD:
                     raise SchemaError(
                         "'/' marker can only convert prior positional-or-keyword parameters"
                     )
 
             normalized = [
-                ParamSpec(
-                    name=spec.name,
+                replace(
+                    spec,
                     index=index,
-                    kind=ParamSpec.POSITIONAL_ONLY,
-                    type=spec.type,
-                    default=spec.default,
+                    kind=Param.POSITIONAL_ONLY,
+                    description=None,
                 )
                 for index, spec in enumerate(normalized)
             ]
@@ -318,12 +317,11 @@ def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
 
             name = _validate_schema_name(item[2:])
             normalized.append(
-                ParamSpec(
+                Param(
                     name=name,
                     index=len(normalized),
-                    kind=ParamSpec.VAR_KEYWORD,
+                    kind=Param.VAR_KEYWORD,
                     type="Any",
-                    default=NO_VAL,
                 )
             )
             saw_varkwargs = True
@@ -341,12 +339,11 @@ def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
 
             name = _validate_schema_name(item[1:])
             normalized.append(
-                ParamSpec(
+                Param(
                     name=name,
                     index=len(normalized),
-                    kind=ParamSpec.VAR_POSITIONAL,
+                    kind=Param.VAR_POSITIONAL,
                     type="Any",
-                    default=NO_VAL,
                 )
             )
             saw_varargs = True
@@ -358,21 +355,20 @@ def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
 
         name = _validate_schema_name(item)
         kind = (
-            ParamSpec.KEYWORD_ONLY
+            Param.KEYWORD_ONLY
             if keyword_only_mode
-            else ParamSpec.POSITIONAL_OR_KEYWORD
+            else Param.POSITIONAL_OR_KEYWORD
         )
 
-        if saw_bare_star and kind == ParamSpec.KEYWORD_ONLY:
+        if saw_bare_star and kind == Param.KEYWORD_ONLY:
             saw_keyword_only_name_after_bare_star = True
 
         normalized.append(
-            ParamSpec(
+            Param(
                 name=name,
                 index=len(normalized),
                 kind=kind,
                 type="Any",
-                default=NO_VAL,
             )
         )
 
@@ -385,14 +381,14 @@ def _paramspec_list_from_strings(items: list[str]) -> list[ParamSpec]:
 
 
 # Shared kind-priority table -- lives in constants/parameters.py now (the
-# real source of truth for the kind vocabulary and its ordering; ParamSpec's
+# real source of truth for the kind vocabulary and its ordering; Param's
 # own POSITIONAL_ONLY etc. are shims onto the same values). Imported under
 # its established private local name; ``_validate_parameter_order`` uses it
 # directly for the non-decreasing-kind check, ``_insertion_category`` builds
 # a finer (kind, default-tier) key on top of it for ``insert_by_category``.
 
 
-def _validate_parameter_order(parameters: list[ParamSpec]) -> None:
+def _validate_parameter_order(parameters: list[Param]) -> None:
     """Enforce Python-compatible parameter ordering rules, raising on any violation.
 
     This is the primary enforcement function. Call sites that want errors
@@ -400,7 +396,7 @@ def _validate_parameter_order(parameters: list[ParamSpec]) -> None:
     call this directly. ``is_valid_parameter_order`` wraps it as a bool predicate.
 
     1. Raise TypeError if ``parameters`` is not a list.
-    2. Raise TypeError if any item is not a ``ParamSpec`` instance.
+    2. Raise TypeError if any item is not a ``Param`` instance.
     3. Collect duplicate names; raise ``SchemaError`` if any found.
     4. Walk parameters in order; raise ``SchemaError`` if kind priority decreases
        (invalid ordering).
@@ -414,11 +410,11 @@ def _validate_parameter_order(parameters: list[ParamSpec]) -> None:
     """
     if not isinstance(parameters, list):
         raise TypeError(
-            f"_validate_parameter_order expects list[ParamSpec], got {type(parameters)!r}"
+            f"_validate_parameter_order expects list[Param], got {type(parameters)!r}"
         )
 
-    if not all(isinstance(spec, ParamSpec) for spec in parameters):
-        raise TypeError("All items in parameters must be ParamSpec instances")
+    if not all(isinstance(spec, Param) for spec in parameters):
+        raise TypeError("All items in parameters must be Param instances")
 
     # ------------------------------------------------------------------
     # Duplicate names
@@ -455,20 +451,20 @@ def _validate_parameter_order(parameters: list[ParamSpec]) -> None:
                 f"{kind} comes after {last_kind}"
             )
 
-        if kind == ParamSpec.VAR_POSITIONAL:
+        if kind == Param.VAR_POSITIONAL:
             if seen_varpos:
                 raise SchemaError("Only one VAR_POSITIONAL parameter is allowed")
             seen_varpos = True
-            if spec.default is not NO_VAL:
+            if spec.has_default:
                 raise SchemaError(
                     f"VAR_POSITIONAL parameter {spec.name!r} cannot have a default"
                 )
 
-        elif kind == ParamSpec.VAR_KEYWORD:
+        elif kind == Param.VAR_KEYWORD:
             if seen_varkw:
                 raise SchemaError("Only one VAR_KEYWORD parameter is allowed")
             seen_varkw = True
-            if spec.default is not NO_VAL:
+            if spec.has_default:
                 raise SchemaError(
                     f"VAR_KEYWORD parameter {spec.name!r} cannot have a default"
                 )
@@ -491,9 +487,9 @@ def _validate_parameter_order(parameters: list[ParamSpec]) -> None:
 
     for index, spec in enumerate(parameters):
         kind = spec.kind
-        has_default = spec.default is not NO_VAL
+        has_default = spec.has_default
 
-        if kind in (ParamSpec.POSITIONAL_ONLY, ParamSpec.POSITIONAL_OR_KEYWORD):
+        if kind in (Param.POSITIONAL_ONLY, Param.POSITIONAL_OR_KEYWORD):
             if has_default:
                 saw_default_in_positional_section = True
             elif saw_default_in_positional_section:
@@ -503,9 +499,9 @@ def _validate_parameter_order(parameters: list[ParamSpec]) -> None:
                 )
 
         elif kind in (
-            ParamSpec.VAR_POSITIONAL,
-            ParamSpec.KEYWORD_ONLY,
-            ParamSpec.VAR_KEYWORD,
+            Param.VAR_POSITIONAL,
+            Param.KEYWORD_ONLY,
+            Param.VAR_KEYWORD,
         ):
             # Separate section; no positional trailing-default rule applies here.
             continue
@@ -645,9 +641,9 @@ def _normalize_prompt_template(
 
 
 def to_parameter_list(
-    schema: Optional[type | list[str] | tuple[str, ...] | set[str] | list[ParamSpec]],
-) -> list[ParamSpec]:
-    """Normalize supported schema inputs into a fresh canonical ``list[ParamSpec]``.
+    schema: Optional[type | list[str] | tuple[str, ...] | set[str] | list[Param]],
+) -> list[Param]:
+    """Normalize supported schema inputs into a fresh canonical ``list[Param]``.
 
     Accepted inputs
     ---------------
@@ -659,12 +655,12 @@ def to_parameter_list(
       - ``"*"`` -> starts keyword-only section
       - ``"*args"`` -> var positional and starts keyword-only section
       - ``"**kwargs"`` -> var keyword and must be final
-    - ``list[ParamSpec]``
+    - ``list[Param]``
 
     Returns
     -------
-    list[ParamSpec]
-        Fresh ``ParamSpec`` objects with canonical sequential indices.
+    list[Param]
+        Fresh ``Param`` objects with canonical sequential indices.
 
     Raises
     ------
@@ -675,24 +671,23 @@ def to_parameter_list(
     # None -> empty schema
     # ------------------------------------------------------------------
     if schema is None:
-        normalized: list[ParamSpec] = []
+        normalized: list[Param] = []
         _validate_parameter_order(normalized)
         return normalized
 
     # ------------------------------------------------------------------
-    # TypedDict class -> use field annotations as ParamSpec.type
+    # TypedDict class -> use field annotations as Param.type
     # ------------------------------------------------------------------
     if _is_typed_dict_class(schema):
         hints = get_type_hints(schema, include_extras=True)
         normalized = []
         for index, (name, annotation) in enumerate(hints.items()):
             base_ann, description = _unwrap_annotated(annotation)
-            normalized.append(ParamSpec(
+            normalized.append(Param(
                 name=name,
                 index=index,
-                kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                kind=Param.POSITIONAL_OR_KEYWORD,
                 type=_format_annotation_tuple(base_ann),
-                default=NO_VAL,
                 description=description,
             ))
         _validate_parameter_order(normalized)
@@ -711,20 +706,13 @@ def to_parameter_list(
             return normalized
 
         if all(isinstance(item, str) for item in items):
-            normalized = _paramspec_list_from_strings(items)
+            normalized = _param_list_from_strings(items)
             _validate_parameter_order(normalized)
             return normalized
 
-        if isinstance(schema, list) and all(isinstance(item, ParamSpec) for item in items):
+        if isinstance(schema, list) and all(isinstance(item, Param) for item in items):
             normalized = [
-                ParamSpec(
-                    name=item.name,
-                    index=index,
-                    kind=item.kind,
-                    type=item.type,
-                    default=item.default,
-                    description=item.description,
-                )
+                replace(item, index=index)
                 for index, item in enumerate(items)
             ]
             _validate_parameter_order(normalized)
@@ -732,7 +720,7 @@ def to_parameter_list(
 
         raise SchemaError(
             "Schema sequences must be one of: list[str], tuple[str, ...], "
-            "set[str], or list[ParamSpec]."
+            "set[str], or list[Param]."
         )
 
     # ------------------------------------------------------------------
@@ -740,13 +728,13 @@ def to_parameter_list(
     # ------------------------------------------------------------------
     raise SchemaError(
         "Unsupported schema type. Expected one of: None, TypedDict class, "
-        "list[str], tuple[str, ...], set[str], or list[ParamSpec]."
+        "list[str], tuple[str, ...], set[str], or list[Param]."
     )
 
 
 def extract_io(
     function: Callable[..., Any],
-) -> tuple[list[ParamSpec], tuple[str, ...]]:
+) -> tuple[list[Param], tuple[str, ...]]:
     """Extract parameter specifications and return type from a callable.
 
     Callable-only: an ``AtomicInvokable`` is not unwrapped here, so passing
@@ -761,7 +749,7 @@ def extract_io(
 
     ``Annotated`` handling: ``_unwrap_annotated`` separates the base type from
     metadata. The first ``str`` item in the metadata becomes
-    ``ParamSpec.description`` (stripped; empty-after-strip -> ``None``).
+    ``Param.description`` (stripped; empty-after-strip -> ``None``).
     ``_format_annotation_tuple`` always receives the unwrapped base type.
 
     Type resolution priority per parameter:
@@ -776,10 +764,10 @@ def extract_io(
 
     Returns
     -------
-    tuple[list[ParamSpec], tuple[str, ...]]
-        - List of ``ParamSpec`` objects in signature order.
+    tuple[list[Param], tuple[str, ...]]
+        - List of ``Param`` objects in signature order.
         - Return type as a sorted, deduplicated tuple of type strings
-          (``Annotated`` unwrapped), the same shape as ``ParamSpec.type``.
+          (``Annotated`` unwrapped), the same shape as ``Param.type``.
 
     Raises
     ------
@@ -797,7 +785,7 @@ def extract_io(
     except NameError:
         hints = {}
 
-    parameters: list[ParamSpec] = []
+    parameters: list[Param] = []
 
     for index, (name, param) in enumerate(sig.parameters.items()):
         kind_name = param.kind.name
@@ -816,16 +804,24 @@ def extract_io(
             raw_type = inspect._empty
 
         type_tuple  = _format_annotation_tuple(raw_type)
-        default_val = default if default is not inspect._empty else NO_VAL
 
-        parameters.append(ParamSpec(
-            name=name,
-            index=index,
-            kind=kind_name,
-            type=type_tuple,
-            default=default_val,
-            description=description,
-        ))
+        if default is not inspect._empty:
+            parameters.append(OptionalParam(
+                name=name,
+                index=index,
+                kind=kind_name,
+                type=type_tuple,
+                description=description,
+                default=default,
+            ))
+        else:
+            parameters.append(Param(
+                name=name,
+                index=index,
+                kind=kind_name,
+                type=type_tuple,
+                description=description,
+            ))
 
     # Return type: resolved hint > raw sig annotation; Annotated unwrapped.
     ret_ann = hints.get("return", sig.return_annotation)
@@ -835,7 +831,7 @@ def extract_io(
     return parameters, return_type
 
 
-def is_valid_parameter_order(parameters: list[ParamSpec]) -> bool:
+def is_valid_parameter_order(parameters: list[Param]) -> bool:
     """Bool predicate for Python-compatible parameter ordering.
 
     Wraps ``_validate_parameter_order``: returns ``True`` on success,
@@ -858,7 +854,7 @@ def _parse_generic(type_str: str) -> tuple[str, tuple[str, ...]] | None:
     """Recover ``(origin, args)`` structure from an already-formatted type string.
 
     Operates on stored strings only, never live ``typing`` objects, since a
-    ``ParamSpec.type`` string may have come from MCP or a deserialized
+    ``Param.type`` string may have come from MCP or a deserialized
     record and never had one. Scoped to this system's own canonical
     ``"origin[arg, arg, ...]"`` dialect -- the shape ``_format_annotation``
     itself produces -- not general Python type-string parsing.
@@ -942,8 +938,8 @@ def _single_type_compatible(a: str, b: str) -> bool:
     return False
 
 
-def semantically_compatible(a: ParamSpec, b: ParamSpec) -> bool:
-    """Whether two same-named ``ParamSpec``s are compatible enough to merge.
+def semantically_compatible(a: Param, b: Param) -> bool:
+    """Whether two same-named ``Param``s are compatible enough to merge.
 
     Type is compatible if any member of ``a.type`` is structurally
     compatible with any member of ``b.type`` (see ``_single_type_compatible``).
@@ -958,7 +954,7 @@ def semantically_compatible(a: ParamSpec, b: ParamSpec) -> bool:
         _single_type_compatible(ta, tb) for ta in a.type for tb in b.type
     )
 
-    variadic_kinds = {ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD}
+    variadic_kinds = {Param.VAR_POSITIONAL, Param.VAR_KEYWORD}
     a_variadic = a.kind in variadic_kinds
     b_variadic = b.kind in variadic_kinds
     if a_variadic or b_variadic:
@@ -969,8 +965,8 @@ def semantically_compatible(a: ParamSpec, b: ParamSpec) -> bool:
     return type_compatible and kind_compatible
 
 
-def semantically_identical(a: ParamSpec, b: ParamSpec) -> bool:
-    """Whether two ``ParamSpec``s are identical in every field but ``index``.
+def semantically_identical(a: Param, b: Param) -> bool:
+    """Whether two ``Param``s are identical in every field but ``index``.
 
     A strict refinement of ``semantically_compatible``: identical params are
     always compatible, but compatible params need not be identical.
@@ -979,12 +975,13 @@ def semantically_identical(a: ParamSpec, b: ParamSpec) -> bool:
         a.name == b.name
         and a.type == b.type
         and a.kind == b.kind
-        and a.default == b.default
+        and a.has_default == b.has_default
+        and (not a.has_default or a.default == b.default)
         and a.description == b.description
     )
 
 
-def _insertion_category(spec: ParamSpec) -> tuple[int, int]:
+def _insertion_category(spec: Param) -> tuple[int, int]:
     """Sort key for ``insert_by_category``: ``(kind priority, default tier)``.
 
     Default tier only distinguishes within ``POSITIONAL_ONLY``/
@@ -993,14 +990,14 @@ def _insertion_category(spec: ParamSpec) -> tuple[int, int]:
     ``KEYWORD_ONLY``/``VAR_POSITIONAL``/``VAR_KEYWORD`` always sort at tier
     0 — default status never affects their placement validity.
     """
-    positional_kinds = {ParamSpec.POSITIONAL_ONLY, ParamSpec.POSITIONAL_OR_KEYWORD}
-    default_tier = 1 if spec.kind in positional_kinds and spec.default is not NO_VAL else 0
+    positional_kinds = {Param.POSITIONAL_ONLY, Param.POSITIONAL_OR_KEYWORD}
+    default_tier = 1 if spec.kind in positional_kinds and spec.has_default else 0
     return (_KIND_PRIORITY[spec.kind], default_tier)
 
 
 def insert_by_category(
-    composed: list[ParamSpec], items: list[ParamSpec]
-) -> list[ParamSpec]:
+    composed: list[Param], items: list[Param]
+) -> list[Param]:
     """Batch-insert new params into an already-valid composed list.
 
     Places each item from ``items`` at the position that keeps the result a
@@ -1012,7 +1009,7 @@ def insert_by_category(
     entries, and ``items`` among themselves keep their relative batch order.
 
     Always returns a fresh list of freshly-constructed, reindexed
-    ``ParamSpec`` objects — never the same list or object references as
+    ``Param`` objects — never the same list or object references as
     either input, even when ``items`` is empty. The result is validated via
     ``_validate_parameter_order`` before returning, so an ordering violation
     that should have been resolved upstream (e.g. a duplicate name) surfaces
@@ -1020,14 +1017,7 @@ def insert_by_category(
     """
     combined = sorted(composed + items, key=_insertion_category)
     result = [
-        ParamSpec(
-            name=spec.name,
-            index=index,
-            kind=spec.kind,
-            type=spec.type,
-            default=spec.default,
-            description=spec.description,
-        )
+        replace(spec, index=index)
         for index, spec in enumerate(combined)
     ]
     _validate_parameter_order(result)
@@ -1072,7 +1062,7 @@ def n_way_type_witness(type_tuples: Iterable[tuple[str, ...]]) -> frozenset[str]
 
 
 def n_way_kind_compatible(kinds: Iterable[str]) -> bool:
-    """Whether a group of ``ParamSpec.kind`` values is jointly compatible.
+    """Whether a group of ``Param.kind`` values is jointly compatible.
 
     Any mix of non-variadic kinds is compatible. A variadic kind
     (``VAR_POSITIONAL``/``VAR_KEYWORD``) is compatible only if every
@@ -1080,14 +1070,14 @@ def n_way_kind_compatible(kinds: Iterable[str]) -> bool:
     set has exactly one distinct member. Never raises.
     """
     kind_set = set(kinds)
-    variadic_kinds = {ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD}
+    variadic_kinds = {Param.VAR_POSITIONAL, Param.VAR_KEYWORD}
     if not kind_set & variadic_kinds:
         return True
     return len(kind_set) == 1
 
 
 def build_parameter_report(
-    name: str, observations: Sequence[Optional[ParamSpec]]
+    name: str, observations: Sequence[Optional[Param]]
 ) -> ParameterReport:
     """Compute one parameter name's cross-source reconciliation report.
 
@@ -1119,7 +1109,7 @@ def build_parameter_report(
 
 
 def build_parameter_reports(
-    sources: Sequence[Sequence[ParamSpec]],
+    sources: Sequence[Sequence[Param]],
 ) -> list[ParameterReport]:
     """Group N priority-ordered sources by name and report on each.
 
@@ -1130,7 +1120,7 @@ def build_parameter_reports(
     observation list assembled from every source.
     """
     names: list[str] = []
-    by_name: dict[str, list[Optional[ParamSpec]]] = {}
+    by_name: dict[str, list[Optional[Param]]] = {}
 
     for source_index, source in enumerate(sources):
         for spec in source:
@@ -1147,7 +1137,7 @@ def apply_parameter_reports(
     source_labels: tuple[str, ...],
     error_cls: type[Exception],
     stacklevel: int,
-) -> list[ParamSpec]:
+) -> list[Param]:
     """Apply N-way peer reconciliation reports: raise, construct, or warn.
 
     Promoted from Agent's own private reconciliation traversal -- the logic
@@ -1163,7 +1153,7 @@ def apply_parameter_reports(
        ``report.parameter_name`` and, for every non-``None`` entry in
        ``report.observations`` zipped positionally with ``source_labels``,
        that source's declared ``type``/``kind``.
-    2. Otherwise: build one ``ParamSpec`` from
+    2. Otherwise: build one ``Param`` from
        ``report.observations[report.winner_source]``'s ``kind``/``default``/
        ``description``, with ``type=tuple(sorted(report.witness_types))``
        (the full reconciled witness set, not just the winner's own declared
@@ -1189,7 +1179,7 @@ def apply_parameter_reports(
     Never mutates ``reports``. Returns the constructed list in ``reports``'
     order.
     """
-    constructed: list[ParamSpec] = []
+    constructed: list[Param] = []
     overlapped: list[str] = []
 
     for report in reports:
@@ -1206,13 +1196,10 @@ def apply_parameter_reports(
 
         winner = report.observations[report.winner_source]
         constructed.append(
-            ParamSpec(
-                name=report.parameter_name,
+            replace(
+                winner,
                 index=0,
-                kind=winner.kind,
                 type=tuple(sorted(report.witness_types)),
-                default=winner.default,
-                description=winner.description,
             )
         )
         if not report.is_identical:
@@ -1231,7 +1218,7 @@ def apply_parameter_reports(
 
 
 def parameter_overlap(
-    parameter_lists: Sequence[Sequence[ParamSpec]], *, unanimous_only: bool = False
+    parameter_lists: Sequence[Sequence[Param]], *, unanimous_only: bool = False
 ) -> list[str]:
     """Names shared across ``parameter_lists`` that are jointly compatible.
 
@@ -1262,7 +1249,7 @@ def parameter_overlap(
     ]
 
 
-def parameter_collisions(parameter_lists: Sequence[Sequence[ParamSpec]]) -> list[str]:
+def parameter_collisions(parameter_lists: Sequence[Sequence[Param]]) -> list[str]:
     """Names shared across 2+ of ``parameter_lists`` that are NOT jointly compatible.
 
     Same report step as ``parameter_overlap``, inverted qualifying

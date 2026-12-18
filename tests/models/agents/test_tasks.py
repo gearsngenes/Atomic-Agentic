@@ -12,17 +12,16 @@ from atomic_agentic.models.agents.tasks import (
     ScratchpadTask,
     ThinkingTask,
 )
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.agents.context import ContextVariable
 
 
-def _statement(kind: str = "assign", target: str | None = "x", *steps: Step, status: str = "ran") -> Statement:
+def _statement(target: str | None = "x", *steps: Step, status: str = "ran") -> Statement:
     """A one-step statement: a tool step by default, ``status`` applied to every step."""
     from dataclasses import replace
 
     steps = steps or (Step(kind="tool", tool="add"),)
     return Statement(
-        ordinal=0, source="", kind=kind, target=target,
+        ordinal=0, source="", target=target,
         steps=tuple(replace(step, status=status) for step in steps),
     )
 
@@ -41,7 +40,7 @@ class TestAgentTask:
 
         assert first.llm_records == []
         assert first.complete is False
-        assert first.generated_response is NO_VAL
+        assert first.generated_response is None
         assert first.historic_messages == []
         assert first.task_messages == []
 
@@ -235,13 +234,13 @@ class TestPlanActTask:
         assert isinstance(PlanActTask.__dict__["tool_calls_used"], property)
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
         composed = _statement(
-            "assign", "x",
+            "x",
             Step(kind="tool", tool="inner", name="_SUB_0"), Step(kind="tool", tool="add"),
         )
         task.completed.append(composed)                                              # 2 calls
-        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))  # assignment: 0
-        task.completed.append(_statement("return", None, Step(kind="eval", args=())))  # return: 0
-        task.failed_statements.append(_statement("call", None, status="failed"))     # failed call: 1
+        task.completed.append(_statement("y", Step(kind="eval", args=())))  # assignment: 0
+        task.completed.append(_statement("__result__", Step(kind="eval", args=())))  # return: 0
+        task.failed_statements.append(_statement(None, status="failed"))     # failed call: 1
 
         assert task.tool_calls_used == 3
 
@@ -268,9 +267,9 @@ class TestReActTask:
 
     def test_statements_used_counts_completed_and_failed(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
-        task.completed.append(_statement("assign", "y", Step(kind="eval", args=())))
-        task.completed.append(_statement("call", None))
-        task.failed_statements.append(_statement("call", None, status="failed"))
+        task.completed.append(_statement("y", Step(kind="eval", args=())))
+        task.completed.append(_statement(None))
+        task.failed_statements.append(_statement(None, status="failed"))
 
         assert task.statements_used == 3
         assert not hasattr(task, "cache")
@@ -391,9 +390,7 @@ class TestAgentTaskContextFields:
         assert task.conversation is None
         assert task.context == {}
         assert not hasattr(task, "changed_context")
-        assert task.pre_inputs == {}
-        assert task.post_inputs == {}
-        assert task.agentic_inputs == {}
+        assert not hasattr(task, "pre_inputs")
         assert task.run_id is None
         assert not hasattr(task, "started_at")
         assert not hasattr(task, "ended_at")
@@ -403,14 +400,8 @@ class TestAgentTaskContextFields:
         second = AgentTask(turns=[], inputs={})
 
         first.context["x"] = ContextVariable(name="x", value=1)
-        first.pre_inputs["a"] = 1
-        first.post_inputs["b"] = 2
-        first.agentic_inputs["c"] = 3
 
         assert second.context == {}
-        assert second.pre_inputs == {}
-        assert second.post_inputs == {}
-        assert second.agentic_inputs == {}
 
     @pytest.mark.parametrize(
         "task_cls", [ToolAgentTask, ToolStatementTask, PlanActTask, ReActTask, ThinkingTask]

@@ -4,10 +4,16 @@ import functools
 from typing import Any, ClassVar, Dict, Mapping, Optional
 
 from ..a2a.a2a_client_hub import A2AClientHub
-from ..constants.a2a_sdk import GENERIC_METADATA_DESCRIPTION, GENERIC_PARTS_DESCRIPTION
-from ..constants.core import NO_VAL
+from ..constants.a2a_sdk import (
+    GENERIC_CONTEXT_ID_DESCRIPTION,
+    GENERIC_METADATA_DESCRIPTION,
+    GENERIC_PARTS_DESCRIPTION,
+    GENERIC_SHAPE_GUIDANCE,
+    GENERIC_TASK_ID_DESCRIPTION,
+)
 from ..exceptions import ToolInvocationError
-from ..models.parameters import ParamSpec
+from ..models.a2a_sdk import A2ASendResult
+from ..models.parameters import OptionalParam, Param
 from ..models.results.tools import A2AProxyToolResult
 from ..utils.a2a import _dict_to_part, _part_to_dict
 from ..utils.core import validate_name
@@ -26,11 +32,14 @@ class A2AProxyTool(Tool):
       Atomic skill; the Tool's typed signature is sourced directly from that
       skill's ``A2AtomicSkillMetadata`` (no re-derivation); ``execute``
       delegates straight to ``client_hub.call_atomic_skill``.
-    - **Generic mode** (``name=None``): a fixed two-parameter signature
-      (``parts``, ``metadata``) for talking to arbitrary/foreign A2A agents.
-      Each ``parts`` item is a plain JSON-safe dict normalized to/from an
-      a2a-sdk ``Part`` via ``utils/a2a.py`` -- no a2a-sdk types or heuristic
-      type-sniffing ever appear on this Tool's own schema.
+    - **Generic mode** (``name=None``): a fixed four-parameter signature
+      (``parts``, ``metadata``, ``context_id``, ``task_id``) for talking to
+      arbitrary/foreign A2A agents. Each ``parts`` item is a bare string or a
+      plain JSON-safe dict normalized to/from an a2a-sdk ``Part`` via
+      ``utils/a2a.py`` -- no a2a-sdk types or heuristic type-sniffing ever
+      appear on this Tool's own schema. The result is a dict ``{parts,
+      task_id, context_id, state}``; its shape guidance rides in the extra
+      description so a remote card's own description cannot hide it.
 
     The Tool name is ``<hub.name>_<name>`` or ``<hub.name>_send_parts``, the
     raw name when the hub is unnamed; ``remote_name`` is the raw skill name
@@ -77,15 +86,10 @@ class A2AProxyTool(Tool):
             )
             function = functools.partial(client_hub.call_atomic_skill, remote)
         else:
-            resolved_description = (
-                card_description
-                or (
-                    f"A2A generic send-parts proxy tool {tool_name!r} via "
-                    f"{client_hub.transport_mode}. Sends one or more Parts to the "
-                    "remote agent and returns its reply as a list of dicts in the "
-                    "same shape as the 'parts' input (see parameter descriptions "
-                    "for the exact dict shape)."
-                )
+            resolved_description = card_description or (
+                f"A2A generic send-parts proxy tool {tool_name!r} via "
+                f"{client_hub.transport_mode}. Sends one or more Parts to the "
+                "remote agent and returns its reply."
             )
             function = client_hub.send_parts
 
@@ -109,30 +113,45 @@ class A2AProxyTool(Tool):
     # ------------------------------------------------------------------ #
     # Signature Building (Template Method)
     # ------------------------------------------------------------------ #
-    def _build_tool_signature(self) -> tuple[list[ParamSpec], tuple[str, ...]]:
+    def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
         if self._remote_name is not None:
             return list(self._skill_metadata.params), self._skill_metadata.return_type
 
         return (
             [
-                ParamSpec(
+                Param(
                     name="parts",
                     index=0,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type=("list",),
-                    default=NO_VAL,
                     description=GENERIC_PARTS_DESCRIPTION,
                 ),
-                ParamSpec(
+                OptionalParam(
                     name="metadata",
                     index=1,
-                    kind=ParamSpec.KEYWORD_ONLY,
+                    kind=Param.KEYWORD_ONLY,
                     type=("dict", "NoneType"),
                     default=None,
                     description=GENERIC_METADATA_DESCRIPTION,
                 ),
+                OptionalParam(
+                    name="context_id",
+                    index=2,
+                    kind=Param.KEYWORD_ONLY,
+                    type=("str", "NoneType"),
+                    default=None,
+                    description=GENERIC_CONTEXT_ID_DESCRIPTION,
+                ),
+                OptionalParam(
+                    name="task_id",
+                    index=3,
+                    kind=Param.KEYWORD_ONLY,
+                    type=("str", "NoneType"),
+                    default=None,
+                    description=GENERIC_TASK_ID_DESCRIPTION,
+                ),
             ],
-            "list",
+            "dict",
         )
 
     # ------------------------------------------------------------------ #
@@ -145,10 +164,11 @@ class A2AProxyTool(Tool):
 
     def _extra_description(self) -> str:
         """Skill mode surfaces the remote invokable's own extra description
-        (carried in the skill metadata); generic mode has none."""
+        (carried in the skill metadata); generic mode carries the part and
+        result shape guidance."""
         if self._remote_name is not None:
             return self._skill_metadata.extra_description
-        return ""
+        return GENERIC_SHAPE_GUIDANCE
 
     def to_arg_kwarg(
         self,
@@ -162,7 +182,7 @@ class A2AProxyTool(Tool):
         if not isinstance(parts_input, (list, tuple)) or not parts_input:
             raise ToolInvocationError(
                 f"{self.full_name}: 'parts' is required and must be a non-empty "
-                f"list of dicts; got {parts_input!r}."
+                f"list of strings or dicts; got {parts_input!r}."
             )
         try:
             return [_dict_to_part(item) for item in parts_input]
@@ -184,16 +204,30 @@ class A2AProxyTool(Tool):
                 raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
         else:
             parts = self._normalize_parts_input(kwargs)
-            metadata = kwargs.get("metadata")
             try:
-                result_parts = self._function(parts, metadata=metadata)
+                sent = self._function(
+                    parts,
+                    metadata=kwargs.get("metadata"),
+                    task_id=kwargs.get("task_id"),
+                    context_id=kwargs.get("context_id"),
+                )
             except ToolInvocationError:
                 raise
             except Exception as e:
                 raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
-            result = [_part_to_dict(p) for p in result_parts]
+            result = self._send_result_dict(sent)
 
         return self._payload(result)
+
+    @staticmethod
+    def _send_result_dict(sent: A2ASendResult) -> Dict[str, Any]:
+        """The generic-mode result: reply parts as dicts plus the task identity."""
+        return {
+            "parts": [_part_to_dict(p) for p in sent.parts],
+            "task_id": sent.task_id,
+            "context_id": sent.context_id,
+            "state": sent.state,
+        }
 
     def _payload(self, result: Any) -> Dict[str, Any]:
         """The proxy result payload shared by execute and async_execute."""
@@ -223,14 +257,18 @@ class A2AProxyTool(Tool):
                 raise ToolInvocationError(f"{self.full_name}: async invocation failed: {e}") from e
         else:
             parts = self._normalize_parts_input(kwargs)
-            metadata = kwargs.get("metadata")
             try:
-                result_parts = await self.client_hub.async_send_parts(parts, metadata=metadata)
+                sent = await self.client_hub.async_send_parts(
+                    parts,
+                    metadata=kwargs.get("metadata"),
+                    task_id=kwargs.get("task_id"),
+                    context_id=kwargs.get("context_id"),
+                )
             except ToolInvocationError:
                 raise
             except Exception as e:
                 raise ToolInvocationError(f"{self.full_name}: async invocation failed: {e}") from e
-            result = [_part_to_dict(p) for p in result_parts]
+            result = self._send_result_dict(sent)
 
         return self._payload(result)
 

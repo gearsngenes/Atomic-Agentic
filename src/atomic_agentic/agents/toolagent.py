@@ -22,7 +22,7 @@ assistant message framed as ``STEPS``, then a closing user directive. The
 family supplies only the two string hooks (``_render_steps``,
 ``_render_directive``); the ``think``/``act`` (+ async mirror) hooks stay
 ``@abstractmethod``, since each family's generation and dispatch logic
-genuinely differs (``prepare`` is ``Agent``'s no-op, which no family changes).
+genuinely differs.
 
 Failure policy and the draft loops stay in the subclasses: each family owns its
 budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
@@ -112,14 +112,12 @@ class ToolAgent(Agent, ABC):
     - ``think``: every model call of the round, including validation and
       regeneration retries; ends with the staged statements or script; no
       tool effects.
-    - ``prepare``: inherited no-op (statement arguments resolve inside
-      ``run_statement``, so a resolution failure is a failed step).
     - ``act``: run the staged statements through the statement core, commit
       them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
       (``_conclude``), which sets ``task.generated_response`` and
-      ``task.complete`` on a ``return``.
-    - Every assignment target is written to ``task.context``; nothing is
-      stored twice.
+      ``task.complete`` on a ``__result__`` assignment.
+    - Every assignment target (except ``__result__``, the answer) is written
+      to ``task.context``; nothing is stored twice.
     - Build-once: a phase's messages are built on its first ``render_task``
       call and reused by its retries; the family clears ``task.task_messages``
       at the end of each round (a forgotten clear shows a stale frame).
@@ -148,10 +146,8 @@ class ToolAgent(Agent, ABC):
         sandbox: Optional[Sandbox | list[AtomicInvokable | Callable | MCPClientHub | A2AClientHub]] = None,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        inputs_to_context: Iterable[str] | Mapping[str, str] = (),
-        response_to_context: str | Iterable[str] | Mapping[Any, str] = (),
+        context_map: Iterable[str] | Mapping[Any, str] | None = None,
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
-        use_runtime_context: bool = False,
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
@@ -181,8 +177,8 @@ class ToolAgent(Agent, ABC):
             tools and settings). A tool list builds a default sandbox for the
             family and registers the tools (a duplicate name raises); ``None``
             builds an empty one.
-        pre_invoke, post_invoke, inputs_to_context, response_to_context,
-            response_to_post, use_runtime_context, record_enabled,
+        pre_invoke, post_invoke, context_map,
+            response_to_post, record_enabled,
             records_window
             Forwarded to ``Agent.__init__`` unchanged (``record_enabled``
             defaults to ``True``).
@@ -212,10 +208,8 @@ class ToolAgent(Agent, ABC):
             record_enabled=record_enabled,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
-            inputs_to_context=inputs_to_context,
-            response_to_context=response_to_context,
+            context_map=context_map,
             response_to_post=response_to_post,
-            use_runtime_context=use_runtime_context,
             records_window=records_window,
         )
 
@@ -291,17 +285,13 @@ class ToolAgent(Agent, ABC):
         """Render the user instructions into ``task.instructions``.
 
         1. No instructions: return.
-        2. Invoke it once with only its own parameter names from
-           ``task.agentic_inputs``; a non-``str`` result raises ``TypeError``.
+        2. Invoke it once over ``task.inputs`` (it filters them itself); a
+           non-``str`` result raises ``TypeError``.
         """
         instructions = self._instructions
         if instructions is None:
             return
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = instructions.invoke(inputs).result
+        text = instructions.invoke(task.inputs).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "
@@ -314,11 +304,7 @@ class ToolAgent(Agent, ABC):
         instructions = self._instructions
         if instructions is None:
             return
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in instructions.parameters if p.name in task.agentic_inputs
-        }
-        text = (await instructions.async_invoke(inputs)).result
+        text = (await instructions.async_invoke(task.inputs)).result
         if not isinstance(text, str):
             raise TypeError(
                 f"{self.full_name}: instructions ({instructions.name!r}) returned "
@@ -519,7 +505,7 @@ class ToolAgent(Agent, ABC):
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {reserved!r} are reserved (a framework name, "
                 "a Python builtin or a `_SUB_` name). Rename or forget the "
-                "variable; a runtime-context key is renamed at the call."
+                "variable."
             )
 
     def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
@@ -531,7 +517,7 @@ class ToolAgent(Agent, ABC):
     @abstractmethod
     def think(self, task: AgentTask) -> AgentTask:
         """Every model call of the round, including validation/regeneration
-        retries; ends with staged work for ``prepare``; no tool effects.
+        retries; ends with staged work for ``act``; no tool effects.
         Hard-abstract -- every family has genuine generation work here."""
         ...
 

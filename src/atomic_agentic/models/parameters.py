@@ -1,13 +1,13 @@
 """Parameter shape specification for callables.
 
-This module provides ``ParamSpec``, the canonical schema atom used by
+This module provides ``Param``, the canonical schema atom used by
 ``AtomicInvokable``, ``Tool``, ``Agent``, and composite objects to describe
 one declared input parameter.
 
-Utility functions that *use* ``ParamSpec`` (``extract_io``, ``to_parameter_list``,
+Utility functions that *use* ``Param`` (``extract_io``, ``to_parameter_list``,
 ``is_valid_parameter_order``) live in ``utils/parameters.py``.
 
-``ParamSpec`` is intentionally object-first in v2: live instances expose attribute
+``Param`` is intentionally object-first in v2: live instances expose attribute
 access and explicit ``to_dict()``/``from_dict()`` serialization, but no longer
 behave as dict or Mapping instances.
 """
@@ -17,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar, Mapping
 
-from ..constants.core import NO_VAL
 from ..constants.parameters import (
     POSITIONAL_ONLY,
     POSITIONAL_OR_KEYWORD,
@@ -27,7 +26,7 @@ from ..constants.parameters import (
     VALID_KINDS,
 )
 
-__all__ = ["ParamSpec", "ParameterReport", "normalize_type_tuple"]
+__all__ = ["Param", "OptionalParam", "ParameterReport", "normalize_type_tuple"]
 
 
 def normalize_type_tuple(
@@ -35,7 +34,7 @@ def normalize_type_tuple(
     *,
     label: str,
 ) -> tuple[str, ...]:
-    """Canonical type-tuple normalizer for ``ParamSpec.type``, invokable return
+    """Canonical type-tuple normalizer for ``Param.type``, invokable return
     types and remote type metadata; ``label`` names the field in error messages.
 
     A ``str`` is one member (never split on ``|``); a tuple, list, set or
@@ -69,10 +68,10 @@ def normalize_type_tuple(
 
 
 @dataclass(frozen=True, slots=True)
-class ParamSpec:
+class Param:
     """Typed parameter specification for callable parameters.
 
-    ``ParamSpec`` is the canonical schema atom used by AtomicInvokable, Tool,
+    ``Param`` is the canonical schema atom used by AtomicInvokable, Tool,
     Agent, and composite objects to describe one declared input parameter.
 
     Each instance is self-sufficient and contains:
@@ -81,36 +80,39 @@ class ParamSpec:
     - ``index``: parameter position in signature order
     - ``kind``: parameter kind, e.g. ``POSITIONAL_ONLY`` or ``KEYWORD_ONLY``
     - ``type``: human-readable type annotation string
-    - ``default``: explicit default value, or ``NO_VAL`` when no default exists
+    - ``description``: optional description text
+
+    A required ``Param`` has no ``default`` attribute and ``has_default`` is
+    ``False``. ``OptionalParam`` adds a keyword-only ``default`` (which may be
+    ``None``) and ``has_default`` is ``True``.
 
     Contract
     --------
-    ``ParamSpec`` is a frozen dataclass in v2. It supports attribute access:
+    ``Param`` is a frozen dataclass in v2. It supports attribute access:
 
         spec.name
         spec.index
         spec.kind
         spec.type
-        spec.default
 
     It does not support mapping-style access. Use :meth:`to_dict` when a concrete
     dictionary representation is needed, and :meth:`from_dict` when rebuilding a
-    ``ParamSpec`` from serialized metadata.
+    ``Param`` from serialized metadata.
 
     Defaults
     --------
-    ``default`` is shared by reference, exactly like a Python function default:
-    no copy is made anywhere, so a mutable default is the same object on every
-    call. The spec stays frozen and has no setter; an invokable changes a default
-    by swapping in a ``dataclasses.replace`` copy (see
-    ``AtomicInvokable.set_defaults``), so other invokables holding the original
-    spec are unaffected.
+    An ``OptionalParam`` shares its ``default`` by reference, exactly like a
+    Python function default: no copy is made anywhere, so a mutable default is
+    the same object on every call. The spec stays frozen and has no setter; an
+    invokable changes defaults by swapping in a ``with_default`` /
+    ``without_default`` copy (see ``AtomicInvokable.set_defaults``), so other
+    invokables holding the original spec are unaffected.
     """
 
     # Shims onto constants/parameters.py -- that module is the real source of
     # truth (constants/ sits below models/ in the dependency topology, so
     # utils/parameters.py's kind-priority table can share it directly); these
-    # class attributes exist only to keep ParamSpec.POSITIONAL_ONLY (etc.)
+    # class attributes exist only to keep Param.POSITIONAL_ONLY (etc.)
     # working unchanged for every existing caller.
     POSITIONAL_ONLY: ClassVar[str] = POSITIONAL_ONLY
     POSITIONAL_OR_KEYWORD: ClassVar[str] = POSITIONAL_OR_KEYWORD
@@ -124,8 +126,8 @@ class ParamSpec:
     index: int
     kind: str
     type: tuple[str, ...]
-    default: Any = NO_VAL
     description: str | None = None
+    has_default: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         """Validate and normalize dataclass fields after initialization."""
@@ -159,37 +161,48 @@ class ParamSpec:
         # Deferred: ``utils`` imports this module at package-import time.
         from ..utils.core import validate_name
 
-        cleaned_name = validate_name(name, "ParamSpec.name")
+        cleaned_name = validate_name(name, "Param.name")
 
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError(
-                f"ParamSpec.index must be an int, got {index.__class__.__name__}"
+                f"Param.index must be an int, got {index.__class__.__name__}"
             )
 
         if index < 0:
-            raise ValueError("ParamSpec.index must be >= 0")
+            raise ValueError("Param.index must be >= 0")
 
         if not isinstance(kind, str):
             raise TypeError(
-                f"ParamSpec.kind must be a str, got {kind.__class__.__name__}"
+                f"Param.kind must be a str, got {kind.__class__.__name__}"
             )
 
         if kind not in cls._VALID_KINDS:
             raise ValueError(
-                "ParamSpec.kind must be one of: "
+                "Param.kind must be one of: "
                 f"{', '.join(cls._VALID_KINDS)}; got {kind!r}"
             )
 
-        cleaned_type = normalize_type_tuple(type, label="ParamSpec.type")
+        cleaned_type = normalize_type_tuple(type, label="Param.type")
 
         if description is not None and not isinstance(description, str):
             raise TypeError(
-                f"ParamSpec.description must be a str or None, got {description.__class__.__name__}"
+                f"Param.description must be a str or None, got {description.__class__.__name__}"
             )
         if isinstance(description, str):
             description = description.strip() or None
 
         return cleaned_name, index, kind, cleaned_type, description
+
+    def with_default(self, value: Any) -> "OptionalParam":
+        """Return an ``OptionalParam`` with this spec's fields and ``default=value``."""
+        return OptionalParam(
+            name=self.name,
+            index=self.index,
+            kind=self.kind,
+            type=self.type,
+            description=self.description,
+            default=value,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation."""
@@ -199,28 +212,27 @@ class ParamSpec:
             "kind": self.kind,
             "type": list(self.type),
         }
-        if self.default is not NO_VAL:
+        if self.has_default:
             d["default"] = self.default
         if self.description is not None:
             d["description"] = self.description
         return d
 
     @classmethod
-    def from_dict(cls, d: Mapping[str, Any]) -> ParamSpec:
-        """Create a ParamSpec from a serialized mapping.
+    def from_dict(cls, d: Mapping[str, Any]) -> "Param | OptionalParam":
+        """Create a Param or OptionalParam from a serialized mapping.
 
         The mapping must contain ``name`` (str), ``index`` (int), ``kind`` (str),
         and ``type`` (str, list[str], or tuple[str, ...]). ``default`` is
-        optional and treated as an explicit default only when present.
+        optional; its presence (even ``None``) makes an ``OptionalParam``.
         """
         if not isinstance(d, Mapping):
-            raise TypeError("ParamSpec.from_dict expects a mapping")
+            raise TypeError("Param.from_dict expects a mapping")
 
         name = d.get("name")
         idx = d.get("index")
         kind = d.get("kind")
         type_val = d.get("type")
-        default = d.get("default", NO_VAL)
         description = d.get("description", None)
 
         if not all(
@@ -232,11 +244,36 @@ class ParamSpec:
             ]
         ) or not isinstance(type_val, (str, list, tuple)):
             raise TypeError(
-                "ParamSpec.from_dict expects 'name' (str), 'index' (int), "
+                "Param.from_dict expects 'name' (str), 'index' (int), "
                 "'kind' (str), and 'type' (str, list[str], or tuple[str, ...])"
             )
 
-        return cls(name=name, index=idx, kind=kind, type=type_val, default=default, description=description)
+        if "default" in d:
+            return OptionalParam(
+                name=name, index=idx, kind=kind, type=type_val,
+                description=description, default=d["default"],
+            )
+        return Param(
+            name=name, index=idx, kind=kind, type=type_val, description=description
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OptionalParam(Param):
+    """A ``Param`` with a keyword-only ``default`` (which may be ``None``)."""
+
+    default: Any
+    has_default: ClassVar[bool] = True
+
+    def without_default(self) -> Param:
+        """Return a required ``Param`` with this spec's fields."""
+        return Param(
+            name=self.name,
+            index=self.index,
+            kind=self.kind,
+            type=self.type,
+            description=self.description,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,5 +318,5 @@ class ParameterReport:
     witness_types: frozenset[str]
     winner_source: int
     kind_compatible: bool
-    observations: tuple[ParamSpec | None, ...]
+    observations: tuple[Param | None, ...]
     is_identical: bool

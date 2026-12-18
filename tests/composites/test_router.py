@@ -9,7 +9,7 @@ import pytest
 from atomic_agentic.composites import Graph, Pipeline, Router
 from atomic_agentic.exceptions import ToolDefinitionError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import RouterResult
 from atomic_agentic.tools.base import Tool
 
@@ -136,8 +136,8 @@ class TestConstruction:
 
     def test_explicit_parameters_override_the_selectors(self) -> None:
         extra = [
-            ParamSpec(name="kind", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
-            ParamSpec(name="x", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
+            Param(name="kind", index=0, kind=Param.KEYWORD_ONLY, type=("Any",)),
+            Param(name="x", index=1, kind=Param.KEYWORD_ONLY, type=("Any",)),
         ]
         router = build(pick_kind_strict, {"a": left}, parameters=extra)
         assert router.parameters == extra
@@ -237,7 +237,7 @@ class TestResult:
 
 class TestComposition:
     def test_pipeline_as_branch(self) -> None:
-        branch = Pipeline("shape", "Shaped branch.", [(left, "text")])
+        branch = Pipeline("shape", "Shaped branch.", [left])
         router = build(pick_kind, {"a": branch, "b": right})
         assert router.invoke({"kind": "a", "x": 1}).result == "left1"
         assert router.invoke({"kind": "b", "x": 1}).result == "right1"
@@ -246,8 +246,9 @@ class TestComposition:
         inner = Graph(
             "inner",
             "Inner graph.",
-            {"n": (left, "out")},
+            {"n": left},
             start="n",
+            state_maps={"n": "out"},
             returns="out",
         )
         router = build(pick_kind_str, {"a": inner})
@@ -262,8 +263,9 @@ class TestComposition:
         selector = Graph(
             "selg",
             "Selector graph.",
-            {"n": (pick_kind, "choice")},
+            {"n": pick_kind},
             start="n",
+            state_maps={"n": "choice"},
             returns="choice",
             parameters=make_tool(pick_kind, "p").parameters,
         )
@@ -272,7 +274,7 @@ class TestComposition:
 
     def test_router_nested_in_pipeline(self) -> None:
         router = build(pick_kind, {"a": left, "b": right})
-        pipe = Pipeline("outer", "Outer.", [(router, "routed")])
+        pipe = Pipeline("outer", "Outer.", [router])
         assert pipe.invoke({"kind": "a", "x": 1}).result == "left1"
 
 

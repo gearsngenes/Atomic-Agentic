@@ -20,7 +20,7 @@ from atomic_agentic.exceptions import AgentError, AgentInvocationError, ToolDefi
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.records import ThinkingAgentRecord
 from atomic_agentic.models.agents.tasks import ScratchpadTask
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.agents import AgentResult, ThinkingAgentResult
 
 
@@ -481,7 +481,7 @@ class TestPlaceholders:
 
         assert [p.name for p in agent.parameters] == ["prompt", "angle"]
         angle = next(p for p in agent.parameters if p.name == "angle")
-        assert angle.kind == ParamSpec.POSITIONAL_OR_KEYWORD
+        assert angle.kind == Param.POSITIONAL_OR_KEYWORD
         assert calls(agent)[0][0]["content"] == "Focus on costs."
         assert calls(agent)[1][0]["content"] == ROLE
 
@@ -517,7 +517,7 @@ class TestPlaceholders:
     def test_compatible_overlap_warns_and_the_instructions_win(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[ParamSpec(name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
+            parameters=[OptionalParam(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
         )
         thinking = PromptTemplate(template="Think as {persona}.", name="t", description="d")
 
@@ -533,7 +533,7 @@ class TestPlaceholders:
     def test_the_overlap_warning_is_emitted_once_for_the_two_instructions(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[ParamSpec(name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
+            parameters=[OptionalParam(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="a helper")],
         )
         thinking = PromptTemplate(template="Think as {persona}.", name="t", description="d")
 
@@ -549,11 +549,11 @@ class TestPlaceholders:
     def test_a_true_collision_raises(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[ParamSpec(name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str")],
+            parameters=[Param(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str")],
         )
         thinking = PromptTemplate(
             template="Think as {persona}.", name="t", description="d",
-            parameters=[ParamSpec(name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int")],
+            parameters=[Param(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")],
         )
 
         with pytest.raises(AgentError, match="no compatible reconciliation"):
@@ -565,7 +565,7 @@ class TestPlaceholders:
 
         thinking = PromptTemplate(
             template="Think about {topic}.", name="t", description="d",
-            parameters=[ParamSpec(name="topic", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str")],
+            parameters=[Param(name="topic", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str")],
         )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -580,7 +580,7 @@ class TestPlaceholders:
     def test_described_and_defaulted_placeholder_via_explicit_parameter(self) -> None:
         thinking = PromptTemplate(
             template="Take the {angle} angle.", name="t", description="d",
-            parameters=[ParamSpec(name="angle", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any", default="costs", description="the angle to take")],
+            parameters=[OptionalParam(name="angle", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any", default="costs", description="the angle to take")],
         )
         agent = make_agent(["t1", "R"], thinking_instructions=thinking)
 
@@ -692,29 +692,23 @@ class TestInstructionRendering:
         assert calls(agent)[0][0]["content"] == "Focus on costs."
         assert calls(agent)[1][0]["content"] == ROLE
 
-    def test_each_instructions_invokable_takes_only_its_own_names_and_the_runtime_dict(self) -> None:
+    def test_each_instructions_invokable_takes_only_its_own_names(self) -> None:
         seen: dict[str, Any] = {}
 
-        def main(persona: str, **runtime_context: Any) -> str:
-            seen["main"] = (persona, dict(runtime_context))
+        def main(persona: str) -> str:
+            seen["main"] = persona
             return "main"
 
-        def think(angle: str, **runtime_context: Any) -> str:
-            seen["think"] = (angle, dict(runtime_context))
+        def think(angle: str) -> str:
+            seen["think"] = angle
             return "think"
 
-        agent = make_agent(
-            ["t1", "R"], instructions=main, thinking_instructions=think,
-            use_runtime_context=True,
-        )
+        agent = make_agent(["t1", "R"], instructions=main, thinking_instructions=think)
 
-        agent.invoke({
-            "prompt": "hi", "persona": "chef", "angle": "costs",
-            "runtime_context": {"k": 1},
-        })
+        agent.invoke({"prompt": "hi", "persona": "chef", "angle": "costs"})
 
-        assert seen["main"] == ("chef", {"k": 1})
-        assert seen["think"] == ("costs", {"k": 1})
+        assert seen["main"] == "chef"
+        assert seen["think"] == "costs"
 
     def test_stop_early_frames_the_rendered_thinking_instructions(self) -> None:
         agent = make_agent(

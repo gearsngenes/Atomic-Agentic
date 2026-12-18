@@ -6,21 +6,20 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.exceptions import MCPToolError, ToolInvocationError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.tools.mcp import MCPProxyTool
 from atomic_agentic.utils.core import normalize_name_key
-from atomic_agentic.constants.core import NO_VAL
 
 def param(
     name: str,
     index: int,
     *,
-    kind: str = ParamSpec.KEYWORD_ONLY,
+    kind: str = Param.KEYWORD_ONLY,
     type_: str = "Any",
     default: Any = None,
-) -> ParamSpec:
+) -> Param:
     kwargs: dict[str, Any] = {
         "name": name,
         "index": index,
@@ -28,8 +27,8 @@ def param(
         "type": type_,
     }
     if default is not None:
-        kwargs["default"] = default
-    return ParamSpec(**kwargs)
+        return OptionalParam(**kwargs, default=default)
+    return Param(**kwargs)
 
 
 def search_metadata(
@@ -175,9 +174,9 @@ class TestMCPProxyToolSignatureAndMetadata:
     def test_parameters_and_return_type_come_from_mcp_metadata(self) -> None:
         tool = make_tool()
 
-        assert [(p.name, p.kind, p.type, p.default) for p in tool.parameters] == [
-            ("query", ParamSpec.KEYWORD_ONLY, ("str",), NO_VAL),
-            ("top_k", ParamSpec.KEYWORD_ONLY, ("int",), 5),
+        assert [(p.name, p.kind, p.type, getattr(p, "default", "<required>")) for p in tool.parameters] == [
+            ("query", Param.KEYWORD_ONLY, ("str",), "<required>"),
+            ("top_k", Param.KEYWORD_ONLY, ("int",), 5),
         ]
         assert tool.return_type == ("str",)
 
@@ -215,12 +214,12 @@ class TestMCPProxyToolSignatureAndMetadata:
             tools={
                 "search": {
                     **search_metadata(),
-                    "parameters": [{"not": "ParamSpec"}],
+                    "parameters": [{"not": "Param"}],
                 }
             }
         )
 
-        with pytest.raises(TypeError, match="list\\[ParamSpec\\]"):
+        with pytest.raises(TypeError, match="list\\[Param\\]"):
             make_tool(hub=hub)
 
     def test_invalid_metadata_return_type_raises(self) -> None:
@@ -262,6 +261,18 @@ class TestMCPProxyToolInvocation:
         tool = make_tool(hub=hub)
 
         assert tool.invoke({"query": "hello"}).result == {"answer": 42}
+
+    def test_content_blocks_mode_converts_sdk_objects_to_plain_dicts(self) -> None:
+        from mcp import types as mcp_types
+
+        hub = FakeMCPClientHub(
+            tools={"search": search_metadata(extraction_mode="content_blocks")},
+            result={"content": [mcp_types.TextContent(type="text", text="hello")], "isError": False},
+        )
+        tool = make_tool(hub=hub)
+
+        blocks = tool.invoke({"query": "hello"}).result
+        assert blocks == [{"type": "text", "text": "hello", "annotations": None, "meta": None}]
 
     def test_content_blocks_mode_returns_content(self) -> None:
         hub = FakeMCPClientHub(
@@ -320,15 +331,6 @@ class TestMCPProxyToolInvocation:
         with pytest.raises(ToolInvocationError, match="missing 'content'"):
             tool.invoke({"query": "hello"})
 
-    def test_invalid_extraction_mode_raises(self) -> None:
-        hub = FakeMCPClientHub(
-            tools={"search": search_metadata(extraction_mode="bad_mode")}
-        )
-        tool = make_tool(hub=hub)
-
-        with pytest.raises(ToolInvocationError, match="invalid MCP extraction_mode"):
-            tool.invoke({"query": "hello"})
-
     def test_remote_is_error_true_raises_with_structured_payload(self) -> None:
         hub = FakeMCPClientHub(
             result={
@@ -381,6 +383,38 @@ class TestMCPProxyToolInvocation:
 
 
 class TestMCPProxyToolAsync:
+    @staticmethod
+    def _limit_tool(hub_cls: Any = FakeMCPClientHub) -> tuple[Any, MCPProxyTool]:
+        metadata = search_metadata()
+        metadata["parameters"] = [
+            param("query", 0, type_="str"),
+            OptionalParam(name="limit", index=1, kind=Param.KEYWORD_ONLY, type=("int", "NoneType"), default=None),
+        ]
+        hub = hub_cls(tools={"search": metadata})
+        return hub, make_tool(hub=hub)
+
+    def test_unset_optional_argument_is_not_sent(self) -> None:
+        hub, tool = self._limit_tool()
+
+        tool.invoke({"query": "hello"})
+
+        assert hub.calls == [("search", {"query": "hello"})]
+
+    def test_unset_optional_argument_is_not_sent_on_the_async_path(self) -> None:
+        hub, tool = self._limit_tool()
+        hub.async_result = {"structuredContent": {"result": "x"}, "isError": False}
+
+        asyncio.run(tool.async_invoke({"query": "hello"}))
+
+        assert hub.async_calls == [("search", {"query": "hello"})]
+
+    def test_given_optional_argument_is_sent(self) -> None:
+        hub, tool = self._limit_tool()
+
+        tool.invoke({"query": "hello", "limit": 3})
+
+        assert hub.calls == [("search", {"query": "hello", "limit": 3})]
+
     def test_async_invoke_calls_fake_async_call_tool_and_extracts_result(self) -> None:
         hub = FakeMCPClientHub(
             async_result={

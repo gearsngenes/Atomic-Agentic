@@ -134,7 +134,7 @@ def is_reserved_name(name: str) -> bool:
     The single place the prefix test lives; callers raise their own exception
     types. Pure name rule, so ``ContextVariable`` itself stays name-neutral.
     """
-    # Deferred: constants.agents builds a ParamSpec, whose door imports this module.
+    # Deferred: constants.agents builds a Param, whose door imports this module.
     from ..constants.agents import TASK_RESULT_PREFIX
 
     return name.startswith(TASK_RESULT_PREFIX)

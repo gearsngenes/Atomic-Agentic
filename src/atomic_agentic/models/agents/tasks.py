@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from types import CodeType
 from typing import Any, Optional
 
-from ...constants.core import NO_VAL
 from .script_models import ScriptAttempt
 from .statement_models import Statement
 from .context import ContextVariable
@@ -30,7 +29,7 @@ class AgentTask:
     Base run-task contract for one Agent invocation.
 
     Drives an invocation through ``create_task`` then
-    ``think``/``prepare``/``act`` each round. ``BasicAgent`` uses this base
+    ``think``/``act`` each round. ``BasicAgent`` uses this base
     class directly; it needs nothing beyond these fields.
 
     Fields
@@ -70,14 +69,14 @@ class AgentTask:
 
     complete : bool
         Loop termination flag. The base lifecycle loop is
-        ``while not task.complete: task = think(task); task = prepare(task);
+        ``while not task.complete: task = think(task);
         task = act(task)``.
 
     generated_response : Any
         The record's produced-response equivalent — raw LLM text for
         ``BasicAgent``, the executed return-tool value for ``ToolAgent``
-        and its subclasses. ``NO_VAL`` until ``act`` sets it on the round
-        that completes the task.
+        and its subclasses. ``None`` until ``act`` sets it on the round
+        that completes the task; read ``complete``.
 
     historic_messages : list[dict[str, str]]
         Rendered ``turns``, built lazily once per invoke by
@@ -104,26 +103,17 @@ class AgentTask:
         is allowed), each value a ``best_effort_copy`` so the task never works
         on an object a caller or a conversation holds. ``Agent._write_context``
         writes into it: ``create_task``
-        replaces or creates variables from the call's ``runtime_context`` dict
-        (when the agent's ``use_runtime_context`` is on) and then from
-        ``inputs_to_context``, and ``post_process`` replaces or creates
-        variables from ``response_to_context``. Any other writer (subclass loop
+        replaces or creates variables from the mapped inputs, and ``BasicAgent.act``
+        from the mapped response keys. Any other writer (subclass loop
         steps) must call ``_write_context``, or skip or raise on a ``readonly``
         variable itself. This dict is not guarded. Persistence beyond the call
         is ``record``'s sweep (``_context_to_commit``): every writable variable
-        that is data and a declared destination or still held by the
-        conversation is offered, changed in place or not.
+        that is data and a ``context_map`` destination is offered, changed in
+        place or not.
 
-    pre_inputs, post_inputs, agentic_inputs : dict[str, Any]
-        Views of ``inputs`` sliced by consumer (pre-invoke, post-invoke,
-        agent-specific -- the names the agent's parameter sources declare,
-        i.e. the instructions). ``agentic_inputs`` is the union over all
-        sources; each source takes only its own names from it. A name
-        consumed by more than one goes into every
-        bucket that declares it. ``post_process`` then overlays the response
-        pieces bound by ``response_to_post`` onto ``post_inputs`` (always names
-        the post stage declares), so afterwards it is exactly what
-        ``post_invoke`` received.
+    context_map : dict[Any, str]
+        The agent's ``context_map`` as it was when ``create_task`` ran (a
+        later assignment does not reach this call).
 
     run_id : str | None
         Identity shared by the result and the record built from this task.
@@ -136,15 +126,13 @@ class AgentTask:
     user_prompt: str = ""
     llm_records: list[LLMRecord] = field(default_factory=list)
     complete: bool = False
-    generated_response: Any = NO_VAL
+    generated_response: Any = None
     historic_messages: list[dict[str, str]] = field(default_factory=list)
     task_messages: list[dict[str, str]] = field(default_factory=list)
 
     conversation: str | None = None
     context: dict[str, ContextVariable] = field(default_factory=dict)
-    pre_inputs: dict[str, Any] = field(default_factory=dict)
-    post_inputs: dict[str, Any] = field(default_factory=dict)
-    agentic_inputs: dict[str, Any] = field(default_factory=dict)
+    context_map: dict[Any, str] = field(default_factory=dict)
     run_id: str | None = None
     thinking_complete: bool = True
     instructions: str = ""
@@ -234,7 +222,7 @@ class PlanActTask(ToolStatementTask):
         """
         Tool calls spent this run, derived: ``calls_used`` over ``completed``
         and ``failed_statements`` (steps of kind "tool" that ran or failed). A
-        plain assignment or a bare return spends nothing; a failed call counts.
+        plain assignment or the ``__result__`` assignment spends nothing; a failed call counts.
         """
         from ...utils.statements import calls_used
         return calls_used([*self.completed, *self.failed_statements])

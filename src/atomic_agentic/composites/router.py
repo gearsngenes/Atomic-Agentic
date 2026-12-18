@@ -5,7 +5,8 @@ from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..exceptions import ToolDefinitionError
+from ..models.parameters import Param
 from ..models.results import RouterResult
 from ..adapters import to_tool
 from .graph import Graph
@@ -18,7 +19,7 @@ class Router(AtomicInvokable):
 
     Construction contract
     ---------------------
-    - ``selector`` is any entry form (invokable, ``str``, callable); it runs
+    - ``selector`` is any entry form (invokable or callable); it runs
       first and its whole response is the route value. ``routes`` is a
       non-empty dict of hashable key to entry; keys need not be ``str``.
     - Neither the selector nor a route entry may be a tuple: branches are bare,
@@ -59,10 +60,10 @@ class Router(AtomicInvokable):
         self,
         name: str,
         description: str,
-        selector: AtomicInvokable | str | Callable[..., Any],
-        routes: dict[Hashable, AtomicInvokable | str | Callable[..., Any]],
+        selector: AtomicInvokable | Callable[..., Any],
+        routes: dict[Hashable, AtomicInvokable | Callable[..., Any]],
         *,
-        parameters: list[ParamSpec] | None = None,
+        parameters: list[Param] | None = None,
     ) -> None:
         # 1. shape checks
         if not isinstance(routes, dict):
@@ -79,6 +80,14 @@ class Router(AtomicInvokable):
                 )
 
         # 2. coerce the selector and the branches
+        if selector is None:
+            raise ToolDefinitionError(
+                f"selector of router {name!r}: expected a non-empty `component`."
+            )
+        if any(entry is None for entry in routes.values()):
+            raise ToolDefinitionError(
+                f"route of router {name!r}: expected a non-empty `component`."
+            )
         selector_invokable = selector if isinstance(selector, AtomicInvokable) else to_tool(
             selector,
             name=f"{name}_select",
@@ -110,15 +119,18 @@ class Router(AtomicInvokable):
         # 5. private graph
         if parameters is None:
             parameters = selector_invokable.parameters
-        nodes: dict[str, Any] = {"select": (selector_invokable, "__route__")}
+        nodes: dict[str, Any] = {"select": selector_invokable}
+        state_maps: dict[str, str] = {"select": "__route__"}
         for i, branch in enumerate(branches):
-            nodes[f"route_{i}"] = (branch, "__result__")
+            nodes[f"route_{i}"] = branch
+            state_maps[f"route_{i}"] = "__result__"
         graph = Graph(
             name,
             description,
             nodes,
             edges=[("select", decide)],
             start="select",
+            state_maps=state_maps,
             parameters=parameters,
             returns=["__route__", "__result__"],
             max_traversal_depth=2,

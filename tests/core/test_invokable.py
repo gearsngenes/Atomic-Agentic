@@ -11,8 +11,7 @@ import pytest
 
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.results import AtomicResult
-from atomic_agentic.models.parameters import ParamSpec
-from atomic_agentic.constants.core import NO_VAL
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.exceptions import SchemaError
 
 
@@ -26,27 +25,26 @@ class EchoInvokable(AtomicInvokable):
         return {"result": inputs}
 
 
+_REQUIRED = object()
+
+
 def make_param(
     name: str,
     index: int,
-    kind: str = ParamSpec.POSITIONAL_OR_KEYWORD,
+    kind: str = Param.POSITIONAL_OR_KEYWORD,
     *,
     type_: str = "Any",
-    default: Any = NO_VAL,
+    default: Any = _REQUIRED,
     description: str | None = None,
-) -> ParamSpec:
-    return ParamSpec(
-        name=name,
-        index=index,
-        kind=kind,
-        type=type_,
-        default=default,
-        description=description,
-    )
+) -> Param:
+    fields = dict(name=name, index=index, kind=kind, type=type_, description=description)
+    if default is _REQUIRED:
+        return Param(**fields)
+    return OptionalParam(**fields, default=default)
 
 
 def make_invokable(
-    parameters: list[ParamSpec] | None = None,
+    parameters: list[Param] | None = None,
     *,
     name: str = "echo",
     description: str = "Echo test invokable.",
@@ -87,7 +85,7 @@ class TestAtomicInvokableConstruction:
                 return_type="dict[str, Any]",
             )
 
-    def test_non_paramspec_parameter_raises(self) -> None:
+    def test_non_param_parameter_raises(self) -> None:
         with pytest.raises(TypeError):
             make_invokable(parameters=["x"])  # type: ignore[list-item]
 
@@ -100,8 +98,8 @@ class TestAtomicInvokableConstruction:
         with pytest.raises(TypeError):
             make_invokable(parameters=params)
 
-    def test_invalid_parameter_name_is_rejected_by_paramspec(self) -> None:
-        with pytest.raises(ValueError, match="ParamSpec.name"):
+    def test_invalid_parameter_name_is_rejected_by_param(self) -> None:
+        with pytest.raises(ValueError, match="Param.name"):
             make_param("bad-name", 0)
 
     def test_mismatched_parameter_index_raises(self) -> None:
@@ -198,7 +196,7 @@ class TestAtomicInvokableParameterContract:
     def test_has_varargs_detects_var_positional(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 1, Param.VAR_POSITIONAL),
         ])
 
         assert invokable.has_varargs is True
@@ -207,7 +205,7 @@ class TestAtomicInvokableParameterContract:
     def test_has_varkwargs_detects_var_keyword(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 1, Param.VAR_KEYWORD),
         ])
 
         assert invokable.has_varargs is False
@@ -216,8 +214,8 @@ class TestAtomicInvokableParameterContract:
     def test_signature_renders_variadic_parameters(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0, type_="int"),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
-            make_param("extras", 2, ParamSpec.VAR_KEYWORD),
+            make_param("args", 1, Param.VAR_POSITIONAL),
+            make_param("extras", 2, Param.VAR_KEYWORD),
         ])
 
         signature = invokable.signature
@@ -239,9 +237,9 @@ class TestAtomicInvokableSignatureRendering:
     @pytest.mark.parametrize("prop", ["signature"])
     def test_bare_slash_after_positional_only_run(self, prop: str) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.POSITIONAL_ONLY, type_="int"),
-            make_param("b", 1, ParamSpec.POSITIONAL_ONLY, type_="int"),
-            make_param("c", 2, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int"),
+            make_param("a", 0, Param.POSITIONAL_ONLY, type_="int"),
+            make_param("b", 1, Param.POSITIONAL_ONLY, type_="int"),
+            make_param("c", 2, Param.POSITIONAL_OR_KEYWORD, type_="int"),
         ])
 
         rendered = self._render(invokable, prop)
@@ -251,9 +249,9 @@ class TestAtomicInvokableSignatureRendering:
     @pytest.mark.parametrize("prop", ["signature"])
     def test_bare_star_before_keyword_only_run(self, prop: str) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int"),
-            make_param("b", 1, ParamSpec.KEYWORD_ONLY, type_="int"),
-            make_param("c", 2, ParamSpec.KEYWORD_ONLY, type_="int"),
+            make_param("a", 0, Param.POSITIONAL_OR_KEYWORD, type_="int"),
+            make_param("b", 1, Param.KEYWORD_ONLY, type_="int"),
+            make_param("c", 2, Param.KEYWORD_ONLY, type_="int"),
         ])
 
         rendered = self._render(invokable, prop)
@@ -263,9 +261,9 @@ class TestAtomicInvokableSignatureRendering:
     @pytest.mark.parametrize("prop", ["signature"])
     def test_var_positional_suppresses_bare_star(self, prop: str) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int"),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL, type_="int"),
-            make_param("b", 2, ParamSpec.KEYWORD_ONLY, type_="int"),
+            make_param("a", 0, Param.POSITIONAL_OR_KEYWORD, type_="int"),
+            make_param("args", 1, Param.VAR_POSITIONAL, type_="int"),
+            make_param("b", 2, Param.KEYWORD_ONLY, type_="int"),
         ])
 
         rendered = self._render(invokable, prop)
@@ -277,8 +275,8 @@ class TestAtomicInvokableSignatureRendering:
     @pytest.mark.parametrize("prop", ["signature"])
     def test_all_positional_only_still_emits_closing_slash(self, prop: str) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.POSITIONAL_ONLY, type_="int"),
-            make_param("b", 1, ParamSpec.POSITIONAL_ONLY, type_="int"),
+            make_param("a", 0, Param.POSITIONAL_ONLY, type_="int"),
+            make_param("b", 1, Param.POSITIONAL_ONLY, type_="int"),
         ])
 
         rendered = self._render(invokable, prop)
@@ -288,8 +286,8 @@ class TestAtomicInvokableSignatureRendering:
     @pytest.mark.parametrize("prop", ["signature"])
     def test_default_value_rendered_regardless_of_kind(self, prop: str) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.POSITIONAL_OR_KEYWORD, type_="int", default=1),
-            make_param("b", 1, ParamSpec.KEYWORD_ONLY, type_="int", default=2),
+            make_param("a", 0, Param.POSITIONAL_OR_KEYWORD, type_="int", default=1),
+            make_param("b", 1, Param.KEYWORD_ONLY, type_="int", default=2),
         ])
 
         rendered = self._render(invokable, prop)
@@ -336,7 +334,7 @@ class TestAtomicInvokableFiltering:
     def test_extraneous_inputs_merge_into_varkwargs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 1, Param.VAR_KEYWORD),
         ])
 
         result = invokable.invoke({"x": 1, "debug": True}).result
@@ -349,7 +347,7 @@ class TestAtomicInvokableFiltering:
     def test_explicit_varkwargs_merge_with_extraneous_inputs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 1, Param.VAR_KEYWORD),
         ])
 
         result = invokable.invoke({
@@ -369,7 +367,7 @@ class TestAtomicInvokableFiltering:
     @pytest.mark.parametrize("bad_value", ["abc", 123, object()])
     def test_invalid_explicit_varargs_payload_raises(self, bad_value: object) -> None:
         invokable = make_invokable(parameters=[
-            make_param("args", 0, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 0, Param.VAR_POSITIONAL),
         ])
 
         with pytest.raises(TypeError):
@@ -378,7 +376,7 @@ class TestAtomicInvokableFiltering:
     @pytest.mark.parametrize("bad_value", ["abc", 123, [("x", 1)], object()])
     def test_invalid_explicit_varkwargs_payload_raises(self, bad_value: object) -> None:
         invokable = make_invokable(parameters=[
-            make_param("extras", 0, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 0, Param.VAR_KEYWORD),
         ])
 
         with pytest.raises(TypeError):
@@ -387,7 +385,7 @@ class TestAtomicInvokableFiltering:
     @pytest.mark.parametrize("good_value", [[], (), [1, 2], (1, 2)])
     def test_valid_explicit_varargs_payload_is_retained(self, good_value: list[Any] | tuple[Any, ...]) -> None:
         invokable = make_invokable(parameters=[
-            make_param("args", 0, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 0, Param.VAR_POSITIONAL),
         ])
 
         result = invokable.invoke({"args": good_value}).result
@@ -396,7 +394,7 @@ class TestAtomicInvokableFiltering:
 
     def test_valid_explicit_varkwargs_payload_is_retained(self) -> None:
         invokable = make_invokable(parameters=[
-            make_param("extras", 0, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 0, Param.VAR_KEYWORD),
         ])
 
         result = invokable.invoke({"extras": {"x": 1}}).result
@@ -425,8 +423,8 @@ class TestAtomicInvokableFiltering:
     def test_varargs_params_are_not_default_injected(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
-            make_param("extras", 2, ParamSpec.VAR_KEYWORD),
+            make_param("args", 1, Param.VAR_POSITIONAL),
+            make_param("extras", 2, Param.VAR_KEYWORD),
         ])
 
         result = invokable.invoke({"x": 1}).result
@@ -488,7 +486,7 @@ class TestAtomicInvokableCallBinding:
     def test_call_collects_extra_positional_arguments_into_varargs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 1, Param.VAR_POSITIONAL),
         ])
 
         result = invokable(1, 2, 3)
@@ -509,7 +507,7 @@ class TestAtomicInvokableCallBinding:
     def test_call_collects_unknown_keywords_into_varkwargs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 1, Param.VAR_KEYWORD),
         ])
 
         result = invokable(1, debug=True, retries=2)
@@ -524,7 +522,7 @@ class TestAtomicInvokableCallBinding:
 
     def test_call_rejects_positional_only_parameter_passed_as_keyword(self) -> None:
         invokable = make_invokable(parameters=[
-            make_param("x", 0, ParamSpec.POSITIONAL_ONLY),
+            make_param("x", 0, Param.POSITIONAL_ONLY),
         ])
 
         with pytest.raises(TypeError, match="positional-only"):
@@ -532,8 +530,8 @@ class TestAtomicInvokableCallBinding:
 
     def test_positional_only_keyword_is_not_routed_into_varkwargs(self) -> None:
         invokable = make_invokable(parameters=[
-            make_param("x", 0, ParamSpec.POSITIONAL_ONLY),
-            make_param("extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("x", 0, Param.POSITIONAL_ONLY),
+            make_param("extras", 1, Param.VAR_KEYWORD),
         ])
 
         with pytest.raises(TypeError, match="positional-only"):
@@ -542,7 +540,7 @@ class TestAtomicInvokableCallBinding:
     def test_call_treats_varargs_field_keyword_as_unknown_keyword_without_varkwargs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 1, Param.VAR_POSITIONAL),
         ])
 
         with pytest.raises(TypeError, match="unexpected keyword"):
@@ -551,7 +549,7 @@ class TestAtomicInvokableCallBinding:
     def test_call_treats_varargs_field_keyword_as_unknown_keyword_without_varkwargs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("args", 1, ParamSpec.VAR_POSITIONAL),
+            make_param("args", 1, Param.VAR_POSITIONAL),
         ])
 
         with pytest.raises(TypeError, match="unexpected keyword"):
@@ -560,7 +558,7 @@ class TestAtomicInvokableCallBinding:
     def test_call_collects_unknown_keywords_and_varkwarg_field_name_into_varkwargs(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0),
-            make_param("extras", 1, ParamSpec.VAR_KEYWORD),
+            make_param("extras", 1, Param.VAR_KEYWORD),
         ])
 
         result = invokable(1, debug=True)
@@ -633,7 +631,7 @@ class TestAtomicInvokableSerialization:
             {
                 "name": "x",
                 "index": 0,
-                "kind": ParamSpec.POSITIONAL_OR_KEYWORD,
+                "kind": Param.POSITIONAL_OR_KEYWORD,
                 "type": ["int"],
             }
         ]
@@ -773,19 +771,27 @@ class TestAtomicInvokableDefaultMutators:
 
         assert invokable.filter_inputs({})["x"] is shared
 
-    def test_set_defaults_accepts_no_val_as_no_default(self) -> None:
+    def test_set_defaults_none_is_a_real_default(self) -> None:
+        invokable = make_invokable(parameters=[make_param("a", 0, Param.KEYWORD_ONLY)])
+
+        invokable.set_defaults({"a": None})
+
+        assert invokable.parameters[0].has_default
+        assert invokable.parameters[0].default is None
+
+    def test_set_defaults_required_positional_after_optional_raises(self) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.KEYWORD_ONLY, default=1),
+            make_param("a", 0),
+            make_param("b", 1),
         ])
 
-        invokable.set_defaults({"a": NO_VAL})
-
-        assert invokable.parameters[0].default is NO_VAL
+        with pytest.raises(SchemaError):
+            invokable.set_defaults({"a": 1})
 
     def test_set_defaults_keyword_only_any_order(self) -> None:
         invokable = make_invokable(parameters=[
-            make_param("a", 0, ParamSpec.KEYWORD_ONLY, default=1),
-            make_param("b", 1, ParamSpec.KEYWORD_ONLY),
+            make_param("a", 0, Param.KEYWORD_ONLY, default=1),
+            make_param("b", 1, Param.KEYWORD_ONLY),
         ])
 
         invokable.set_defaults({"b": 2})
@@ -815,7 +821,7 @@ class TestAtomicInvokableDefaultMutators:
         with pytest.raises(ValueError, match="unknown parameter.*nope"):
             invokable.set_defaults({"nope": 1})
 
-    @pytest.mark.parametrize("kind", [ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD])
+    @pytest.mark.parametrize("kind", [Param.VAR_POSITIONAL, Param.VAR_KEYWORD])
     def test_set_defaults_variadic_name_raises_value_error(self, kind: str) -> None:
         invokable = make_invokable(parameters=[make_param("rest", 0, kind)])
 
@@ -860,7 +866,8 @@ class TestAtomicInvokableDefaultMutators:
 
         invokable.remove_defaults(["a"])
 
-        assert invokable.parameters[0].default is NO_VAL
+        assert type(invokable.parameters[0]) is Param
+        assert not invokable.parameters[0].has_default
         assert invokable.filter_inputs({}) == {}
 
     def test_remove_defaults_returns_none(self) -> None:
@@ -881,7 +888,7 @@ class TestAtomicInvokableDefaultMutators:
             invokable.remove_defaults(["nope"])
 
     def test_remove_defaults_variadic_name_raises_value_error(self) -> None:
-        invokable = make_invokable(parameters=[make_param("rest", 0, ParamSpec.VAR_POSITIONAL)])
+        invokable = make_invokable(parameters=[make_param("rest", 0, Param.VAR_POSITIONAL)])
 
         with pytest.raises(ValueError, match="variadic") as excinfo:
             invokable.remove_defaults(["rest"])
@@ -899,7 +906,15 @@ class TestAtomicInvokableDefaultMutators:
             invokable.remove_defaults(["b"])
 
         invokable.remove_defaults(["a", "b"])
-        assert [p.default for p in invokable.parameters] == [NO_VAL, NO_VAL]
+        assert [p.has_default for p in invokable.parameters] == [False, False]
+
+    def test_remove_defaults_turns_optional_param_back_into_param(self) -> None:
+        invokable = make_invokable(parameters=[make_param("a", 0, default=1)])
+
+        assert type(invokable.parameters[0]) is OptionalParam
+        invokable.remove_defaults(["a"])
+
+        assert type(invokable.parameters[0]) is Param
 
     def test_remove_defaults_failure_changes_nothing(self) -> None:
         invokable = make_invokable(parameters=[
@@ -941,7 +956,7 @@ class TestAtomicInvokableDefaultMutators:
 
         invokable.remove_defaults(["a", "a"])
 
-        assert invokable.parameters[0].default is NO_VAL
+        assert not invokable.parameters[0].has_default
 
     # isolation
     def test_shared_spec_unaffected_when_one_invokable_sets_default(self) -> None:
@@ -953,8 +968,8 @@ class TestAtomicInvokableDefaultMutators:
         first.set_defaults({"x": 1})
 
         assert first.parameters[0].default == 1
-        assert second.parameters[0].default is NO_VAL
-        assert spec.default is NO_VAL
+        assert not second.parameters[0].has_default
+        assert not spec.has_default
         assert hash(spec) == original_hash
 
     def test_parameters_copy_not_affected_by_later_set(self) -> None:
@@ -963,7 +978,7 @@ class TestAtomicInvokableDefaultMutators:
 
         invokable.set_defaults({"x": 1})
 
-        assert taken[0].default is NO_VAL
+        assert not taken[0].has_default
 
 
 # ---------------------------------------------------------------- #

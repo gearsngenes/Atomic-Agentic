@@ -24,7 +24,7 @@ from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.exceptions import A2AProxyError, ToolInvocationError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AProxyToolResult
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
 from atomic_agentic.utils.a2a import _dict_to_part, _part_to_dict
@@ -39,6 +39,13 @@ from ..agents.conftest import make_stub_tool_agent
 
 
 class TestDictToPart:
+    def test_bare_str_is_a_text_part(self) -> None:
+        assert _dict_to_part("hello").text == "hello"
+
+    def test_non_str_non_mapping_raises(self) -> None:
+        with pytest.raises(TypeError, match="str or a Mapping"):
+            _dict_to_part(42)  # type: ignore[arg-type]
+
     def test_text(self) -> None:
         part = _dict_to_part({"text": "hello"})
         assert part.text == "hello"
@@ -151,8 +158,8 @@ class FailingInvokable(AtomicInvokable):
     async def _async_invoke_impl(self, inputs): raise RuntimeError("deliberate failure")
 
 
-def _make_param(name: str, index: int) -> ParamSpec:
-    return ParamSpec(name=name, index=index, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+def _make_param(name: str, index: int) -> Param:
+    return Param(name=name, index=index, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
 
 def _make_add_invokable() -> AddInvokable:
@@ -392,8 +399,8 @@ class TestGenericMode:
             tool = A2AProxyTool(hub)
             assert tool.name == "send_parts"
             assert tool.remote_name is None
-            assert {p.name for p in tool.parameters} == {"parts", "metadata"}
-            assert tool.return_type == ("list",)
+            assert {p.name for p in tool.parameters} == {"parts", "metadata", "context_id", "task_id"}
+            assert tool.return_type == ("dict",)
         finally:
             hub.close()
 
@@ -414,7 +421,7 @@ class TestGenericMode:
             )
             assert isinstance(result, A2AProxyToolResult)
             assert result.remote_name is None
-            values = result.result
+            values = result.result["parts"]
             assert values[0]["text"] == "hello"
             assert values[1]["data"] == {"a": 1}
             assert values[2]["raw_b64"] == base64.b64encode(raw).decode("ascii")
@@ -428,7 +435,7 @@ class TestGenericMode:
         try:
             tool = A2AProxyTool(hub)
             result = asyncio.run(tool.async_invoke({"parts": [{"text": "async hi"}]}))
-            assert result.result[0]["text"] == "async hi"
+            assert result.result["parts"][0]["text"] == "async hi"
         finally:
             hub.close()
 
@@ -437,8 +444,18 @@ class TestGenericMode:
         try:
             tool = A2AProxyTool(hub)
             result = tool.invoke({"parts": [{"text": "hi"}], "metadata": {"session": "abc"}})
-            echoed = next(v for v in result.result if v["data"] is not None)
+            echoed = next(v for v in result.result["parts"] if v["data"] is not None)
             assert echoed["data"] == {"received_metadata": {"session": "abc"}}
+        finally:
+            hub.close()
+
+    def test_bare_str_item_and_result_shape(self, echo_fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
+        try:
+            result = A2AProxyTool(hub).invoke({"parts": ["plain text"]})
+            assert set(result.result) == {"parts", "task_id", "context_id", "state"}
+            assert result.result["parts"][0]["text"] == "plain text"
+            assert result.result["state"] is None
         finally:
             hub.close()
 

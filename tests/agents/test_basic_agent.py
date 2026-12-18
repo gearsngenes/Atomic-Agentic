@@ -11,7 +11,7 @@ from atomic_agentic.exceptions import AgentError, ToolDefinitionError, ToolInvoc
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.tools import Tool
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 
@@ -241,22 +241,21 @@ class TestBasicAgentInstructionRendering:
             agent.filter_inputs({"prompt": "hi", "persona": "x", "topic": "y"})
         )
 
-        assert task.agentic_inputs == {"persona": "x"}
         agent.pre_process(task)
         assert seen == {"persona": "x"}
 
-    def test_instructions_declaring_runtime_context_receives_exactly_the_runtime_dict(self) -> None:
+    def test_instructions_may_own_the_var_keyword_and_receive_undeclared_inputs(self) -> None:
         seen: dict[str, Any] = {}
 
-        def instructions_fn(persona: str, **runtime_context: Any) -> str:
-            seen["runtime"] = dict(runtime_context)
+        def instructions_fn(persona: str, **extras: Any) -> str:
+            seen["extras"] = dict(extras)
             return persona
 
-        agent = make_basic_agent(instructions=instructions_fn, use_runtime_context=True)
+        agent = make_basic_agent(instructions=instructions_fn)
 
-        agent.invoke({"prompt": "hi", "persona": "x", "runtime_context": {"a": 1}})
+        agent.invoke({"prompt": "hi", "persona": "x", "other": 1})
 
-        assert seen["runtime"] == {"a": 1}
+        assert seen["extras"]["other"] == 1 and "persona" not in seen["extras"]
 
     def test_instructions_placeholder_overlapping_pre_invoke_warns_and_pre_wins(self) -> None:
         def pre(prompt: str, persona: str = "pre") -> str:
@@ -310,10 +309,10 @@ class TestBasicAgentSchemaComposition:
             name="t",
             description="d",
             parameters=[
-                ParamSpec(
+                OptionalParam(
                     name="persona",
                     index=0,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type="Any",
                     default="a helper",
                 )
@@ -329,7 +328,7 @@ class TestBasicAgentSchemaComposition:
         agent = make_basic_agent(instructions=config)
 
         persona_param = next(p for p in agent.parameters if p.name == "persona")
-        assert persona_param.kind == ParamSpec.POSITIONAL_OR_KEYWORD
+        assert persona_param.kind == Param.POSITIONAL_OR_KEYWORD
 
     def test_pre_invoke_keyword_only_declaration_wins_reconciliation(self) -> None:
         def custom_pre(*, persona: str) -> str:
@@ -339,7 +338,7 @@ class TestBasicAgentSchemaComposition:
         agent = make_basic_agent(instructions=config, pre_invoke=custom_pre)
 
         persona_param = next(p for p in agent.parameters if p.name == "persona")
-        assert persona_param.kind == ParamSpec.KEYWORD_ONLY
+        assert persona_param.kind == Param.KEYWORD_ONLY
 
     def test_placeholder_can_be_passed_by_keyword_through_call(self) -> None:
         engine = FakeLLMEngine(response_fn=echo_latest_user())
@@ -359,7 +358,7 @@ class TestBasicAgentSchemaComposition:
             name="t",
             description="d",
             parameters=[
-                ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int")
+                Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")
             ],
         )
         with pytest.raises(AgentError):
@@ -433,10 +432,10 @@ class TestBasicAgentInvoke:
             name="t",
             description="d",
             parameters=[
-                ParamSpec(
+                OptionalParam(
                     name="persona",
                     index=0,
-                    kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+                    kind=Param.POSITIONAL_OR_KEYWORD,
                     type="Any",
                     default="a helper",
                 )
@@ -818,9 +817,9 @@ class TestBasicAgentTaskBlock:
         assert _user_message(engines[0]) == _user_message(engines[1])
 
     def test_bound_response_appears_next_call(self) -> None:
-        engine = FakeLLMEngine(responses=["first reply", "second reply"])
+        engine = FakeLLMEngine(responses=[{"draft": "first reply"}, {"draft": "second reply"}])
         agent = make_basic_agent(
-            engine=engine, record_enabled=True, response_to_context="draft"
+            engine=engine, record_enabled=True, context_map=["draft"]
         )
         agent.get_conversation().remember("draft", "seed")
 

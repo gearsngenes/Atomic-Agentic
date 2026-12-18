@@ -14,13 +14,14 @@ not a copy). Consequences shown below:
     agent's turns are replayed into the other's prompt) and through the shared
     CONTEXT (the current ``draft``, ``verdict`` and ``critique`` appear in each
     agent's task block).
-  * Each agent's response lands in its own context variable via
-    ``response_to_context``, so after every call the caller can read the latest
-    draft, critique and verdict separately from the conversation.
+  * The reviewer's structured response lands in context variables via
+    ``context_map`` (``verdict`` and ``critique``), and the caller stores the
+    writer's text with ``remember``, so after every call the latest draft,
+    critique and verdict can be read separately from the conversation.
   * Each record carries the ``agent_name`` of the agent that wrote it.
 
-A bound name is a declared destination: if the conversation lacks it, the call
-creates it, and it persists. The variables are still ``remember``-ed up front
+A ``context_map`` destination persists: if the conversation lacks it, the call
+creates it. The variables are still ``remember``-ed up front
 here only to give them descriptions (a created variable has none).
 """
 from __future__ import annotations
@@ -59,7 +60,6 @@ def main() -> None:
             "100 words. When the conversation contains a reviewer critique, "
             "revise your latest draft to address it."
         ),
-        response_to_context="draft",
     )
     reviewer = BasicAgent(
         name="reviewer",
@@ -71,7 +71,7 @@ def main() -> None:
             "ending; otherwise ask for a revision with one specific critique."
         ),
         response_schema=REVIEW_SCHEMA,
-        response_to_context=["verdict", "critique"],
+        context_map=["verdict", "critique"],
     )
 
     # -- Shared context, defined once on the writer's conversation ---------
@@ -87,7 +87,8 @@ def main() -> None:
 
     prompt = "Write a short story about a lighthouse keeper who finds a message in a bottle."
     for round_no in range(1, MAX_ROUNDS + 1):
-        writer.invoke({"prompt": prompt})
+        draft = writer.invoke({"prompt": prompt})
+        conv.remember("draft", draft.result, "Latest story draft (writer)")
         print(f"\n--- Round {round_no} ---")
         print(f"draft    : {conv.context['draft'].value}")
 

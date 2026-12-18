@@ -12,6 +12,7 @@ from ..constants.agents import (
     PY_BUILTIN_ALIAS,
     PY_BUILTIN_NAMES,
     RESERVED_SCRIPT_NAMES,
+    SCRIPT_RESULT_NAME,
     SUB_NAME_PREFIX,
     TASK_RESULT_PREFIX,
 )
@@ -199,7 +200,7 @@ def _build_call_step(
         # category gets in _process_call_args -- without this, a guaranteed-
         # bad constant object expression (e.g. `(1/0).to_bytes(...)`) isn't
         # caught here at parse time; it instead surfaces later as an opaque
-        # resolution failure in prepare().
+        # resolution failure at run time.
         obj_deps = extract_identifiers(obj_expr)
         if not obj_deps:
             try:
@@ -406,12 +407,11 @@ def parse_statement(
     auto-hoisted steps first (in discovery/post-order), the statement's own
     step last.
 
-    Three top-level statement shapes are accepted: an assignment, a bare
-    (unassigned) call, and a ``return`` statement. Their ``kind`` is
-    ``"assign"``, ``"call"`` and ``"return"``; the latter two have no
-    ``target`` (nothing can reference either by name). An own step is a tool
-    step when the statement's value is a call, else an eval step carrying the
-    expression as ``args[0]``.
+    Two top-level statement shapes are accepted: an assignment and a bare
+    (unassigned) call; a bare call has no ``target`` (nothing can reference
+    it by name). An assignment to ``__result__`` ends the work. A ``return``
+    statement is rejected. An own step is a tool step when the statement's
+    value is a call, else an eval step carrying the expression as ``args[0]``.
 
     ``sandbox`` is the sandbox the statement is parsed for (its builtins and
     method names).
@@ -451,9 +451,9 @@ def parse_statement(
     hoisted: list[Step] = []
     counter = [0]
 
-    def build(kind: str, target: Optional[str], own: Step) -> Statement:
+    def build(target: Optional[str], own: Step) -> Statement:
         return Statement(
-            ordinal=ordinal, source=normalized, kind=kind, target=target,
+            ordinal=ordinal, source=normalized, target=target,
             steps=(*hoisted, own),
         )
 
@@ -470,14 +470,11 @@ def parse_statement(
                 ) from e
         return Step(kind="eval", args=(processed,))
 
-    # Terminal case: a bare `return <expr>` (or bare `return`, treated as
-    # `return None`). No Python-grammar obstacle to a module-level Return
-    # node here -- the "return outside function" check only fires at
-    # compile()-to-bytecode time, which this pipeline never does to a whole
-    # statement (only to bare expressions, via evaluate_expr).
     if isinstance(stmt, ast.Return):
-        value = stmt.value if stmt.value is not None else ast.Constant(value=None)
-        return build("return", None, eval_step(value, "return expression"))
+        raise BlackboardParseError(
+            "`return` is not available: end the work with "
+            "`__result__ = <expression>` as your last statement."
+        )
 
     # A bare top-level `await ...` never reaches `_hoist_calls` (this
     # branch reads `stmt.value` directly, not one of a call's own argument
@@ -492,13 +489,13 @@ def parse_statement(
             stmt.value, sandbox=sandbox, name=None, counter=counter,
             start_index=start_index, hoisted=hoisted,
         )
-        return build("call", None, own)
+        return build(None, own)
 
     # isinstance, not a looser check -- ast.AugAssign ("x += 1") is a
     # distinct node type and never satisfies this, rejecting it for free.
     if not isinstance(stmt, ast.Assign):
         raise BlackboardParseError(
-            "expected an assignment (`x = ...`), a bare call, or a `return`; "
+            "expected an assignment (`x = ...`) or a bare call; "
             f"got {type(stmt).__name__}."
         )
 
@@ -518,7 +515,7 @@ def parse_statement(
             f"identifier {identifier!r} is reserved: `task_result_N` names are "
             "earlier runs' results and are read-only; choose another name."
         )
-    if is_script_reserved_name(identifier):
+    if identifier != SCRIPT_RESULT_NAME and is_script_reserved_name(identifier):
         raise BlackboardParseError(
             f"identifier {identifier!r} is reserved: a framework or builtin name "
             "cannot be assigned; choose another name."
@@ -532,12 +529,12 @@ def parse_statement(
             rhs, sandbox=sandbox, name=None, counter=counter,
             start_index=start_index, hoisted=hoisted,
         )
-        return build("assign", identifier, own)
+        return build(identifier, own)
 
     # Any other expression: hoist the calls inside it (rejections, including
     # an `await`, a conditional expression and a comprehension, live in
     # _hoist_calls) and evaluate what is left in place.
-    return build("assign", identifier, eval_step(rhs, "expression"))
+    return build(identifier, eval_step(rhs, "expression"))
 
 
 def _compile_gate(nodes: list[ast.stmt]) -> None:
@@ -685,9 +682,10 @@ def parse_generation(
     node, which always produces an error -- conditionals are permanently
     forbidden in this grammar.
 
-    A ``return`` terminates immediately (whatever follows it is never
-    parsed or compiled) -- a later real call must never run alongside the
-    return, and a second ``return`` must never silently overwrite the first.
+    An assignment to ``__result__`` terminates immediately (whatever follows
+    it is never parsed or compiled) -- a later real call must never run
+    alongside it, and a second ``__result__`` assignment must never silently
+    overwrite the first.
 
     Per-statement errors are collected, not fail-fast: one
     ``BlackboardParseError`` carries every error, one per line, as
@@ -699,7 +697,7 @@ def parse_generation(
     skipping the gate otherwise keeps a statement-level message from being
     shadowed by the compiler's wording.
 
-    Falling off the end of the generation with neither a ``return`` nor an
+    Falling off the end of the generation with neither a ``__result__`` assignment nor an
     error simply means the plan is done as written.
     """
     text = strip_code_fence(raw_text)
@@ -749,7 +747,7 @@ def parse_generation(
         statements.append(statement)
         hoist_index += len(statement.steps)
 
-        if statement.kind == "return":
+        if statement.target == SCRIPT_RESULT_NAME:
             break
 
     if not errors:

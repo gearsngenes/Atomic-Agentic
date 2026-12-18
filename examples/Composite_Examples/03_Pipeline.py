@@ -5,7 +5,8 @@ Pipeline: a fixed chain of steps with plain functions (no LLM, no keys).
 
 Demonstrates:
 - a bare chain: each non-last step returns a dict that merges into shared state
-- bound steps and how the LAST step's binding shapes the result and return_type
+- state_maps={step_index: map}: store, filter or rename a step's response; the
+  last step takes none, its raw response is the result (a final callable reshapes it)
 - the optional parameters= override for an input only a later step declares
 - a Pipeline used as a step of another Pipeline, and to_dict()
 
@@ -18,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from atomic_agentic.composites import Pipeline
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 
 
 # ---------------------------------------------------------------------
@@ -40,6 +41,22 @@ def stats(product: int) -> dict[str, Any]:
     return {"is_even": product % 2 == 0, "digits": len(str(product)), "extra": "unused"}
 
 
+def only_even_and_size(is_even: bool, digits: int) -> dict[str, Any]:
+    return {"even": is_even, "size": digits}
+
+
+def double_total(total: int) -> int:
+    return total * 2
+
+
+def describe_amount(amount: int) -> str:
+    return f"amount={amount}"
+
+
+def shout(message: str) -> str:
+    return message.upper()
+
+
 def scale(value: int) -> dict[str, int]:
     return {"scaled": value * 10}
 
@@ -58,19 +75,42 @@ def bare_chain_demo() -> None:
     print("return_type:", pipe.return_type)
 
 
-def binding_demo() -> None:
-    print("\n=== 2. The last step's binding ===")
-    head = [add_and_carry, multiply]
-    shapes = {
-        "bare": head + [to_message],
-        "str": head + [(to_message, "message")],
-        "list": head + [(stats, ["is_even", "digits"])],
-        "dict": head + [(stats, {"is_even": "even", "digits": "size"})],
+def state_map_demo() -> None:
+    print("\n=== 2. State maps ===")
+    demos = {
+        # list: keep only these keys of step 0's response
+        "list": (
+            Pipeline(
+                "keep_total", "Keep the total only.", [add_and_carry, double_total],
+                state_maps={0: ["total"]},
+            ),
+            {"a": 2, "b": 5},
+        ),
+        # dict: rename a key (selector -> destination)
+        "dict": (
+            Pipeline(
+                "rename_total", "Rename total to amount.", [add_and_carry, describe_amount],
+                state_maps={0: {"total": "amount"}},
+            ),
+            {"a": 2, "b": 5},
+        ),
+        # str: store a non-mapping response under one key
+        "str": (
+            Pipeline(
+                "store_message", "Store the message.", [to_message, shout],
+                state_maps={0: "message"},
+            ),
+            {"product": 7},
+        ),
     }
-    for label, steps in shapes.items():
-        pipe = Pipeline(f"shape_{label}", f"Last step bound as {label}.", steps)
-        result = pipe.invoke({"a": 2, "b": 5}).result
-        print(f"{label:5}: {result!r:55} return_type={pipe.return_type}")
+    for label, (pipe, inputs) in demos.items():
+        print(f"{label:5}: {pipe.invoke(inputs).result!r:22} return_type={pipe.return_type}")
+
+    print("\nThe last step takes no state map; a final callable reshapes the result:")
+    reshaped = Pipeline(
+        "reshaped", "Shape the stats.", [add_and_carry, multiply, stats, only_even_and_size]
+    )
+    print("reshaped:", reshaped.invoke({"a": 2, "b": 5}).result)
 
 
 def parameters_demo() -> None:
@@ -82,8 +122,8 @@ def parameters_demo() -> None:
 
     # step 0 declares only "value"; declaring "prefix" lets it reach the later step
     declared = [
-        ParamSpec(name="value", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("int",)),
-        ParamSpec(name="prefix", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("str",)),
+        Param(name="value", index=0, kind=Param.KEYWORD_ONLY, type=("int",)),
+        Param(name="prefix", index=1, kind=Param.KEYWORD_ONLY, type=("str",)),
     ]
     forwarded = Pipeline("tagger_with_prefix", "Scale then tag.", steps, parameters=declared)
     print("declared inputs  :", [p.name for p in forwarded.parameters])
@@ -96,17 +136,19 @@ def nesting_demo() -> None:
     outer = Pipeline(
         "outer",
         "Run the inner pipeline, then shout the message.",
-        [(inner, "message"), (lambda message: message.upper(), "shouted")],
+        [inner, shout],
+        state_maps={0: "message"},
     )
     print("result:", outer.invoke({"a": 3, "b": 4}).result)
     data = outer.to_dict()
     print("to_dict keys :", sorted(data))
-    print("outer steps  :", [(s["invokable"]["type"], s["binding"]) for s in data["steps"]])
+    print("outer steps  :", [step["name"] for step in data["steps"]])
+    print("state_maps   :", data["state_maps"])
 
 
 def main() -> None:
     bare_chain_demo()
-    binding_demo()
+    state_map_demo()
     parameters_demo()
     nesting_demo()
 

@@ -132,8 +132,8 @@ class TestBlackboardParseError:
 class TestDependencyFailedError:
     """
     Standalone coverage only -- this class is exported but not wired into
-    any live ScriptAgent code path yet (see its own docstring: "Raised by a
-    future prepare()-phase caller, not by this release's own utils"). No
+    any live ScriptAgent code path yet (see its own docstring: not raised anywhere in
+    ``src``). No
     test here asserts it's triggered by a real parse/resolve/dispatch call.
     """
 

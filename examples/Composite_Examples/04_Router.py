@@ -17,7 +17,7 @@ Run from the repo root:
 from __future__ import annotations
 
 from atomic_agentic.composites import Pipeline, Router
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
 
 
@@ -106,8 +106,8 @@ def parameters_demo() -> None:
     print("without parameters=:", plain.invoke(inputs).result)
 
     declared = [
-        ParamSpec(name="request", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("str",)),
-        ParamSpec(name="notes", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("str",)),
+        Param(name="request", index=0, kind=Param.KEYWORD_ONLY, type=("str",)),
+        Param(name="notes", index=1, kind=Param.KEYWORD_ONLY, type=("str",)),
     ]
     with_notes = Router("noted_support", "Accepts notes too.", classify, routes, parameters=declared)
     print("with parameters=   :", with_notes.invoke(inputs).result)

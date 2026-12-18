@@ -162,11 +162,11 @@ class TestPhaseGating:
         task = new_task(agent)
 
         for _ in range(done_after):
-            task = agent.act(agent.prepare(agent.think(task)))
+            task = agent.act(agent.think(task))
             assert not task.complete
             assert not task.thinking_complete
 
-        task = agent.act(agent.prepare(agent.think(task)))
+        task = agent.act(agent.think(task))
 
         assert task.complete
         assert task.generated_response == "REPLY"

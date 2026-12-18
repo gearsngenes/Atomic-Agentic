@@ -21,7 +21,6 @@ from atomic_agentic.models.agents.records import (
 )
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.models.results.agents import ToolUsageRecord
 
@@ -584,10 +583,9 @@ def _statement(
     args: tuple = (), error: Exception | None = None,
 ) -> Statement:
     """A one-step tool statement in the given status (a failed one carries ``error``)."""
-    output = SimpleNamespace(result=1, to_dict=lambda: {"result": 1}) if status == "ran" else NO_VAL
+    output = SimpleNamespace(result=1, to_dict=lambda: {"result": 1}) if status == "ran" else None
     step = Step(kind="tool", tool=tool, args=args, output=output, status=status, error=error)
-    kind = "assign" if target is not None else "call"
-    return Statement(ordinal=ordinal, source="", kind=kind, target=target, steps=(step,))
+    return Statement(ordinal=ordinal, source="", target=target, steps=(step,))
 
 
 def _failed(tool: str = "add", target: str | None = "y", *, ordinal: int = 1) -> Statement:
@@ -702,15 +700,15 @@ class TestToolStatementAgentRecord:
 
     def test_render_as_code_merges_done_and_failed_in_source_order(self) -> None:
         done = Statement(
-            ordinal=0, source="a = add(1, 2)", kind="assign", target="a",
+            ordinal=0, source="a = add(1, 2)", target="a",
             steps=(Step(kind="tool", tool="add", output=SimpleNamespace(result=3, to_dict=lambda: {"result": 3}), status="ran"),),
         )
         failed = Statement(
-            ordinal=1, source="b = boom(1)", kind="assign", target="b",
+            ordinal=1, source="b = boom(1)", target="b",
             steps=(Step(kind="tool", tool="boom", status="failed", error=ValueError("bad")),),
         )
         later = Statement(
-            ordinal=2, source="c = add(a, 1)", kind="assign", target="c",
+            ordinal=2, source="c = add(a, 1)", target="c",
             steps=(Step(kind="tool", tool="add", output=SimpleNamespace(result=3, to_dict=lambda: {"result": 3}), status="ran"),),
         )
         record = ToolStatementAgentRecord(
@@ -740,7 +738,7 @@ class TestToolStatementAgentRecord:
 
     def test_usage_report_excludes_eval_steps(self) -> None:
         ret = Statement(
-            ordinal=1, source="return 1", kind="return", target=None,
+            ordinal=1, source="__result__ = 1", target="__result__",
             steps=(Step(kind="eval", args=(_const(1),), status="ran"),),
         )
         record = ToolStatementAgentRecord(
@@ -855,14 +853,14 @@ class TestPlanActAgentRecord:
         # shape, plus PlanActAgentRecord.to_dict()'s own super() call.
         statements = (
             Statement(
-                ordinal=0, source="x = 1", kind="assign", target="x",
+                ordinal=0, source="x = 1", target="x",
                 steps=(Step(kind="eval", args=(_const(1),), output=1, status="ran"),),
             ),
             _statement("add", "y", ordinal=1, args=(_name("x"), _const(2))),
             _statement(PY_BUILTIN_ALIAS, "z", ordinal=2, args=("len", _name("y"))),
             _statement(ATTR_ALIAS, "w", ordinal=3, args=(_name("y"), "method")),
             Statement(
-                ordinal=4, source="return w", kind="return", target=None,
+                ordinal=4, source="__result__ = w", target="__result__",
                 steps=(Step(kind="eval", args=(_name("w"),), output=5, status="ran"),),
             ),
         )

@@ -17,7 +17,7 @@ from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.composites.pipeline import Pipeline
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
 
 from .fake_engines import FakeLLMEngine
@@ -64,18 +64,18 @@ def _react(responses: list[str]) -> ReActAgent:
 
 class TestPlanAct:
     def test_decomposed_tool_and_variable_run(self) -> None:
-        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\nreturn {DEC}_v"])
+        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\n__result__ = {DEC}_v"])
         assert agent.invoke({"prompt": "run"}).result == 3
 
     def test_prompt_carries_only_the_composed_name(self) -> None:
-        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\nreturn {DEC}_v"])
+        agent = _planact([f"{DEC}_v = {DEC}(1, 2)\n__result__ = {DEC}_v"])
         agent.invoke({"prompt": "run"})
         messages = [m["content"] for m in agent._llm_engine.calls[0]]
         assert any(COMP in text for text in messages)
         assert not any(DEC in text for text in messages)
 
     def test_context_variable_in_script(self) -> None:
-        agent = _planact(["return 7", f"return {DEC}_n + 1"], response_to_context=f"{DEC}_n")
+        agent = _planact([f"{DEC}_n = 7\n__result__ = {DEC}_n", f"__result__ = {DEC}_n + 1"], context_map=[f"{DEC}_n"])
         assert agent.invoke({"prompt": "first"}).result == 7
         assert list(agent.get_conversation().context) == [f"{COMP}_n"]
         assert agent.invoke({"prompt": "second"}).result == 8
@@ -83,11 +83,11 @@ class TestPlanAct:
 
 class TestReAct:
     def test_decomposed_tool_call_runs(self) -> None:
-        agent = _react([f"return {DEC}(1, 2)"])
+        agent = _react([f"__result__ = {DEC}(1, 2)"])
         assert agent.invoke({"prompt": "run"}).result == 3
 
     def test_prompt_carries_the_composed_name(self) -> None:
-        agent = _react([f"return {DEC}(1, 2)"])
+        agent = _react([f"__result__ = {DEC}(1, 2)"])
         agent.invoke({"prompt": "run"})
         messages = [m["content"] for m in agent._llm_engine.calls[0]]
         assert any(COMP in text for text in messages)
@@ -96,7 +96,7 @@ class TestReAct:
 
 class _Echo(AtomicInvokable):
     def __init__(self) -> None:
-        spec = ParamSpec(name=DEC, index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int")
+        spec = Param(name=DEC, index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")
         super().__init__(name="echo", description=".", parameters=[spec], return_type="int")
 
     def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -127,7 +127,7 @@ class TestGraphState:
 
         namespace: dict[str, Any] = {}
         exec(f"def second({COMP}: int) -> int:\n    return {COMP} * 2", namespace)
-        pipe = Pipeline("pipe", "Test pipeline.", [(first, DEC), namespace["second"]])
+        pipe = Pipeline("pipe", "Test pipeline.", [first, namespace["second"]], state_maps={0: DEC})
         assert pipe.invoke({"value": 2}).result == 6
 
 
@@ -138,10 +138,10 @@ class TestKeywordsStillRejected:
 
     def test_keyword_parameter_name(self) -> None:
         with pytest.raises(ValueError, match="keyword"):
-            ParamSpec(name="class", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="Any")
+            Param(name="class", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")
 
     def test_keyword_context_variable(self) -> None:
-        agent = _planact(["return 1"])
+        agent = _planact(["__result__ = 1"])
         with pytest.raises(ValueError, match="keyword"):
             agent.get_conversation().remember("class", 1)
 

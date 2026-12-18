@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..a2a import A2AClientHub
-from ..constants.core import NO_VAL
 from ..exceptions import ToolDefinitionError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
@@ -18,7 +17,7 @@ __all__ = ["to_tool", "to_tools"]
 # to_tool
 # ───────────────────────────────────────────────────────────────────────────────
 def to_tool(
-    component: AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub = NO_VAL,
+    component: AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub | None = None,
     name: str | None = None,
     description: str | None = None,
 ) -> Tool | Callable[[Callable[..., Any]], Tool]:
@@ -57,11 +56,11 @@ def to_tool(
 
     Decorator form
     --------------
-    5) If ``component`` is omitted, return a decorator that builds the Tool
-       from the function it receives, exactly as ``to_tool(fn, name,
+    5) If ``component`` is ``None`` (omitted, or passed explicitly as
+       ``None``; the two are the same), return a decorator that builds
+       the Tool from the function it receives, exactly as ``to_tool(fn, name,
        description)``. So ``@to_tool``, ``@to_tool(name=..., description=...)``
-       and ``@to_tool()`` all work. ``to_tool(None)`` is still an error: only
-       omission selects the decorator.
+       and ``@to_tool()`` all work.
 
     For a hub, ``name`` selects the remote tool or skill and the returned proxy
     is named ``<hub.name>_<name>`` (the raw name for an unnamed hub); for every
@@ -74,16 +73,11 @@ def to_tool(
         unsupported component types.
     """
     # 5) Decorator form: configure now, build when the function arrives.
-    if component is NO_VAL:
+    if component is None:
         def decorator(fn: Callable[..., Any]) -> Tool:
             return to_tool(fn, name, description)
 
         return decorator
-
-    if component is None:
-        raise ToolDefinitionError(
-            "to_tool: expected a non-empty `component`."
-        )
 
     # A positional string is almost certainly @to_tool("name").
     if isinstance(component, str) and name is None and description is None:

@@ -39,7 +39,7 @@ from atomic_agentic.constants.prompts import (
 from atomic_agentic.exceptions import AgentError, AgentInvocationError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.thoughts import QAThought
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.agents import ThinkingAgentResult
 
 
@@ -600,8 +600,8 @@ class TestSystemMessage:
     def test_a_true_collision_raises(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[ParamSpec(
-                name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str",
+            parameters=[Param(
+                name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str",
             )],
         )
 
@@ -641,13 +641,16 @@ class TestRecordAndResult:
 
         assert last_record(agent).to_dict()["thoughts"][0] == {"question": "Open?", "answer": "a1"}
 
-    def test_runtime_context_reaches_the_thinking_calls(self) -> None:
+    def test_a_mapped_input_reaches_the_thinking_calls(self) -> None:
+        def pre(prompt: str, codename: str = "") -> str:
+            return prompt
+
         agent = make_selfask_agent(
             [qa_step("a1", "Q2?"), qa_step("a2"), "REPLY"], thinking_rounds=2,
-            use_runtime_context=True,
+            pre_invoke=pre, context_map=["codename"],
         )
 
-        agent.invoke({"prompt": "hi", "runtime_context": {"codename": "BLUE-HERON"}})
+        agent.invoke({"prompt": "hi", "codename": "BLUE-HERON"})
 
         calls = engine_calls(agent)
         assert "BLUE-HERON" in calls[0][1]["content"]

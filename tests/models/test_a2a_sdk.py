@@ -3,12 +3,12 @@ from __future__ import annotations
 import pytest
 
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 
 
-def param(*, name: str = "a", index: int = 0, kind: str = ParamSpec.POSITIONAL_OR_KEYWORD,
-          type_: str = "int") -> ParamSpec:
-    return ParamSpec(name=name, index=index, kind=kind, type=(type_,))
+def param(*, name: str = "a", index: int = 0, kind: str = Param.POSITIONAL_OR_KEYWORD,
+          type_: str = "int") -> Param:
+    return Param(name=name, index=index, kind=kind, type=(type_,))
 
 
 class TestConstruction:
@@ -83,7 +83,7 @@ class TestConstruction:
                 remote_name="add", description=None, extra_description="", params=[param()], return_type="int"  # type: ignore[arg-type]
             )
 
-    def test_params_with_non_paramspec_member_raises(self) -> None:
+    def test_params_with_non_param_member_raises(self) -> None:
         with pytest.raises(TypeError, match="params"):
             A2AtomicSkillMetadata(
                 remote_name="add", description=None, extra_description="", params=(object(),), return_type="int"  # type: ignore[arg-type]
@@ -172,7 +172,7 @@ class TestFromDict:
 class TestProtobufIndexCoercion:
     """`MessageToDict` (what `A2AClientHub` decodes an `AgentExtension.params`
     Struct through) has no native int type -- whole numbers always come back
-    as float. This is the one boundary `from_dict` coerces at; `ParamSpec`
+    as float. This is the one boundary `from_dict` coerces at; `Param`
     itself stays strictly int-only for direct/local construction."""
 
     def test_whole_number_float_index_coerces_to_int(self) -> None:
@@ -181,8 +181,8 @@ class TestProtobufIndexCoercion:
                 "remote_name": "add",
                 "return_type": "int",
                 "params": [
-                    {"name": "a", "index": 0.0, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": ["int"]},
-                    {"name": "b", "index": 1.0, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": ["int"]},
+                    {"name": "a", "index": 0.0, "kind": Param.POSITIONAL_OR_KEYWORD, "type": ["int"]},
+                    {"name": "b", "index": 1.0, "kind": Param.POSITIONAL_OR_KEYWORD, "type": ["int"]},
                 ],
             }
         )
@@ -197,7 +197,7 @@ class TestProtobufIndexCoercion:
             {
                 "remote_name": "add",
                 "return_type": "int",
-                "params": [{"name": "a", "index": 0, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": ["int"]}],
+                "params": [{"name": "a", "index": 0, "kind": Param.POSITIONAL_OR_KEYWORD, "type": ["int"]}],
             }
         )
 
@@ -206,13 +206,13 @@ class TestProtobufIndexCoercion:
 
     def test_non_integer_float_index_still_raises(self) -> None:
         # is_integer() is False -- the coercion deliberately does not apply,
-        # so ParamSpec.from_dict's own strict int check still rejects it.
+        # so Param.from_dict's own strict int check still rejects it.
         with pytest.raises(TypeError, match="index"):
             A2AtomicSkillMetadata.from_dict(
                 {
                     "remote_name": "add",
                     "return_type": "int",
-                    "params": [{"name": "a", "index": 0.5, "kind": ParamSpec.POSITIONAL_OR_KEYWORD, "type": ["int"]}],
+                    "params": [{"name": "a", "index": 0.5, "kind": Param.POSITIONAL_OR_KEYWORD, "type": ["int"]}],
                 }
             )
 

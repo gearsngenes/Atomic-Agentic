@@ -10,7 +10,8 @@ vs. generic (send-parts) mode, against two separately-run servers:
 - a2a_sdk_foreign_host_server.py (port 9001): a plain a2a-sdk agent with no
   Atomic-Agentic extension at all. Not invokable -- there is no skill to
   bind to -- so it is only reachable through generic mode's fixed
-  (parts, metadata) signature.
+  (parts, metadata, context_id, task_id) signature; the result is a dict
+  with the reply parts plus task id, context id and state.
 
 Start both servers first, each in its own terminal:
     python a2a_sdk_atomic_host_server.py
@@ -24,7 +25,6 @@ from typing import Any, Mapping
 
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.constants.a2a_sdk import ATOMIC_RESULT_KEY, SKILL_ROUTING_KEY, TRANSPORT_JSON_RPC
-from atomic_agentic import NO_VAL
 from atomic_agentic.exceptions import A2AProxyError, ToolDefinitionError, ToolInvocationError
 from atomic_agentic.tools import A2AProxyTool
 
@@ -50,7 +50,7 @@ def show_plan(tool: A2AProxyTool) -> None:
     print("return_type   :", tool.return_type)
     print("parameters    :")
     for param in tool.parameters:
-        default_text = "(no default)" if param.default is NO_VAL else f"default={_jsonable(param.default)!r}"
+        default_text = f"default={_jsonable(param.default)!r}" if param.has_default else "(no default)"
         print(f"  - {param.name}: kind={param.kind}, type={param.type}, {default_text}")
 
 
@@ -103,8 +103,8 @@ def main() -> None:
         send_parts_tool,
         {
             "parts": [
-                {"text": "hello there", "data": None, "raw_b64": None, "url": None, "filename": None, "media_type": None},
-                {"text": None, "data": {"a": 1, "b": 2}, "raw_b64": None, "url": None, "filename": None, "media_type": None},
+                "hello there",
+                {"data": {"a": 1, "b": 2}},
             ],
             "metadata": {"session": "demo-1"},
         },
@@ -125,7 +125,7 @@ def main() -> None:
         manual_tool,
         {
             "parts": [
-                {"text": None, "data": {"a": 12, "b": 5}, "raw_b64": None, "url": None, "filename": None, "media_type": None},
+                {"data": {"a": 12, "b": 5}},
             ],
             "metadata": None,
         },
@@ -136,7 +136,7 @@ def main() -> None:
         manual_tool,
         {
             "parts": [
-                {"text": None, "data": {"a": 12, "b": 5}, "raw_b64": None, "url": None, "filename": None, "media_type": None},
+                {"data": {"a": 12, "b": 5}},
             ],
             "metadata": {SKILL_ROUTING_KEY: "add"},
         },

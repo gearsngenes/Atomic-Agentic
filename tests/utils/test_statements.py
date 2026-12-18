@@ -12,7 +12,6 @@ import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement, Step
@@ -78,7 +77,7 @@ def plan(text: str):
 # ----------------------------------------------------------------------- #
 def test_composed_statement_has_hoisted_steps_then_its_own():
     st = one("x = add(mul(2, 3), 4)")
-    assert st.kind == "assign" and st.target == "x"
+    assert st.target == "x"
     assert [s.text for s in st.steps] == ["mul(2, 3)", "add(_SUB_0, 4)"]
     assert st.steps[0].name == "_SUB_0" and st.steps[1].name is None
     assert all(s.kind == "tool" and s.status == "not_run" for s in st.steps)
@@ -87,7 +86,7 @@ def test_composed_statement_has_hoisted_steps_then_its_own():
 def test_call_free_assignment_is_one_eval_step():
     st = one("y = a + 1")
     assert [s.kind for s in st.steps] == ["eval"]
-    assert st.kind == "assign" and st.target == "y"
+    assert st.target == "y"
     assert st.steps[0].tool is None and st.steps[0].text == "a + 1"
 
 
@@ -96,10 +95,10 @@ def test_builtin_and_method_steps_render_as_written():
     assert one("u = s.upper()").steps[-1].text == "s.upper()"
 
 
-def test_kinds_and_targets():
-    assert one("log('hi')").kind == "call" and one("log('hi')").target is None
-    r = one("return 5")
-    assert r.kind == "return" and r.target is None and r.steps[0].kind == "eval"
+def test_targets():
+    assert one("log('hi')").target is None
+    r = one("__result__ = 5")
+    assert r.target == "__result__" and r.steps[0].kind == "eval"
 
 
 def test_builtin_and_method_calls_are_tool_steps():
@@ -108,16 +107,16 @@ def test_builtin_and_method_calls_are_tool_steps():
 
 
 def test_limit_one_keeps_the_first_statement_and_counts_dropped():
-    statements, dropped = compile_statements("a = add(1, 2)\nb = add(3, 4)\nreturn b", Sandbox(), limit=1)
+    statements, dropped = compile_statements("a = add(1, 2)\nb = add(3, 4)\n__result__ = b", Sandbox(), limit=1)
     assert len(statements) == 1 and statements[0].source == "a = add(1, 2)"
     assert dropped == 2
 
 
 def test_plan_mode_keeps_every_statement_with_its_source_and_ordinal():
-    statements, dropped = compile_statements("a = add(1, 2)\nb = add(a, 4)\nreturn b", Sandbox(), limit=None, start_ordinal=5)
+    statements, dropped = compile_statements("a = add(1, 2)\nb = add(a, 4)\n__result__ = b", Sandbox(), limit=None, start_ordinal=5)
     assert dropped == 0
     assert [s.ordinal for s in statements] == [5, 6, 7]
-    assert [s.source for s in statements] == ["a = add(1, 2)", "b = add(a, 4)", "return b"]
+    assert [s.source for s in statements] == ["a = add(1, 2)", "b = add(a, 4)", "__result__ = b"]
 
 
 @pytest.mark.parametrize("limit", [1, None])
@@ -149,7 +148,7 @@ def check(text: str, context=(), readonly=(), budget=None):
 
 
 def test_check_clean_and_unknown_tool_and_undefined_name():
-    assert check("x = add(1, 2)\nreturn x") == []
+    assert check("x = add(1, 2)\n__result__ = x") == []
     assert check("x = nope(1)")
     assert check("x = add(y, 2)")
 
@@ -160,7 +159,7 @@ def test_check_readonly_target_binding_and_budget():
     over = check("a = add(1, 2)\nb = add(a, 3)", budget=1)
     assert len(over) == 1 and "makes 2 tool call(s)" in over[0]
     assert check("a = add(1, 2)\nb = add(a, 3)", budget=2) == []
-    assert check("a = add(1, 2)\nreturn a", budget=1) == []
+    assert check("a = add(1, 2)\n__result__ = a", budget=1) == []
 
 
 # ----------------------------------------------------------------------- #
@@ -203,7 +202,7 @@ def test_bare_call_returning_none_is_done_with_value_none():
 
 
 def test_return_statement_value():
-    out = run_statement(one("return base + 1"), {"base": 1}, TOOLS)
+    out = run_statement(one("__result__ = base + 1"), {"base": 1}, TOOLS)
     assert out.status == "done" and out.value == 2
 
 
@@ -214,7 +213,7 @@ def test_builtin_and_method_calls_run():
 
 def test_mid_statement_failure_keeps_what_ran_and_stops():
     out = run_statement(one("x = add(mul(2, 3), boom(1))"), {}, TOOLS)
-    assert out.status == "failed" and out.value is NO_VAL
+    assert out.status == "failed" and out.value is None
     statuses = [s.status for s in out.steps]
     assert statuses == ["ran", "failed", "not_run"]
     assert out.steps[0].value == 6 and out.steps[0].result is not None
@@ -261,8 +260,8 @@ def test_async_run_matches_sync():
 def test_planned_calls_counts_tool_steps_only():
     assert planned_calls(one("x = add(mul(2, 3), 4)")) == 2
     assert planned_calls(one("y = a + 1")) == 0
-    assert planned_calls(one("return a + 1")) == 0
-    assert planned_calls(one("return add(1, 2)")) == 1
+    assert planned_calls(one("__result__ = a + 1")) == 0
+    assert planned_calls(one("__result__ = add(1, 2)")) == 1
     assert planned_calls(one("log('x')")) == 1
 
 
@@ -272,7 +271,7 @@ def test_calls_used_counts_ran_and_failed_calls_not_unrun():
     assert calls_used([one("x = add(1, 2)")]) == 0
     done = run_statement(one("y = a + 1"), {"a": 1}, TOOLS)
     assert calls_used([failed, done]) == 2
-    assert calls_used([run_statement(one("return base + 1"), {"base": 1}, TOOLS)]) == 0
+    assert calls_used([run_statement(one("__result__ = base + 1"), {"base": 1}, TOOLS)]) == 0
 
 
 def test_check_statements_budget_counts_planned_calls():
@@ -294,7 +293,7 @@ def ordinals(batches):
 
 
 def test_independent_statements_share_a_batch_and_dependents_do_not():
-    sts = plan("a = add(1, 2)\nb = add(3, 4)\nc = add(a, b)\nreturn c")
+    sts = plan("a = add(1, 2)\nb = add(3, 4)\nc = add(a, b)\n__result__ = c")
     assert ordinals(plan_batches(sts, None)) == [[0, 1], [2], [3]]
 
 
@@ -338,17 +337,28 @@ def test_reads_writes_trace_aliases_through_reads_and_get():
 
 
 def test_bare_calls_are_ordinary_statements_and_return_runs_alone():
-    sts = plan("a = add(1, 2)\nlog('x')\nb = add(3, 4)\nreturn a")
+    sts = plan("a = add(1, 2)\nlog('x')\nb = add(3, 4)\n__result__ = a")
     assert ordinals(plan_batches(sts, None)) == [[0, 1, 2], [3]]
     two = plan("log('x')\nlog('y')")
     assert ordinals(plan_batches(two, None)) == [[0, 1]]
 
 
-def test_return_is_alone_even_without_dependencies():
-    sts = plan("return 5")
+def test_result_statement_is_alone_even_without_dependencies():
+    sts = plan("__result__ = 5")
     assert ordinals(plan_batches(sts, None)) == [[0]]
-    sts = plan("a = add(1, 2)\nreturn 5")
+    sts = plan("a = add(1, 2)\n__result__ = 5")
     assert ordinals(plan_batches(sts, None)) == [[0], [1]]
+
+
+def test_result_statement_closes_its_batch():
+    from dataclasses import replace
+
+    sts = [
+        one("a = add(1, 2)"),
+        replace(one("__result__ = 5"), ordinal=1),
+        replace(one("b = add(3, 4)"), ordinal=2),
+    ]
+    assert ordinals(plan_batches(sts, None)) == [[0], [1], [2]]
 
 
 def test_packing_is_contiguous_in_source_order():
@@ -382,7 +392,7 @@ def test_a_method_receiver_written_conflicts_with_a_reader():
 
 def test_a_bare_call_and_a_return_each_run_alone():
     assert ordinals(plan_batches(plan("log('x')"), None)) == [[0]]
-    sts = plan("a = add(1, 2)\nb = add(3, 4)\nreturn a")
+    sts = plan("a = add(1, 2)\nb = add(3, 4)\n__result__ = a")
     assert ordinals(plan_batches(sts, None)) == [[0, 1], [2]]
 
 
@@ -433,7 +443,7 @@ def _read_statement(status: str) -> Statement:
         kind="tool", tool=ATTR_ALIAS, args=(ast.parse("x", mode="eval").body, "y"),
         kwargs=None, status=status
     )
-    return Statement(ordinal=0, source="x.y", kind="assign", target="z", steps=(step,))
+    return Statement(ordinal=0, source="x.y", target="z", steps=(step,))
 
 
 def test_a_read_step_is_not_a_planned_or_used_call():

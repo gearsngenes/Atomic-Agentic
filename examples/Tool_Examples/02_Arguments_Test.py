@@ -19,7 +19,6 @@ from __future__ import annotations
 from typing import Any
 
 from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.tools import Tool
 
 
@@ -93,7 +92,7 @@ def show_signature(tool: Tool) -> None:
     print("signature:", tool.signature)
     print("parameters:")
     for param in tool.parameters:
-        default_str = "default=NO_VAL" if param.default is NO_VAL else f"default={param.default!r}"
+        default_str = f"default={param.default!r}" if param.has_default else "(no default)"
         print(f"  {param.name}: {param.kind}, type={param.type}, {default_str}")
 
 

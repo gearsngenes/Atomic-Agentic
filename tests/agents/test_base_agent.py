@@ -11,18 +11,17 @@ import asyncio
 
 from atomic_agentic.tools import Tool
 from atomic_agentic.agents.base import Agent
+from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.results import AgentResult
 from atomic_agentic.exceptions import AgentError, AgentInvocationError, ToolDefinitionError, ToolInvocationError
-from atomic_agentic.constants.core import NO_VAL
 from atomic_agentic.models.agents.records import AgentRecord, LLMRecord
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.models.agents.tasks import AgentTask
-from atomic_agentic.constants.agents import RUNTIME_PARAM
 from atomic_agentic.constants.prompts import EMPTY_MESSAGE
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import OptionalParam, Param
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 from .conftest import param_source
 
@@ -38,7 +37,7 @@ class _MinimalAgent(Agent):
     ``act`` performs a single engine call and completes the task; tests
     that never call invoke() don't need this to run. No ``create_task``
     override -- Agent's concrete base implementation (bare AgentTask) is
-    sufficient. ``think``/``prepare`` stay inherited no-ops.
+    sufficient. ``think`` stays an inherited no-op.
     """
 
     def __init__(self, *, sources: Any = (), **kwargs: Any) -> None:
@@ -156,10 +155,10 @@ class _EchoAgent(Agent):
 
 
 class _LifecycleOrderAgent(Agent):
-    """Stub instrumenting think/prepare/act separately to verify the base
+    """Stub instrumenting think/act separately to verify the base
     loop's exact per-round call order and repeat-until-complete behavior --
     something a single old-style ``_progress`` override could never
-    express, since it fused all three phases into one call."""
+    express, since it fused both phases into one call."""
 
     def __init__(self, *, rounds: int, **kwargs: Any) -> None:
         self._rounds_remaining = rounds
@@ -178,15 +177,8 @@ class _LifecycleOrderAgent(Agent):
         self.call_log.append("think")
         return task
 
-    def prepare(self, task: AgentTask) -> AgentTask:
-        self.call_log.append("prepare")
-        return task
-
     async def async_think(self, task: AgentTask) -> AgentTask:
         return self.think(task)
-
-    async def async_prepare(self, task: AgentTask) -> AgentTask:
-        return self.prepare(task)
 
     def act(self, task: AgentTask) -> AgentTask:
         self.call_log.append("act")
@@ -301,8 +293,7 @@ def make_agent(
     pre_invoke: Any = build_prompt,
     post_invoke: Any = package_response,
     response_to_post: Any = _DEFAULT_POST_BINDING,
-    response_to_context: Any = (),
-    inputs_to_context: Any = (),
+    context_map: Any = None,
     system_prompt: str = ROLE_PROMPT,
     agent_cls: type[_EchoAgent] = _EchoAgent,
     name: str = "writer_agent",
@@ -332,8 +323,7 @@ def make_agent(
         pre_invoke=pre_invoke,
         post_invoke=post_invoke,
         response_to_post=response_to_post,
-        response_to_context=response_to_context,
-        inputs_to_context=inputs_to_context,
+        context_map=context_map,
         sources=sources,
     )
 
@@ -342,13 +332,13 @@ def make_agent(
 # Test classes
 # ─────────────────────────────────────────────────────────────────────────────
 class TestBaseLoopOrder:
-    """New 1f coverage: think/prepare/act are called in strict order, every
+    """New 1f coverage: think/act are called in strict order, every
     round, unconditionally, until task.complete -- the shape 1a introduced
     to replace the old single ``_progress`` hook. A single fused hook could
-    never express "was think called before prepare, before act" as a
-    separate assertion; instrumenting all three separately is the point."""
+    never express "was think called before act" as a
+    separate assertion; instrumenting both separately is the point."""
 
-    def test_think_prepare_act_called_in_order_each_round_until_complete(self) -> None:
+    def test_think_act_called_in_order_each_round_until_complete(self) -> None:
         agent = _LifecycleOrderAgent(
             rounds=3,
             name="a", description="d",
@@ -357,9 +347,9 @@ class TestBaseLoopOrder:
 
         agent.invoke({"prompt": "hi"})
 
-        assert agent.call_log == ["think", "prepare", "act"] * 3
+        assert agent.call_log == ["think", "act"] * 3
 
-    def test_async_think_prepare_act_called_in_order_each_round_until_complete(self) -> None:
+    def test_async_think_act_called_in_order_each_round_until_complete(self) -> None:
         agent = _LifecycleOrderAgent(
             rounds=2,
             name="a", description="d",
@@ -368,7 +358,7 @@ class TestBaseLoopOrder:
 
         asyncio.run(agent.async_invoke({"prompt": "hi"}))
 
-        assert agent.call_log == ["think", "prepare", "act"] * 2
+        assert agent.call_log == ["think", "act"] * 2
 
 
 class TestAgentPipeline:
@@ -425,8 +415,8 @@ class TestAgentPipeline:
     def test_agent_schema_defaults_to_pre_invoke_parameters(self) -> None:
         agent = make_agent()
 
-        assert [(param.name, param.kind, param.default) for param in agent.parameters] == [
-            ("topic", "POSITIONAL_OR_KEYWORD", NO_VAL),
+        assert [(param.name, param.kind, getattr(param, "default", "<required>")) for param in agent.parameters] == [
+            ("topic", "POSITIONAL_OR_KEYWORD", "<required>"),
             ("tone", "POSITIONAL_OR_KEYWORD", "neutral"),
         ]
         assert agent.return_type == ("dict[str, Any]",)
@@ -441,9 +431,9 @@ class TestAgentSchemaComposition:
         # before-defaulted ordering rule).
         agent = make_agent(post_invoke=post_with_suffix)
 
-        assert [(param.name, param.kind, param.default) for param in agent.parameters] == [
-            ("topic", "POSITIONAL_OR_KEYWORD", NO_VAL),
-            ("suffix", "POSITIONAL_OR_KEYWORD", NO_VAL),
+        assert [(param.name, param.kind, getattr(param, "default", "<required>")) for param in agent.parameters] == [
+            ("topic", "POSITIONAL_OR_KEYWORD", "<required>"),
+            ("suffix", "POSITIONAL_OR_KEYWORD", "<required>"),
             ("tone", "POSITIONAL_OR_KEYWORD", "neutral"),
         ]
 
@@ -1451,9 +1441,9 @@ class TestParameterSources:
         persona_param = next(p for p in agent.parameters if p.name == "persona")
         assert persona_param.kind == "POSITIONAL_OR_KEYWORD"
 
-    def test_source_paramspec_list_preserves_declared_kind(self) -> None:
+    def test_source_param_list_preserves_declared_kind(self) -> None:
         specs = [
-            ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+            OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
         ]
         agent = _MinimalAgent(
             name="a",
@@ -1465,21 +1455,9 @@ class TestParameterSources:
         assert lang_param.kind == "KEYWORD_ONLY"
         assert lang_param.default == "English"
 
-    def test_source_var_keyword_that_is_not_runtime_context_raises(self) -> None:
+    def test_source_var_keyword_is_accepted(self) -> None:
         specs = [
-            ParamSpec(name="items", index=0, kind=ParamSpec.VAR_KEYWORD, type="Any", default=NO_VAL),
-        ]
-        with pytest.raises(AgentError, match="extras"):
-            _MinimalAgent(
-                name="a",
-                description="d",
-                llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
-                sources=[param_source("extras", specs)],
-            )
-
-    def test_source_var_positional_is_accepted(self) -> None:
-        specs = [
-            ParamSpec(name="items", index=0, kind=ParamSpec.VAR_POSITIONAL, type="Any", default=NO_VAL),
+            Param(name="items", index=0, kind=Param.VAR_KEYWORD, type="Any"),
         ]
         agent = _MinimalAgent(
             name="a",
@@ -1488,25 +1466,26 @@ class TestParameterSources:
             sources=[param_source("extras", specs)],
         )
         items = next(p for p in agent.parameters if p.name == "items")
-        assert items.kind == ParamSpec.VAR_POSITIONAL
+        assert items.kind == Param.VAR_KEYWORD
 
-    def test_source_runtime_context_identical_to_runtime_param_is_accepted(self) -> None:
-        agent = make_value_agent(
-            "r", sources=[param_source("extras", [RUNTIME_PARAM])]
+    def test_source_var_positional_is_accepted(self) -> None:
+        specs = [
+            Param(name="items", index=0, kind=Param.VAR_POSITIONAL, type="Any"),
+        ]
+        agent = _MinimalAgent(
+            name="a",
+            description="d",
+            llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
+            sources=[param_source("extras", specs)],
         )
-        assert _names(agent) == ["prompt", "runtime_context"]
-        task = agent.create_task(
-            agent.filter_inputs({"prompt": "p", "runtime_context": {"a": 1}})
-        )
-        # The source declared **runtime_context, so the dict rides in its slice.
-        assert task.agentic_inputs == {"runtime_context": {"a": 1}}
-        assert task.pre_inputs == {"prompt": "p"}
+        items = next(p for p in agent.parameters if p.name == "items")
+        assert items.kind == Param.VAR_POSITIONAL
 
     def test_sources_are_listed_in_priority_order_and_earlier_wins_an_overlap(self) -> None:
-        first = param_source("first", [ParamSpec(
-            name="x", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="a")])
-        second = param_source("second", [ParamSpec(
-            name="x", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="b")])
+        first = param_source("first", [OptionalParam(
+            name="x", index=0, kind=Param.KEYWORD_ONLY, type="str", default="a")])
+        second = param_source("second", [OptionalParam(
+            name="x", index=0, kind=Param.KEYWORD_ONLY, type="str", default="b")])
         with pytest.warns(UserWarning, match="second"):
             agent = _MinimalAgent(
                 name="a",
@@ -1523,8 +1502,8 @@ class TestParameterSources:
         def post(result: str, topic: str = "post") -> str:
             return result
 
-        source = param_source("src", [ParamSpec(
-            name="topic", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="src")])
+        source = param_source("src", [OptionalParam(
+            name="topic", index=0, kind=Param.KEYWORD_ONLY, type="str", default="src")])
         with pytest.warns(UserWarning, match="not identical"):
             agent = _MinimalAgent(
                 name="a",
@@ -1552,7 +1531,7 @@ class TestParameterSources:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         # _MinimalAgent ignores extra inputs entirely, but invoke() must
@@ -1586,15 +1565,15 @@ class TestPeerOverlapReconciliation:
 
     def test_same_named_variadic_with_conflicting_kind_across_sources_raises(self) -> None:
         # A same-named variadic declared under different kinds by two peer
-        # sources (pre_invoke's *extra vs post_invoke's **extra) now fails
-        # earlier, at the **kwargs ban on post_invoke.
+        # sources (pre_invoke's *extra vs post_invoke's **extra) fails
+        # reconciliation.
         def pre_with_var_positional(*extra: Any) -> str:
             return str(extra)
 
         def post_with_var_keyword(result: str, **extra: Any) -> str:
             return result
 
-        with pytest.raises(AgentError, match=r"\*\*kwargs"):
+        with pytest.raises(AgentError, match="extra"):
             _MinimalAgent(
                 name="a",
                 description="d",
@@ -1717,7 +1696,7 @@ class TestCombinedVsExtraReconciliation:
                 llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
                 pre_invoke=build_prompt,
                 sources=[param_source("extras", [
-                    ParamSpec(name="topic", index=0, kind=ParamSpec.KEYWORD_ONLY, type="int", default=NO_VAL),
+                    Param(name="topic", index=0, kind=Param.KEYWORD_ONLY, type="int"),
                 ])],
             )
 
@@ -1729,12 +1708,12 @@ class TestCombinedVsExtraReconciliation:
                 llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
                 pre_invoke=build_prompt,
                 sources=[param_source("extras", [
-                    ParamSpec(name="topic", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="fallback"),
+                    OptionalParam(name="topic", index=0, kind=Param.KEYWORD_ONLY, type="str", default="fallback"),
                 ])],
             )
         topic_param = next(p for p in agent.parameters if p.name == "topic")
         # combined (pre_invoke's) declaration wins: required, no default.
-        assert topic_param.default is NO_VAL
+        assert not topic_param.has_default
         assert topic_param.kind == "POSITIONAL_OR_KEYWORD"
 
     def test_identical_overlap_is_silent(self) -> None:
@@ -1746,7 +1725,7 @@ class TestCombinedVsExtraReconciliation:
                 llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
                 pre_invoke=build_prompt,
                 sources=[param_source("extras", [
-                    ParamSpec(name="topic", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str", default=NO_VAL),
+                    Param(name="topic", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str"),
                 ])],
             )
         assert not any("topic" in str(w.message) for w in caught)
@@ -1758,7 +1737,7 @@ class TestCombinedVsExtraReconciliation:
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             pre_invoke=pre_with_two_fields,
             sources=[param_source("extras", [
-                ParamSpec(name="flag", index=0, kind=ParamSpec.KEYWORD_ONLY, type="bool", default=False),
+                OptionalParam(name="flag", index=0, kind=Param.KEYWORD_ONLY, type="bool", default=False),
             ])],
         )
         names = [p.name for p in agent.parameters]
@@ -1802,7 +1781,7 @@ class TestNWayWitnessOrderIndependence:
     def test_generic_bridging_witness_construction_succeeds_where_the_old_fold_would_raise(self) -> None:
         # pre declares "shared: dict[str, int]", post declares "shared: dict"
         # (bare origin -- a generic supertype of both siblings), extra
-        # declares "shared: dict[str, str]" via an explicit ParamSpec.
+        # declares "shared: dict[str, str]" via an explicit Param.
         # pre and extra do NOT share a directly compatible token
         # (dict[str, int] vs dict[str, str] disagree on the value-type
         # argument) -- a pairwise pre-vs-extra check, which is what the old
@@ -1821,9 +1800,9 @@ class TestNWayWitnessOrderIndependence:
                 post_invoke=post_with_bare_dict_shared,
                 response_to_post="result",
                 sources=[param_source("extras", [
-                    ParamSpec(
-                        name="shared", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
-                        type="dict[str, str]", default=NO_VAL,
+                    Param(
+                        name="shared", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
+                        type="dict[str, str]",
                     ),
                 ])],
             )
@@ -1862,7 +1841,7 @@ class TestNWayWitnessOrderIndependence:
                 post_invoke=post_int_or_str_shared,
                 response_to_post="result",
                 sources=[param_source("extras", [
-                    ParamSpec(name="shared", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str", default=NO_VAL),
+                    Param(name="shared", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str"),
                 ])],
             )
 
@@ -1968,7 +1947,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         agent.invoke({"prompt": "hi", "lang": "French"})
@@ -1981,7 +1960,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         agent.invoke({"prompt": "hi", "lang": "French"})
@@ -1994,7 +1973,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         asyncio.run(agent.async_invoke({"prompt": "hi", "lang": "French"}))
@@ -2007,7 +1986,7 @@ class TestInvocationLifecycle:
             description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             sources=[param_source("extras", [
-                ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="English"),
+                OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="English"),
             ])],
         )
         agent.invoke({"prompt": "hi"})
@@ -2030,7 +2009,6 @@ def _run_until_post(agent: Agent, inputs: Mapping[str, Any]) -> tuple[AgentTask,
     task = agent.pre_process(task)
     while not task.complete:
         task = agent.think(task)
-        task = agent.prepare(task)
         task = agent.act(task)
     return task, agent.post_process(task)
 
@@ -2089,7 +2067,7 @@ class TestCreateTask:
         inputs = agent.filter_inputs(_INPUTS)
         assert agent.create_task(inputs).inputs is inputs
 
-    def test_views_are_slices_not_a_partition(self) -> None:
+    def test_inputs_is_the_one_view_and_each_slot_filters_its_own_names(self) -> None:
         def pre(subject: str, shared: str = "p") -> str:
             return f"{subject}:{shared}"
 
@@ -2100,24 +2078,16 @@ class TestCreateTask:
             name="a", description="d",
             llm_engine=FakeLLMEngine(response_fn=echo_latest_user()),
             pre_invoke=pre, post_invoke=post, response_to_post="result",
-            sources=[param_source("extras", [ParamSpec(name="lang", index=0, kind=ParamSpec.KEYWORD_ONLY, type="str", default="en")])],
+            sources=[param_source("extras", [OptionalParam(name="lang", index=0, kind=Param.KEYWORD_ONLY, type="str", default="en")])],
         )
         inputs = agent.filter_inputs(
             {"subject": "s", "shared": "x", "only_post": "y", "lang": "fr"}
         )
 
-        task = agent.create_task(inputs)
+        task = agent.pre_process(agent.create_task(inputs))
 
-        assert task.pre_inputs == {"subject": "s", "shared": "x"}
-        assert task.post_inputs == {"shared": "x", "only_post": "y"}
-        # source names only; "lang" is in no other view.
-        assert task.agentic_inputs == {"lang": "fr"}
-        assert "lang" not in task.pre_inputs
-        assert "lang" not in task.post_inputs
-
-
-class TestPreviewLimitRendering:
-    """History is limited by the bound conversation's limits, read at build time."""
+        assert task.inputs == inputs
+        assert task.user_prompt == "s:x"
 
     def _agent(self, **limits: int | None) -> _EchoAgent:
         agent = make_agent(record_enabled=True)
@@ -2378,16 +2348,12 @@ class TestPostProcessAndRecord:
         assert payload["llm_model_data"] == agent.llm_engine.model_data
         assert "started_at" not in payload and "ended_at" not in payload
 
-    def test_post_process_overlays_the_response_onto_post_inputs(self) -> None:
+    def test_post_process_feeds_the_response_to_the_post_stage(self) -> None:
         agent = make_agent(post_invoke=post_with_suffix)
-        task = agent.pre_process(agent.create_task(agent.filter_inputs({**_INPUTS, "suffix": "!"})))
-        while not task.complete:
-            task = agent.act(task)
-        before = dict(task.post_inputs)
 
-        agent.post_process(task)
+        result = agent.invoke({**_INPUTS, "suffix": "!"}).result
 
-        assert task.post_inputs == {**before, "result": task.generated_response}
+        assert result.startswith("ECHO: ") and result.endswith("!")
 
     def test_async_post_process_matches_sync(self) -> None:
         agent = make_agent()
@@ -2475,7 +2441,7 @@ class TestContextLifecycle:
         assert "x" not in agent.get_conversation().context
 
     def test_a_callable_input_bound_to_context_works_and_is_not_saved(self) -> None:
-        agent = make_agent(record_enabled=True, inputs_to_context={"topic": "ask"})
+        agent = make_agent(record_enabled=True, context_map={"topic": "ask"})
         task = agent.create_task(agent.filter_inputs({**_INPUTS, "topic": len}))
 
         assert task.context["ask"].value is len
@@ -2483,7 +2449,7 @@ class TestContextLifecycle:
         assert "ask" not in agent.get_conversation().context
 
     def test_a_caller_value_bound_to_context_is_a_copy(self) -> None:
-        agent = make_agent(inputs_to_context={"topic": "ask"})
+        agent = make_agent(context_map={"topic": "ask"})
         original = [1, [2]]
 
         task = agent.create_task(agent.filter_inputs({**_INPUTS, "topic": original}))
@@ -2504,7 +2470,7 @@ class TestContextLifecycle:
         assert task.context["a"].value is not shared
 
     def test_a_declared_destination_is_created_by_the_sweep(self) -> None:
-        agent = make_agent(record_enabled=True, inputs_to_context={"topic": "ask"})
+        agent = make_agent(record_enabled=True, context_map={"topic": "ask"})
         task, _ = _run_until_post(agent, _INPUTS)
 
         agent.record(task)
@@ -2512,7 +2478,7 @@ class TestContextLifecycle:
         assert agent.get_conversation().context["ask"].value == "pytest"
 
     def test_record_disabled_writes_nothing(self) -> None:
-        agent = make_agent(record_enabled=False, inputs_to_context={"topic": "ask"})
+        agent = make_agent(record_enabled=False, context_map={"topic": "ask"})
         task, _ = _run_until_post(agent, _INPUTS)
 
         agent.record(task)
@@ -2556,7 +2522,7 @@ class TestContextLifecycle:
         assert dict(agent.get_conversation().context) == before
 
     def test_changed_value_is_written_back(self) -> None:
-        agent = make_agent(record_enabled=True)
+        agent = make_agent(record_enabled=True, context_map=["k"])
         agent.get_conversation().remember("k", 1)
         task, _ = _run_until_post(agent, _INPUTS)
         self._bump(task, "k", 2)
@@ -2566,7 +2532,7 @@ class TestContextLifecycle:
         assert agent.get_conversation().context["k"].value == 2
 
     def test_readonly_destination_is_skipped_without_failing(self) -> None:
-        agent = make_agent(record_enabled=True)
+        agent = make_agent(record_enabled=True, context_map=["k", "m"])
         agent.get_conversation().remember("k", 1, readonly=True)
         agent.get_conversation().remember("m", 1)
         task, _ = _run_until_post(agent, _INPUTS)
@@ -2610,7 +2576,7 @@ class TestContextLifecycle:
         assert agent.get_conversation().context["k"].value == [1]
 
     def test_an_in_place_change_persists(self) -> None:
-        agent = make_agent(record_enabled=True)
+        agent = make_agent(record_enabled=True, context_map=["k"])
         agent.get_conversation().remember("k", [1])
         task, _ = _run_until_post(agent, _INPUTS)
         task.context["k"].value.append(2)
@@ -2637,7 +2603,7 @@ class TestContextLifecycle:
         assert agent.get_conversation().context["k"].value == [1]
 
     def test_latest_writer_wins(self) -> None:
-        agent = make_agent(record_enabled=True)
+        agent = make_agent(record_enabled=True, context_map=["k"])
         agent.get_conversation().remember("k", 1)
         first, _ = _run_until_post(agent, _INPUTS)
         second, _ = _run_until_post(agent, _INPUTS)
@@ -2663,7 +2629,7 @@ class TestContextLifecycle:
         assert task.context["absent"].value == 3
 
     def test_write_back_targets_the_bound_conversation(self) -> None:
-        agent = make_agent(record_enabled=True)
+        agent = make_agent(record_enabled=True, context_map=["k"])
         agent.get_conversation().remember("k", 1)
         task, _ = _run_until_post(agent, _INPUTS)
         agent.import_conversation(Conversation(), name="side")
@@ -2700,7 +2666,7 @@ class TestContextLifecycle:
         )
 
     def test_write_back_is_value_only(self) -> None:
-        agent = make_agent(record_enabled=True)
+        agent = make_agent(record_enabled=True, context_map=["k"])
         agent.get_conversation().remember("k", 1, "keep")
         task, _ = _run_until_post(agent, _INPUTS)
         task.context["k"] = dataclasses.replace(
@@ -2746,6 +2712,7 @@ class _ValueAgent(Agent):
             llm_result=engine_result,
         ))
         task.generated_response = self._response_value
+        BasicAgent._write_response(task)
         task.complete = True
         return task
 
@@ -2777,59 +2744,63 @@ def _names(agent: Agent) -> list[str]:
     return [p.name for p in agent.parameters]
 
 
-class TestBindingConstruction:
-    """Grammar and checks, exercised through response_to_context (which has no
-    post-parameter requirement)."""
-
-    def test_context_destinations_union_both_routes(self) -> None:
-        agent = make_agent(
-            inputs_to_context={"topic": "ask"}, response_to_context={"a": "x", 0: "y"}
-        )
-
-        assert agent._context_destinations == frozenset({"ask", "x", "y"})
-
-    @pytest.mark.parametrize("value, expected", [("n", {"n"}), ((), set())])
-    def test_context_destinations_str_and_none(self, value: Any, expected: set) -> None:
-        assert make_agent(response_to_context=value)._context_destinations == expected
+class TestContextMapGrammar:
+    """Grammar and checks of ``context_map`` (never viability against the sources)."""
 
     @pytest.mark.parametrize(
         "value, expected",
         [
-            ("a", "a"),
+            (None, {}),
+            ((), {}),
+            ({}, {}),
             (["a", "b"], {"a": "a", "b": "b"}),
             (("a", "b"), {"a": "a", "b": "b"}),
             ({"b", "a"}, {"a": "a", "b": "b"}),
-            (frozenset({"b", "a"}), {"a": "a", "b": "b"}),
             ({0: "first", "k": "second"}, {0: "first", "k": "second"}),
+            ({"a": "x", "b": "x"}, {"a": "x", "b": "x"}),
         ],
     )
     def test_forms_normalize(self, value: Any, expected: Any) -> None:
-        agent = make_agent(response_to_context=value)
+        assert make_agent(context_map=value).context_map == expected
 
-        assert agent._response_to_context == expected
+    @pytest.mark.parametrize("value", ["name", b"abc", 5, 1.5, object()])
+    def test_bad_type_raises(self, value: Any) -> None:
+        with pytest.raises(AgentError, match="context_map"):
+            make_agent(context_map=value)
 
     @pytest.mark.parametrize(
         "value",
-        ["  a  ", [" a ", "b"], ["a", "b\t"], {0: " x "}],
+        [[" a ", "b"], {0: " x "}, ["my key"], [""], [1], {"k": 1}, {"k": "not valid"}, {"k": ""}],
     )
-    def test_surrounding_whitespace_is_rejected(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="valid Python identifier"):
-            make_agent(response_to_context=value)
+    def test_non_identifier_name_raises(self, value: Any) -> None:
+        with pytest.raises(AgentError, match="context_map"):
+            make_agent(context_map=value)
 
-    def test_two_spellings_of_one_destination_are_duplicates(self) -> None:
-        with pytest.raises(AgentError, match="duplicate"):
-            make_agent(response_to_context=[COMP, DEC])
+    @pytest.mark.parametrize(
+        "value", [["task_result_x"], {"k": "task_result_z"}, {"k": "__result__"}, ["__result__"]]
+    )
+    def test_reserved_destination_raises(self, value: Any) -> None:
+        with pytest.raises(AgentError, match="reserved"):
+            make_agent(context_map=value)
 
-    def test_decomposed_destination_is_stored_normalized(self) -> None:
-        agent = make_agent(response_to_context={0: DEC})
+    def test_python_keyword_destination_is_rejected(self) -> None:
+        with pytest.raises(AgentError, match="Python keyword"):
+            make_agent(context_map=["class"])
 
-        assert agent._response_to_context == {0: COMP}
-        assert agent._context_destinations == frozenset({COMP})
+    def test_duplicate_sources_raise_but_duplicate_destinations_do_not(self) -> None:
+        with pytest.raises(AgentError, match="duplicate source"):
+            make_agent(context_map={COMP: "a", DEC: "b"})
+        assert make_agent(context_map={"a": "x", 0: "x"}).context_map == {"a": "x", 0: "x"}
 
-    def test_unicode_destination_is_accepted(self) -> None:
+    def test_decomposed_names_are_stored_normalized(self) -> None:
+        agent = make_agent(context_map={DEC: DEC, 0: DEC})
+
+        assert agent.context_map == {COMP: COMP, 0: COMP}
+
+    def test_unicode_name_is_accepted(self) -> None:
         name = "క్లయింట్"
 
-        assert make_agent(response_to_context=name)._response_to_context == name
+        assert make_agent(context_map=[name]).context_map == {name: name}
 
     @pytest.mark.parametrize(
         "make",
@@ -2840,78 +2811,51 @@ class TestBindingConstruction:
         ],
         ids=["iterator", "generator", "dict_keys_view"],
     )
-    def test_any_non_bytes_iterable_of_names_is_a_collection(self, make: Any) -> None:
-        agent = make_agent(response_to_context=make())
+    def test_any_iterable_of_names_is_a_collection(self, make: Any) -> None:
+        agent = make_agent(context_map=make())
 
-        assert sorted(agent._response_to_context) == ["a", "b"]
-        assert agent._response_to_context == {n: n for n in agent._response_to_context}
+        assert sorted(agent.context_map) == ["a", "b"]
 
-    def test_bytes_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="response_to_context"):
-            make_agent(response_to_context=b"abc")
+    def test_setter_validates_and_replaces(self) -> None:
+        agent = make_agent(context_map=["a"])
 
-    def test_set_form_is_stored_in_sorted_order(self) -> None:
-        agent = make_agent(response_to_context={"c", "a", "b"})
+        agent.context_map = {"b": "c"}
+        assert agent.context_map == {"b": "c"}
+        agent.context_map = None
+        assert agent.context_map == {}
+        with pytest.raises(AgentError, match="reserved"):
+            agent.context_map = ["task_result_1"]
+        assert agent.context_map == {}
 
-        assert list(agent._response_to_context) == ["a", "b", "c"]
+    def test_property_returns_a_copy(self) -> None:
+        agent = make_agent(context_map=["a"])
 
-    def test_none_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="response_to_context must not be None"):
-            make_agent(response_to_context=None)
+        agent.context_map["z"] = "z"
 
-    @pytest.mark.parametrize("value", [[], (), set(), {}])
-    def test_empty_collection_or_dict_is_empty_dict(self, value: Any) -> None:
-        assert make_agent(response_to_context=value)._response_to_context == {}
+        assert agent.context_map == {"a": "a"}
 
-    @pytest.mark.parametrize("value", [5, b"ab", [["a"]], 1.5, object()])
-    def test_bad_type_raises(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="response_to_context"):
-            make_agent(response_to_context=value)
 
-    @pytest.mark.parametrize(
-        "value",
-        ["my key", "", "   ", "1x", "café-au-lait", [1], ["ok", 2], {"k": 1}, {"k": "not valid"}, {"k": ""}],
-    )
-    def test_non_identifier_or_non_str_destination_raises(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="response_to_context"):
-            make_agent(response_to_context=value)
+class TestBindingConstruction:
+    """Construction checks of the pre and post stages."""
 
-    @pytest.mark.parametrize(
-        "value", ["task_result_x", ["ok", "task_result_y"], {"k": "task_result_z"}]
-    )
-    def test_task_result_prefix_raises(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="task_result_"):
-            make_agent(response_to_context=value)
-
-    @pytest.mark.parametrize("value", [["a", "a"], ("a", "a"), {0: "a", 1: "a"}])
-    def test_duplicate_destinations_raise(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="duplicate"):
-            make_agent(response_to_context=value)
-
-    def test_python_keyword_destination_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="Python keyword"):
-            make_agent(response_to_context="class")
-
-    def test_kwargs_in_pre_invoke_raises(self) -> None:
+    def test_a_second_kwargs_owner_raises_naming_both(self) -> None:
         def pre_kwargs(prompt: str, **rest: Any) -> str:
             return prompt
 
-        with pytest.raises(AgentError, match=r"pre_invoke.*\*\*kwargs"):
-            make_agent(pre_invoke=pre_kwargs)
+        with pytest.raises(AgentError, match=r"post_invoke.*pre_invoke.*at most one"):
+            make_agent(pre_invoke=pre_kwargs, post_invoke=post_with_kwargs, response_to_post="items")
 
-    def test_kwargs_in_post_invoke_raises(self) -> None:
-        with pytest.raises(AgentError, match=r"post_invoke.*\*\*kwargs"):
-            make_agent(post_invoke=post_with_kwargs, response_to_post="items")
+    def test_kwargs_in_post_invoke_alone_is_accepted(self) -> None:
+        agent = make_agent(post_invoke=post_with_kwargs, response_to_post="items")
 
-    def test_args_in_pre_and_post_invoke_accepted(self) -> None:
+        assert agent._response_to_post == "items"
+
+    def test_a_second_args_owner_raises(self) -> None:
         def pre_args(*parts: Any) -> str:
             return "".join(str(p) for p in parts)
 
-        agent = make_agent(
-            pre_invoke=pre_args, post_invoke=post_with_args, response_to_post="items"
-        )
-
-        assert agent._response_to_post == "items"
+        with pytest.raises(AgentError, match=r"\*args.*at most one"):
+            make_agent(pre_invoke=pre_args, post_invoke=post_with_args, response_to_post="items")
 
     def test_post_result_key_is_removed(self) -> None:
         assert not hasattr(make_agent(), "post_result_key")
@@ -3069,7 +3013,7 @@ class TestPostStageBinding:
         with pytest.raises(AgentError, match="not post_invoke parameters"):
             make_value_agent("response", post_invoke=None, response_to_post="resp")
 
-    def test_post_process_overlays_bound_values_onto_post_inputs(self) -> None:
+    def test_post_receives_the_inputs_with_the_bound_response_pieces(self) -> None:
         def post(resp: str, tag: str = "t") -> str:
             return f"{resp}|{tag}"
 
@@ -3077,30 +3021,14 @@ class TestPostStageBinding:
             {"a": 1, "b": 2},
             post_invoke=post,
             response_to_post={"a": "resp"},
-            response_to_context={"b": "ghost"},
+            context_map={"b": "ghost"},
         )
 
-        task = agent.create_task(agent.filter_inputs({"prompt": "x", "tag": "T"}))
-        assert task.post_inputs == {"tag": "T"}
-        task = agent.pre_process(task)
-        while not task.complete:
-            task = agent.act(agent.prepare(agent.think(task)))
-        agent.post_process(task)
+        assert agent.invoke({"prompt": "x", "tag": "T"}).result == "1|T"
 
-        # The sliced piece lands on the task's post inputs; a context-only
-        # name is not added; caller inputs are kept.
-        assert task.post_inputs == {"tag": "T", "resp": 1}
-
-    def test_no_post_stage_leaves_post_inputs_untouched(self) -> None:
-        agent = make_value_agent("response", response_to_context="resp")
-
-        task, _ = _run_until_post(agent, {"prompt": "x"})
-
-        assert task.post_inputs == {}
-
-    @pytest.mark.parametrize("binding", [(), "resp"])
+    @pytest.mark.parametrize("binding", [None, ["resp"]])
     def test_zero_parameter_post_runs_and_leaves_signature_alone(self, binding: Any) -> None:
-        agent = make_value_agent("response", post_invoke=post_zero_args, response_to_context=binding)
+        agent = make_value_agent("response", post_invoke=post_zero_args, context_map=binding)
 
         assert _names(agent) == ["prompt"]
         assert agent.invoke({"prompt": "x"}).result == "bad"
@@ -3124,7 +3052,7 @@ class TestPostStageBinding:
         assert result.result == {"a": 1}
 
     def test_post_invoke_none_with_binding_still_returns_response(self) -> None:
-        agent = make_value_agent({"a": 1}, post_invoke=None, response_to_context=["a"])
+        agent = make_value_agent({"a": 1}, post_invoke=None, context_map=["a"])
 
         assert agent.invoke({"prompt": "x"}).result == {"a": 1}
 
@@ -3157,9 +3085,10 @@ class TestPostStageBinding:
 
     @pytest.mark.parametrize("response", ["text", b"bytes", bytearray(b"bytes")])
     def test_str_or_bytes_response_with_selectors_raises(self, response: Any) -> None:
-        agent = make_value_agent(
-            response, post_invoke=post_zero_args, response_to_context={0: "first"}
-        )
+        def post(first: Any = None) -> Any:
+            return first
+
+        agent = make_value_agent(response, post_invoke=post, response_to_post={0: "first"})
 
         with pytest.raises(AgentInvocationError, match="str/bytes"):
             agent.invoke({"prompt": "x"})
@@ -3176,7 +3105,10 @@ class TestPostStageBinding:
     def test_non_subscriptable_response_with_selectors_raises_type_error(
         self, binding: Any
     ) -> None:
-        agent = make_value_agent(5, post_invoke=post_zero_args, response_to_context=binding)
+        def post(k: Any = None, v: Any = None) -> Any:
+            return k
+
+        agent = make_value_agent(5, post_invoke=post, response_to_post=binding)
 
         with pytest.raises(TypeError):
             agent.invoke({"prompt": "x"})
@@ -3210,12 +3142,12 @@ class TestPostStageBinding:
 
     def test_to_dict_reports_response_to_post_not_post_result_key(self) -> None:
         agent = make_value_agent(
-            {"a": 1}, post_invoke=post_zero_args, response_to_context={"a": "x"}
+            {"a": 1}, post_invoke=post_zero_args, context_map={"a": "x"}
         )
 
         data = agent.to_dict()
 
-        assert data["response_to_context"] == {"a": "x"}
+        assert data["context_map"] == {"a": "x"}
         assert "post_result_key" not in data
 
     def test_sync_and_async_bind_identically(self) -> None:
@@ -3231,7 +3163,10 @@ class TestPostStageBinding:
         assert sync_result == async_result == (1, "dflt")
 
     def test_async_selector_error_matches_sync(self) -> None:
-        agent = make_value_agent("text", post_invoke=post_zero_args, response_to_context={0: "f"})
+        def post(f: Any = None) -> Any:
+            return f
+
+        agent = make_value_agent("text", post_invoke=post, response_to_post={0: "f"})
 
         with pytest.raises(AgentInvocationError, match="str/bytes"):
             asyncio.run(agent.async_invoke({"prompt": "x"}))
@@ -3256,9 +3191,9 @@ class TestPreInvokeStage:
         assert agent.pre_invoke.name == "value_agent_pre_invoke"
         assert isinstance(agent.to_dict()["pre_invoke"], dict)
         assert _names(agent) == ["prompt"]
-        assert prompt.kind == ParamSpec.POSITIONAL_OR_KEYWORD
+        assert prompt.kind == Param.POSITIONAL_OR_KEYWORD
         assert prompt.type == ("Any",)
-        assert prompt.default is NO_VAL
+        assert not prompt.has_default
         assert prompt.description is None
 
     def test_prompt_passes_through_verbatim_sync_and_async(self) -> None:
@@ -3417,7 +3352,7 @@ class TestContextSink:
         return _run_until_post(agent, {"prompt": "p"})
 
     def test_writable_variable_value_is_replaced_keeping_description(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes")
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"])
         agent.get_conversation().remember("notes", "old", "my notes")
 
         task, _ = self._run(agent)
@@ -3428,10 +3363,10 @@ class TestContextSink:
 
     def test_readonly_variable_is_skipped_but_post_still_receives_piece(self) -> None:
         agent = make_value_agent(
-            "new",
+            {"resp": "new"},
             post_invoke=self._post,
-            response_to_post="resp",
-            response_to_context="resp",
+            response_to_post={"resp": "resp"},
+            context_map=["resp"],
         )
         agent.get_conversation().remember("resp", "old", readonly=True)
 
@@ -3441,7 +3376,7 @@ class TestContextSink:
         assert result["result"] == "new"
 
     def test_absent_name_is_created_and_persisted(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=True)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=True)
 
         task, _ = self._run(agent)
         agent.record(task)
@@ -3451,14 +3386,14 @@ class TestContextSink:
         assert (stored.value, stored.description, stored.readonly) == ("new", None, False)
 
     def test_created_name_with_record_disabled_is_not_persisted(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=False)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=False)
 
         agent.invoke({"prompt": "p"})
 
         assert "notes" not in agent.get_conversation().context
 
     def test_declared_name_forgotten_mid_call_is_recreated(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=True)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=True)
         agent.get_conversation().remember("notes", "old", "d")
         task, _ = self._run(agent)
         agent.get_conversation().forget("notes")
@@ -3470,7 +3405,7 @@ class TestContextSink:
 
     def test_skipped_selector_creates_nothing(self) -> None:
         agent = make_value_agent(
-            {"a": 1}, response_to_context={"a": "x", "missing": "w"}, record_enabled=True
+            {"a": 1}, context_map={"a": "x", "missing": "w"}, record_enabled=True
         )
 
         agent.invoke({"prompt": "p"})
@@ -3480,7 +3415,7 @@ class TestContextSink:
         assert "w" not in context
 
     def test_created_name_persists_across_calls(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=True)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=True)
 
         agent.invoke({"prompt": "p"})
         task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
@@ -3488,14 +3423,14 @@ class TestContextSink:
         assert task.context["notes"].value == "new"
 
     def test_async_creates_and_persists(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=True)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=True)
 
         asyncio.run(agent.async_invoke({"prompt": "p"}))
 
         assert agent.get_conversation().context["notes"].value == "new"
 
     def test_no_binding_writes_nothing(self) -> None:
-        agent = make_value_agent("new", response_to_context=())
+        agent = make_value_agent({"notes": "new"})
         agent.get_conversation().remember("notes", "old")
 
         task, _ = self._run(agent)
@@ -3504,7 +3439,7 @@ class TestContextSink:
 
     def test_collection_and_dict_bindings_and_skipped_selector(self) -> None:
         agent = make_value_agent(
-            {"a": 1, "z": None}, response_to_context={"a": "x", "z": "y", "missing": "w"}
+            {"a": 1, "z": None}, context_map={"a": "x", "z": "y", "missing": "w"}
         )
         for name in ("x", "y", "w"):
             agent.get_conversation().remember(name, "old")
@@ -3516,12 +3451,12 @@ class TestContextSink:
         assert task.context["w"].value == "old"
 
     def test_no_post_stage_still_writes(self) -> None:
-        agent = make_value_agent("new", post_invoke=None, response_to_context="notes")
+        agent = make_value_agent({"notes": "new"}, post_invoke=None, context_map=["notes"])
         agent.get_conversation().remember("notes", "old")
 
         task, result = self._run(agent)
 
-        assert result["result"] == "new"
+        assert result["result"] == {"notes": "new"}
         assert task.context["notes"].value == "new"
 
     def test_failing_post_writes_nothing_and_records_nothing(self) -> None:
@@ -3529,10 +3464,10 @@ class TestContextSink:
             raise RuntimeError("boom")
 
         agent = make_value_agent(
-            "new",
+            {"resp": "new"},
             post_invoke=post,
-            response_to_post="resp",
-            response_to_context="resp",
+            response_to_post={"resp": "resp"},
+            context_map=["resp"],
             record_enabled=True,
         )
         agent.get_conversation().remember("resp", "old")
@@ -3544,7 +3479,7 @@ class TestContextSink:
         assert agent.get_conversation().records == []
 
     def test_remembered_variable_persists_through_record(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=True)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=True)
         agent.get_conversation().remember("notes", "old", "d")
 
         agent.invoke({"prompt": "p"})
@@ -3553,23 +3488,63 @@ class TestContextSink:
         assert (stored.value, stored.description) == ("new", "d")
 
     def test_record_disabled_persists_nothing(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=False)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=False)
         agent.get_conversation().remember("notes", "old")
 
         agent.invoke({"prompt": "p"})
 
         assert agent.get_conversation().context["notes"].value == "old"
 
-    def test_bind_response_returns_resolved_values_only(self) -> None:
-        agent = make_value_agent({"a": 1}, response_to_context=["a", "b"])
-        task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
-        task.generated_response = {"a": 1}
+    def test_a_response_that_is_not_a_collection_writes_nothing(self) -> None:
+        agent = make_value_agent("text", context_map=["notes"], record_enabled=True)
+        agent.get_conversation().remember("notes", "old")
 
-        assert agent._bind_response(task) == {"a": 1}
-        assert make_value_agent("r")._bind_response(task) == {}
+        agent.invoke({"prompt": "p"})
+
+        assert agent.get_conversation().context["notes"].value == "old"
+
+    def test_a_response_key_overwrites_a_seeded_input(self) -> None:
+        agent = make_value_agent(
+            {"next_draft": "response"}, context_map={"prompt": "draft", "next_draft": "draft"}
+        )
+
+        task, _ = self._run(agent)
+
+        assert task.context["draft"].value == "response"
+
+    def test_a_seeded_input_persists_when_the_response_lacks_the_key(self) -> None:
+        agent = make_value_agent(
+            {"other": 1}, context_map={"prompt": "draft", "next_draft": "draft"}, record_enabled=True
+        )
+
+        agent.invoke({"prompt": "from input"})
+
+        assert agent.get_conversation().context["draft"].value == "from input"
+
+    def test_an_unmapped_held_variable_does_not_persist_an_in_place_change(self) -> None:
+        agent = make_value_agent({"a": 1}, record_enabled=True)
+        agent.get_conversation().remember("notes", [1])
+        task, _ = self._run(agent)
+        task.context["notes"].value.append(2)
+
+        agent.record(task)
+
+        assert agent.get_conversation().context["notes"].value == [1]
+
+    def test_the_call_keeps_the_map_it_started_with(self) -> None:
+        agent = make_value_agent({"a": 1, "b": 2}, context_map=["a"], record_enabled=True)
+        task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
+
+        agent.context_map = ["b"]
+        task = agent.pre_process(task)
+        while not task.complete:
+            task = agent.act(agent.think(task))
+        agent.post_process(task)
+
+        assert task.context["a"].value == 1 and "b" not in task.context
 
     def test_async_parity(self) -> None:
-        agent = make_value_agent("new", response_to_context="notes", record_enabled=True)
+        agent = make_value_agent({"notes": "new"}, context_map=["notes"], record_enabled=True)
         agent.get_conversation().remember("notes", "old")
 
         asyncio.run(agent.async_invoke({"prompt": "p"}))
@@ -3577,40 +3552,24 @@ class TestContextSink:
         assert agent.get_conversation().context["notes"].value == "new"
 
 
-class TestInputsToContext:
+class TestContextMapInputs:
     @staticmethod
     def _post(resp: Any) -> Any:
         return resp
 
-    def test_forms_normalize(self) -> None:
-        assert make_agent(inputs_to_context=["topic"]).inputs_to_context == {"topic": "topic"}
-        assert make_agent(inputs_to_context={"topic": "ask"}).inputs_to_context == {
-            "topic": "ask"
-        }
-        assert make_agent(inputs_to_context=()).inputs_to_context == {}
-        assert make_agent(inputs_to_context=[]).inputs_to_context == {}
+    def test_a_source_is_never_checked_against_the_parameters(self) -> None:
+        agent = make_value_agent("r", context_map=["ghost", "resp"])
 
-    def test_none_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="inputs_to_context must not be None"):
-            make_agent(inputs_to_context=None)
+        task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
 
-    def test_bare_str_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="bare str"):
-            make_value_agent("r", inputs_to_context="prompt")
+        assert "ghost" not in task.context
 
-    def test_unknown_source_raises(self) -> None:
-        with pytest.raises(AgentError, match="inputs_to_context sources"):
-            make_value_agent("r", inputs_to_context=["ghost"])
+    def test_an_index_source_creates_nothing_on_the_input_side(self) -> None:
+        agent = make_value_agent("r", context_map={0: "first", "ghost": "ghost"})
 
-    def test_variadic_source_raises(self) -> None:
-        with pytest.raises(AgentError, match="inputs_to_context sources"):
-            make_agent(post_invoke=post_with_args, inputs_to_context=["items"])
+        task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
 
-    def test_response_filled_only_post_parameter_is_not_a_source(self) -> None:
-        with pytest.raises(AgentError, match="inputs_to_context sources"):
-            make_value_agent(
-                "r", post_invoke=self._post, response_to_post="resp", inputs_to_context=["resp"]
-            )
+        assert "first" not in task.context
 
     def test_post_parameter_also_declared_by_pre_is_a_valid_source(self) -> None:
         def post(topic: str) -> str:
@@ -3621,31 +3580,15 @@ class TestInputsToContext:
             pre_invoke=build_prompt,
             post_invoke=post,
             response_to_post="topic",
-            inputs_to_context=["topic"],
+            context_map=["topic"],
         )
 
-        assert agent.inputs_to_context == {"topic": "topic"}
-
-    def test_invalid_destination_raises(self) -> None:
-        for bad in ({"prompt": "my key"}, {"prompt": "task_result_x"}):
-            with pytest.raises(AgentError):
-                make_value_agent("r", inputs_to_context=bad)
-        with pytest.raises(AgentError, match="duplicate"):
-            make_value_agent("r", inputs_to_context={"prompt": "x", "other": "x"})
-
-    @pytest.mark.parametrize("bad", ["class", " x", "x "])
-    def test_keyword_or_padded_destination_raises(self, bad: str) -> None:
-        with pytest.raises(AgentError, match="inputs_to_context destination"):
-            make_value_agent("r", inputs_to_context={"prompt": bad})
+        assert agent.context_map == {"topic": "topic"}
 
     def test_unicode_and_decomposed_destinations_are_stored_normalized(self) -> None:
-        telugu = "క్లయింట్"
+        agent = make_value_agent("r", context_map={"prompt": DEC})
 
-        agent = make_value_agent("r", inputs_to_context={"prompt": telugu})
-        assert agent.inputs_to_context == {"prompt": telugu}
-
-        agent = make_value_agent("r", inputs_to_context={"prompt": DEC})
-        assert agent.inputs_to_context == {"prompt": COMP}
+        assert agent.context_map == {"prompt": COMP}
         task = agent.create_task(agent.filter_inputs({"prompt": "hi"}))
         assert task.context[COMP].value == "hi"
 
@@ -3653,29 +3596,14 @@ class TestInputsToContext:
         namespace: dict[str, Any] = {}
         exec(f"def pre(prompt, {DEC}='v'):\n    return prompt\n", namespace)
 
-        agent = make_value_agent(
-            "r", pre_invoke=namespace["pre"], inputs_to_context=[DEC]
-        )
+        agent = make_value_agent("r", pre_invoke=namespace["pre"], context_map=[DEC])
+        task = agent.create_task(agent.filter_inputs({"prompt": "p"}))
 
-        assert agent.inputs_to_context == {COMP: COMP}
-
-    def test_two_spellings_of_one_source_or_destination_raise(self) -> None:
-        with pytest.raises(AgentError, match="duplicate"):
-            make_value_agent("r", inputs_to_context={"prompt": COMP, "other": DEC})
-
-    def test_same_name_across_routes_is_legal(self) -> None:
-        agent = make_value_agent(
-            "r",
-            post_invoke=self._post,
-            inputs_to_context=["prompt"],
-            response_to_post="resp",
-            response_to_context="prompt",
-        )
-
-        assert agent.response_to_context == "prompt"
+        assert agent.context_map == {COMP: COMP}
+        assert task.context[COMP].value == "v"
 
     def test_absent_destination_is_created_as_a_plain_variable(self) -> None:
-        agent = make_value_agent("r", inputs_to_context={"prompt": "ask"})
+        agent = make_value_agent("r", context_map={"prompt": "ask"})
 
         task = agent.create_task(agent.filter_inputs({"prompt": "hello"}))
 
@@ -3684,14 +3612,14 @@ class TestInputsToContext:
         assert variable.readonly is False
 
     def test_same_name_destination_is_created(self) -> None:
-        agent = make_value_agent("r", inputs_to_context=["prompt"])
+        agent = make_value_agent("r", context_map=["prompt"])
 
         task = agent.create_task(agent.filter_inputs({"prompt": "hello"}))
 
         assert task.context["prompt"].value == "hello"
 
     def test_existing_writable_variable_is_replaced_keeping_description(self) -> None:
-        agent = make_value_agent("r", inputs_to_context={"prompt": "notes"})
+        agent = make_value_agent("r", context_map={"prompt": "notes"})
         agent.get_conversation().remember("notes", "old", "my notes")
 
         task = agent.create_task(agent.filter_inputs({"prompt": "hello"}))
@@ -3700,7 +3628,7 @@ class TestInputsToContext:
         assert task.context["notes"].description == "my notes"
 
     def test_existing_readonly_variable_is_accepted_but_not_overwritten(self) -> None:
-        agent = make_value_agent("r", inputs_to_context={"prompt": "notes"})
+        agent = make_value_agent("r", context_map={"prompt": "notes"})
         agent.get_conversation().remember("notes", "old", readonly=True)
 
         task = agent.create_task(agent.filter_inputs({"prompt": "hello"}))
@@ -3711,7 +3639,7 @@ class TestInputsToContext:
         def pre(prompt: str, tone: str = "calm") -> str:
             return f"{prompt} ({tone})"
 
-        agent = make_value_agent("r", pre_invoke=pre, inputs_to_context=["tone"])
+        agent = make_value_agent("r", pre_invoke=pre, context_map=["tone"])
 
         task = agent.create_task(agent.filter_inputs({"prompt": "hi"}))
 
@@ -3719,7 +3647,7 @@ class TestInputsToContext:
 
     def test_written_before_pre_invoke_and_visible_to_the_call(self) -> None:
         seen: list[Any] = []
-        agent = make_value_agent("r", inputs_to_context={"prompt": "ask"})
+        agent = make_value_agent("r", context_map={"prompt": "ask"})
         original = agent.pre_process
 
         def spy(task: AgentTask) -> AgentTask:
@@ -3738,7 +3666,7 @@ class TestInputsToContext:
         agent = make_value_agent(
             "r",
             pre_invoke=pre,
-            inputs_to_context={"prompt": "ask", "other": "notes"},
+            context_map={"prompt": "ask", "other": "notes"},
             record_enabled=True,
         )
         agent.get_conversation().remember("notes", "old")
@@ -3750,252 +3678,104 @@ class TestInputsToContext:
         assert context["notes"].value == "kept"
 
     def test_record_disabled_persists_nothing(self) -> None:
-        agent = make_value_agent("r", inputs_to_context={"prompt": "notes"}, record_enabled=False)
+        agent = make_value_agent("r", context_map={"prompt": "notes"}, record_enabled=False)
         agent.get_conversation().remember("notes", "old")
 
         agent.invoke({"prompt": "hello"})
 
         assert agent.get_conversation().context["notes"].value == "old"
 
-    def test_to_dict_reports_all_three_routes(self) -> None:
+    def test_to_dict_reports_both_routes(self) -> None:
         agent = make_value_agent(
             "r",
             post_invoke=self._post,
-            inputs_to_context={"prompt": "ask"},
+            context_map={"prompt": "ask"},
             response_to_post="resp",
-            response_to_context="resp",
         )
 
         data = agent.to_dict()
 
-        assert data["inputs_to_context"] == {"prompt": "ask"}
-        assert data["response_to_post"] == data["response_to_context"] == "resp"
+        assert data["context_map"] == {"prompt": "ask"}
+        assert data["response_to_post"] == "resp"
+        assert "inputs_to_context" not in data and "response_to_context" not in data
         assert "bind_response_to" not in data
 
 
-class TestRuntimeContext:
+class TestVarKeyword:
     @staticmethod
     def _create(agent: Agent, inputs: dict[str, Any]) -> AgentTask:
         return agent.create_task(agent.filter_inputs(inputs))
 
-    def test_off_by_default_adds_no_parameter_and_drops_unknown_inputs(self) -> None:
+    def test_unknown_inputs_are_dropped(self) -> None:
         agent = make_value_agent("r")
 
         task = self._create(agent, {"prompt": "p", "x": 1})
 
-        assert "runtime_context" not in _names(agent)
         assert "x" not in task.inputs and "x" not in task.context
 
-    def test_knob_on_adds_the_variadic_parameter_last(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
+    def test_pre_invoke_owns_the_var_keyword_and_receives_undeclared_inputs(self) -> None:
+        seen: dict[str, Any] = {}
 
-        assert _names(agent) == ["prompt", "runtime_context"]
-        assert agent.parameters[-1].kind == ParamSpec.VAR_KEYWORD
-
-    def test_loose_extras_and_explicit_mapping_merge_and_overlap_raises(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
-
-        task = self._create(agent, {"prompt": "p", "a": 1, "runtime_context": {"b": 2}})
-
-        assert (task.context["a"].value, task.context["b"].value) == (1, 2)
-        assert "runtime_context" not in task.context
-        with pytest.raises(TypeError, match="overlap"):
-            agent.filter_inputs({"prompt": "p", "a": 1, "runtime_context": {"a": 2}})
-
-    def test_flatten_replaces_writable_skips_readonly_and_creates_absent(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
-        agent.get_conversation().remember("w", "old", "my notes")
-        agent.get_conversation().remember("ro", "old", readonly=True)
-
-        task = self._create(agent, {"prompt": "p", "w": "new", "ro": "new", "fresh": "v"})
-
-        assert (task.context["w"].value, task.context["w"].description) == ("new", "my notes")
-        assert task.context["ro"].value == "old"
-        fresh = task.context["fresh"]
-        assert (fresh.value, fresh.description, fresh.render_mode) == ("v", None, "s")
-
-    def test_inputs_to_context_wins_a_name_clash(self) -> None:
-        agent = make_value_agent(
-            "r", use_runtime_context=True, inputs_to_context={"prompt": "x"}
-        )
-
-        task = self._create(agent, {"prompt": "from-input", "x": "from-runtime"})
-
-        assert task.context["x"].value == "from-input"
-
-    def test_decomposed_key_is_stored_normalized(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
-
-        task = self._create(agent, {"prompt": "p", DEC: 1})
-
-        assert COMP in task.context
-        assert DEC not in task.context
-        assert task.context[COMP].value == 1
-
-    def test_two_spellings_of_one_key_raise(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
-
-        with pytest.raises(ValueError, match="normalize to the same name"):
-            self._create(agent, {"prompt": "p", COMP: 1, DEC: 2})
-
-    @pytest.mark.parametrize("bad", ["a b", "task_result_x", "1x", "class", " x"])
-    def test_invalid_key_raises_before_anything_is_written(self, bad: str) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
-        agent.get_conversation().remember("w", "old")
-
-        with pytest.raises(AgentInvocationError, match="runtime_context key"):
-            self._create(agent, {"prompt": "p", "w": "new", bad: 1})
-
-    def test_non_string_key_raises(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True)
-
-        with pytest.raises(AgentInvocationError, match="runtime_context key"):
-            self._create(agent, {"prompt": "p", "runtime_context": {1: "x"}})
-
-    def test_existing_variable_persists_but_undeclared_created_one_does_not(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True, record_enabled=True)
-        agent.get_conversation().remember("w", "old")
-
-        agent.invoke({"prompt": "p", "w": "new", "fresh": "v"})
-
-        context = agent.get_conversation().context
-        assert context["w"].value == "new"
-        assert "fresh" not in context
-
-    def test_record_disabled_persists_nothing(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True, record_enabled=False)
-        agent.get_conversation().remember("w", "old")
-
-        agent.invoke({"prompt": "p", "w": "new"})
-
-        assert agent.get_conversation().context["w"].value == "old"
-
-    def test_async_parity(self) -> None:
-        agent = make_value_agent("r", use_runtime_context=True, record_enabled=True)
-        agent.get_conversation().remember("w", "old")
-
-        asyncio.run(agent.async_invoke({"prompt": "p", "w": "new"}))
-
-        assert agent.get_conversation().context["w"].value == "new"
-
-    def test_pre_declaring_the_parameter_receives_the_dict_without_flattening(self) -> None:
-        seen: list[dict[str, Any]] = []
-
-        def pre(prompt: str, **runtime_context: Any) -> str:
-            seen.append(dict(runtime_context))
+        def pre(prompt: str, **extras: Any) -> str:
+            seen.update(extras)
             return prompt
 
         agent = make_value_agent("r", pre_invoke=pre)
-        agent.get_conversation().remember("a", "old")
 
-        task, _ = _run_until_post(agent, {"prompt": "p", "a": 1})
+        agent.invoke({"prompt": "p", "tone": "calm"})
 
-        assert "runtime_context" in _names(agent)
-        assert seen == [{"a": 1}]
-        assert task.context["a"].value == "old"
+        assert seen == {"tone": "calm"}
 
-    def test_post_declaring_the_parameter_receives_the_dict(self) -> None:
-        seen: list[dict[str, Any]] = []
+    def test_post_invoke_owns_the_var_keyword(self) -> None:
+        seen: dict[str, Any] = {}
 
-        def post(resp: Any, **runtime_context: Any) -> Any:
-            seen.append(dict(runtime_context))
+        def post(resp: Any, **extras: Any) -> Any:
+            seen.update(extras)
             return resp
 
         agent = make_value_agent("r", post_invoke=post, response_to_post="resp")
 
-        agent.invoke({"prompt": "p", "a": 1})
+        agent.invoke({"prompt": "p", "tone": "calm"})
 
-        assert seen == [{"a": 1}]
+        assert seen["tone"] == "calm"
 
-    def test_knob_on_with_a_declaring_pre_does_both(self) -> None:
-        seen: list[dict[str, Any]] = []
-
-        def pre(prompt: str, **runtime_context: Any) -> str:
-            seen.append(dict(runtime_context))
+    def test_an_undeclared_input_is_mapped_into_context_through_the_owner(self) -> None:
+        def pre(prompt: str, **extras: Any) -> str:
             return prompt
 
-        agent = make_value_agent("r", pre_invoke=pre, use_runtime_context=True)
+        agent = make_value_agent("r", pre_invoke=pre, context_map=["tone"], record_enabled=True)
 
-        task, _ = _run_until_post(agent, {"prompt": "p", "a": 1})
+        agent.invoke({"prompt": "p", "tone": "calm"})
 
-        assert seen == [{"a": 1}]
-        assert task.context["a"].value == 1
+        assert agent.get_conversation().context["tone"].value == "calm"
 
-    def test_pre_post_do_not_see_runtime_when_they_do_not_declare_it(self) -> None:
-        seen: list[Any] = []
-
-        def pre(prompt: str) -> str:
-            seen.append(prompt)
+    def test_a_source_and_pre_invoke_cannot_both_own_the_var_keyword(self) -> None:
+        def pre(prompt: str, **extras: Any) -> str:
             return prompt
 
-        agent = make_value_agent("r", pre_invoke=pre, use_runtime_context=True)
+        source = param_source("extras", [Param(name="more", index=0, kind=Param.VAR_KEYWORD, type="Any")])
 
-        task = self._create(agent, {"prompt": "p", "a": 1})
+        with pytest.raises(AgentError, match="at most one"):
+            make_value_agent("r", pre_invoke=pre, sources=[source])
 
-        assert task.pre_inputs == {"prompt": "p"}
-        assert task.context["a"].value == 1
-
-    def test_non_identical_kwargs_in_pre_or_post_raises(self) -> None:
-        def other_name(prompt: str, **rest: Any) -> str:
+    def test_a_var_keyword_named_like_an_ordinary_parameter_of_another_source_raises(self) -> None:
+        def pre(prompt: str, **tone: Any) -> str:
             return prompt
 
-        def typed(prompt: str, **runtime_context: str) -> str:
-            return prompt
-
-        def post_other(resp: Any, **rest: Any) -> Any:
+        def post(resp: Any, tone: str = "x") -> Any:
             return resp
 
-        for kwargs in (
-            {"pre_invoke": other_name},
-            {"pre_invoke": typed},
-            {"post_invoke": post_other, "response_to_post": "resp"},
-        ):
-            with pytest.raises(AgentError, match="runtime context"):
-                make_value_agent("r", **kwargs)
+        with pytest.raises(AgentError, match="tone"):
+            make_value_agent("r", pre_invoke=pre, post_invoke=post, response_to_post="resp")
 
-    @pytest.mark.parametrize("knob", [False, True])
-    def test_any_non_identical_runtime_context_name_raises_knob_on_or_off(self, knob: bool) -> None:
-        def pre_plain(prompt: str, runtime_context: dict) -> str:
+    def test_parameter_named_runtime_context_is_an_ordinary_name(self) -> None:
+        def pre(prompt: str, runtime_context: str = "x") -> str:
             return prompt
 
-        def post_plain(resp: Any, runtime_context: Any = None) -> Any:
-            return resp
+        agent = make_value_agent("r", pre_invoke=pre)
 
-        with pytest.raises(AgentError, match="runtime context"):
-            make_value_agent("r", pre_invoke=pre_plain, use_runtime_context=knob)
-        with pytest.raises(AgentError, match="runtime context"):
-            make_value_agent(
-                "r", post_invoke=post_plain, response_to_post="resp", use_runtime_context=knob
-            )
-        with pytest.raises(AgentError, match="runtime context"):
-            make_value_agent(
-                "r", sources=[param_source("extras", ["runtime_context"])], use_runtime_context=knob
-            )
+        assert "runtime_context" in _names(agent)
 
-    @pytest.mark.parametrize("binding", ["runtime_context", {"k": "runtime_context"}])
-    def test_runtime_context_is_not_a_response_to_post_destination(self, binding: Any) -> None:
-        def post(resp: Any, **runtime_context: Any) -> Any:
-            return resp
-
-        for knob in (False, True):
-            with pytest.raises(AgentError, match="response_to_post cannot target"):
-                make_value_agent(
-                    "r", post_invoke=post, response_to_post=binding, use_runtime_context=knob
-                )
-
-    def test_runtime_context_is_not_an_inputs_to_context_source(self) -> None:
-        with pytest.raises(AgentError, match="inputs_to_context sources"):
-            make_value_agent(
-                "r", use_runtime_context=True, inputs_to_context=["runtime_context"]
-            )
-
-    def test_non_bool_knob_raises(self) -> None:
-        with pytest.raises(ValueError, match="use_runtime_context"):
-            make_value_agent("r", use_runtime_context="yes")  # type: ignore[arg-type]
-
-    def test_to_dict_reports_the_knob(self) -> None:
-        assert make_value_agent("r", use_runtime_context=True).to_dict()["use_runtime_context"] is True
-        assert make_value_agent("r").to_dict()["use_runtime_context"] is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -4218,8 +3998,7 @@ class TestConstructorRule:
         assert list(sig.parameters)[1:] == [
             "name", "description", "llm_engine",
             "pre_invoke", "post_invoke",
-            "inputs_to_context", "response_to_context", "response_to_post",
-            "use_runtime_context",
+            "context_map", "response_to_post",
             "record_enabled", "records_window",
         ]
         assert all(
@@ -4228,20 +4007,22 @@ class TestConstructorRule:
         )
         assert sig.parameters["record_enabled"].default is True
 
-    @pytest.mark.parametrize(
-        "knob", ["inputs_to_context", "response_to_context", "response_to_post"]
-    )
-    def test_binding_knobs_default_to_empty_tuple_and_expose_empty_dict(self, knob: str) -> None:
-        assert inspect.signature(Agent.__init__).parameters[knob].default == ()
-        assert getattr(self._bare(), knob) == {}
-        assert self._bare().to_dict()[knob] == {}
+    def test_binding_knobs_default_to_empty_and_expose_empty_dict(self) -> None:
+        params = inspect.signature(Agent.__init__).parameters
+        assert params["response_to_post"].default == ()
+        assert params["context_map"].default is None
+        for knob in ("context_map", "response_to_post"):
+            assert getattr(self._bare(), knob) == {}
+            assert self._bare().to_dict()[knob] == {}
 
-    @pytest.mark.parametrize(
-        "knob", ["inputs_to_context", "response_to_context", "response_to_post"]
-    )
-    def test_none_binding_is_rejected(self, knob: str) -> None:
-        with pytest.raises(AgentError, match=f"{knob} must not be None"):
-            self._bare(**{knob: None})
+    def test_none_response_to_post_is_rejected(self) -> None:
+        with pytest.raises(AgentError, match="response_to_post must not be None"):
+            self._bare(response_to_post=None)
+
+    def test_the_old_context_knobs_are_gone(self) -> None:
+        for knob in ("inputs_to_context", "response_to_context"):
+            with pytest.raises(TypeError):
+                self._bare(**{knob: ["a"]})
 
     def test_callable_stages_are_named_after_the_agent(self) -> None:
         agent = self._bare(pre_invoke=build_prompt, post_invoke=package_response)

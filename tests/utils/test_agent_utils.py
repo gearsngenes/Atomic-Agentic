@@ -41,7 +41,7 @@ def _tool_step(tool: str, *args, name=None, **kwargs) -> Step:
 
 def _statement(step: Step, target=None, ordinal=0) -> Statement:
     return Statement(
-        ordinal=ordinal, source="", kind="assign" if target else "call",
+        ordinal=ordinal, source="",
         target=target, steps=(step,),
     )
 
@@ -98,7 +98,7 @@ class TestCheckCallBindings:
     def test_hoisted_step_is_labelled_by_its_source(self) -> None:
         hoisted = _tool_step("add", _const(1), _const(2), _const(3), name="_SUB_0")
         own = _tool_step("add", _name("_SUB_0"))
-        st = Statement(ordinal=0, source="", kind="assign", target="y", steps=(hoisted, own))
+        st = Statement(ordinal=0, source="", target="y", steps=(hoisted, own))
 
         issues = check_call_bindings([st], _TOOLBOX)
 

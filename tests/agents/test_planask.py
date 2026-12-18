@@ -33,7 +33,7 @@ from atomic_agentic.constants.prompts import (
 from atomic_agentic.exceptions import AgentError, ToolDefinitionError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.thoughts import QAThought
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.agents import ThinkingAgentResult
 
 
@@ -345,8 +345,8 @@ class TestSupplier:
     def test_a_compatible_overlap_warns_and_a_collision_raises(self) -> None:
         role = PromptTemplate(
             template="You are {persona}.", name="r", description="d",
-            parameters=[ParamSpec(
-                name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD,
+            parameters=[OptionalParam(
+                name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD,
                 type="Any", default="a helper",
             )],
         )
@@ -361,8 +361,8 @@ class TestSupplier:
             make_planask_agent(instructions=role, questions=compatible)
         strict_role = PromptTemplate(
             template="You are {persona}.", name="r2", description="d",
-            parameters=[ParamSpec(
-                name="persona", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="str",
+            parameters=[Param(
+                name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str",
             )],
         )
         with pytest.raises(AgentError, match="no compatible reconciliation"):

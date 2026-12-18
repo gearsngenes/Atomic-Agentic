@@ -23,7 +23,7 @@ from atomic_agentic.exceptions import (
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
@@ -70,8 +70,8 @@ def _a2a_sdk_skill_metadata(*, remote_name: str) -> A2AtomicSkillMetadata:
         description=f"Remote skill {remote_name}.",
         extra_description="",
         params=(
-            ParamSpec(name="a", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int"),
-            ParamSpec(name="b", index=1, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type="int"),
+            Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
+            Param(name="b", index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
         ),
         return_type="int",
     )
@@ -271,18 +271,18 @@ class TestToolAgentConstruction:
         asyncio.run(agent.async_pre_process(task))
         assert task.instructions == "Be kind."
 
-    def test_slot_declaring_runtime_context_gets_exactly_the_runtime_dict(self) -> None:
+    def test_slot_may_own_the_var_keyword_and_receive_undeclared_inputs(self) -> None:
         seen: dict[str, Any] = {}
 
-        def guidance(loops: int, **runtime_context: Any) -> str:
-            seen["runtime"] = dict(runtime_context)
+        def guidance(loops: int, **extras: Any) -> str:
+            seen["extras"] = dict(extras)
             return f"Repeat {loops} times."
 
-        agent = make_stub_tool_agent(instructions=guidance, use_runtime_context=True)
+        agent = make_stub_tool_agent(instructions=guidance)
 
-        agent.invoke({"prompt": "go", "loops": 2, "runtime_context": {"k": 1}})
+        agent.invoke({"prompt": "go", "loops": 2, "other": 1})
 
-        assert seen["runtime"] == {"k": 1}
+        assert seen["extras"]["other"] == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -901,7 +901,7 @@ class _Uncopyable:
 
 class TestContextCopies:
     def test_task_values_are_copies_and_the_originals_survive_in_place_mutation(self) -> None:
-        agent = make_stub_tool_agent(use_runtime_context=True)
+        agent = make_stub_tool_agent()
         original = {"items": [1, 2]}
         agent.get_conversation().remember("box", original, "kept", readonly=True)
 
@@ -914,21 +914,16 @@ class TestContextCopies:
         assert original == {"items": [1, 2]}
         assert agent.get_conversation().context["box"].value is original
 
-    def test_runtime_values_are_copied_and_two_names_for_one_object_stay_one_object(self) -> None:
-        agent = make_stub_tool_agent(use_runtime_context=True)
+    def test_two_names_for_one_object_stay_one_object_in_the_copy(self) -> None:
+        agent = make_stub_tool_agent()
         shared = [1]
+        agent.get_conversation().remember("a", shared)
+        agent.get_conversation().remember("b", shared)
 
-        task = agent.create_task(agent.filter_inputs({"prompt": "p", "runtime_context": {"a": shared, "b": shared}}))
+        task = _new_task(agent)
 
         assert task.context["a"].value is task.context["b"].value
         assert task.context["a"].value is not shared
-
-    def test_a_runtime_value_is_copied_into_the_task(self) -> None:
-        agent = make_stub_tool_agent(use_runtime_context=True)
-        original = [1]
-        task = agent.create_task(agent.filter_inputs({"prompt": "p", "runtime_context": {"a": original}}))
-
-        assert task.context["a"].value == [1] and task.context["a"].value is not original
 
 
 class TestTaskResultEntries:
@@ -1042,7 +1037,7 @@ class TestTaskResultEntries:
 
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
         with pytest.raises(AgentError, match="Python keyword"):
-            make_stub_tool_agent(inputs_to_context={"prompt": "class"})
+            make_stub_tool_agent(context_map={"prompt": "class"})
 
     def test_the_context_frame_opens_with_the_tool_agent_preamble(self) -> None:
         agent = make_stub_tool_agent()
@@ -1076,23 +1071,14 @@ class TestTaskResultEntries:
         assert task.context["policy"].value == conv.context["policy"].value
         assert task.context["policy"].value is not conv.context["policy"].value
 
-    def test_inputs_to_context_values_appear_in_the_block(self) -> None:
-        agent = make_stub_tool_agent(inputs_to_context={"prompt": "ask"})
+    def test_context_map_values_appear_in_the_block(self) -> None:
+        agent = make_stub_tool_agent(context_map={"prompt": "ask"})
         task = _new_task(agent, prompt="what is love")
 
         block = agent._render_task_block(task)
 
         assert "name: ask" in block
         assert "value:\nwhat is love" in block
-
-    def test_runtime_context_values_appear_in_the_block(self) -> None:
-        agent = make_stub_tool_agent(use_runtime_context=True)
-        task = _new_task(agent, region="EU")
-
-        block = agent._render_task_block(task)
-
-        assert "name: region" in block
-        assert "value:\nEU" in block
 
 
 COMP = "కై"
@@ -1101,12 +1087,10 @@ DEC = "కై"
 
 class TestContextNamesAcrossDoors:
     def test_every_door_reaches_one_variable(self) -> None:
-        agent = make_stub_tool_agent(
-            use_runtime_context=True, inputs_to_context={"prompt": COMP}
-        )
+        agent = make_stub_tool_agent(context_map={"prompt": COMP})
         agent.get_conversation().remember(DEC, "stored")
 
-        task = _new_task(agent, "from-input", **{DEC: "from-runtime"})
+        task = _new_task(agent, "from-input")
 
         assert list(task.context) == [COMP]
         assert task.context[COMP].value == "from-input"
@@ -1115,14 +1099,14 @@ class TestContextNamesAcrossDoors:
         issues = check_statements(statements, agent.sandbox, frozenset(task.context), frozenset())
         assert issues == []
 
-    def test_runtime_key_alone_lands_on_the_stored_variable(self) -> None:
-        agent = make_stub_tool_agent(use_runtime_context=True)
+    def test_input_alone_lands_on_the_stored_variable(self) -> None:
+        agent = make_stub_tool_agent(context_map={"prompt": DEC})
         agent.get_conversation().remember(COMP, "stored", "kept")
 
-        task = _new_task(agent, **{DEC: "from-runtime"})
+        task = _new_task(agent, "from-input")
 
         assert list(task.context) == [COMP]
-        assert task.context[COMP].value == "from-runtime"
+        assert task.context[COMP].value == "from-input"
         assert task.context[COMP].description == "kept"
 
 

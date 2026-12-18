@@ -144,7 +144,7 @@ class TestLiveAgentBasicPipeline:
         assert data["name"] == "live_openai_writer_pipeline"
         assert data["step_count"] == 1
 
-        agent_snapshot = data["steps"][0]["invokable"]
+        agent_snapshot = data["steps"][0]
         assert agent_snapshot["type"] == "BasicAgent"
         assert agent_snapshot["name"] == agent.name
         assert agent_snapshot["llm"]["type"] == "OpenAIEngine"

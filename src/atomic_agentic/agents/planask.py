@@ -69,10 +69,8 @@ class PlanAskAgent(ThinkingAgent):
         thinking_instructions: str | Callable[..., Any] | AtomicInvokable = DEFAULT_ASK_THINKING_INSTRUCTIONS,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        inputs_to_context: Iterable[str] | Mapping[str, str] = (),
-        response_to_context: str | Iterable[str] | Mapping[Any, str] = (),
+        context_map: Iterable[str] | Mapping[Any, str] | None = None,
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
-        use_runtime_context: bool = False,
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         *,
@@ -139,10 +137,8 @@ class PlanAskAgent(ThinkingAgent):
             record_enabled=record_enabled,
             pre_invoke=pre_invoke,
             post_invoke=post_invoke,
-            inputs_to_context=inputs_to_context,
-            response_to_context=response_to_context,
+            context_map=context_map,
             response_to_post=response_to_post,
-            use_runtime_context=use_runtime_context,
             records_window=records_window,
             response_schema=response_schema,
         )
@@ -219,22 +215,18 @@ class PlanAskAgent(ThinkingAgent):
         """The plan step.
 
         1. ``super()._render_slots(task)`` (the main instructions).
-        2. Invoke the questions supplier once with only its own parameter names;
+        2. Invoke the questions supplier once over ``task.inputs``;
            check the result with ``check_text_list``; store the tuple in
            ``task.questions``.
         3. No questions: return (thinking never runs).
-        4. Invoke the thinking instructions once with only its own parameter
-           names; a non-``str`` result raises ``TypeError``; store the text in
+        4. Invoke the thinking instructions once over ``task.inputs``;
+           a non-``str`` result raises ``TypeError``; store the text in
            ``task.thinking_instructions``.
         """
         super()._render_slots(task)
         supplier = self._questions_supplier
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in supplier.parameters if p.name in task.agentic_inputs
-        }
         task.questions = check_text_list(
-            supplier.invoke(inputs).result,
+            supplier.invoke(task.inputs).result,
             f"{self.full_name}: questions supplier ({supplier.name!r}) result",
         )
         if not task.questions:
@@ -245,12 +237,8 @@ class PlanAskAgent(ThinkingAgent):
         """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
         await super()._async_render_slots(task)
         supplier = self._questions_supplier
-        inputs = {
-            p.name: task.agentic_inputs[p.name]
-            for p in supplier.parameters if p.name in task.agentic_inputs
-        }
         task.questions = check_text_list(
-            (await supplier.async_invoke(inputs)).result,
+            (await supplier.async_invoke(task.inputs)).result,
             f"{self.full_name}: questions supplier ({supplier.name!r}) result",
         )
         if not task.questions:

@@ -149,7 +149,7 @@ class TestPlanActConstruction:
 # One-shot round trip
 # --------------------------------------------------------------------------- #
 class TestPlanActRoundTrip:
-    PLAN = "a = add(2, 3)\nb = multiply(a, 10)\nreturn b"
+    PLAN = "a = add(2, 3)\nb = multiply(a, 10)\n__result__ = b"
 
     def test_assign_then_return(self) -> None:
         assert make_planact_agent([self.PLAN]).invoke({"prompt": "run"}).result == 50
@@ -176,10 +176,10 @@ class TestPlanActRoundTrip:
         assert agent.invoke({"prompt": "run"}).result is None
 
     def test_bare_return_gives_none(self) -> None:
-        assert make_planact_agent(["return"]).invoke({"prompt": "run"}).result is None
+        assert make_planact_agent(["__result__ = None"]).invoke({"prompt": "run"}).result is None
 
     def test_inert_leading_note_is_ignored(self) -> None:
-        agent = make_planact_agent(['"thinking out loud"\nreturn 9'])
+        agent = make_planact_agent(['"thinking out loud"\n__result__ = 9'])
         assert agent.invoke({"prompt": "run"}).result == 9
 
     def test_empty_plan_async(self) -> None:
@@ -208,7 +208,7 @@ class TestPlanActRoundTrip:
 # Scheduling and batches
 # --------------------------------------------------------------------------- #
 class TestPlanActBatching:
-    INDEPENDENT = "a = add(1, 1)\nb = add(2, 2)\nc = add(3, 3)\nreturn [a, b, c]"
+    INDEPENDENT = "a = add(1, 1)\nb = add(2, 2)\nc = add(3, 3)\n__result__ = [a, b, c]"
 
     def test_think_schedules_the_whole_plan_into_batches_without_running_it(self) -> None:
         agent = make_planact_agent([self.INDEPENDENT])
@@ -216,7 +216,7 @@ class TestPlanActBatching:
 
         assert all(isinstance(s, Statement) for batch in task.pending for s in batch)
         assert sources(task.pending) == [
-            ["a = add(1, 1)"], ["b = add(2, 2)"], ["c = add(3, 3)"], ["return [a, b, c]"],
+            ["a = add(1, 1)"], ["b = add(2, 2)"], ["c = add(3, 3)"], ["__result__ = [a, b, c]"],
         ]
         assert task.completed == [] and task.failed_statements == []
 
@@ -226,12 +226,6 @@ class TestPlanActBatching:
         pending = task.pending
         assert agent.think(task).pending is pending
         assert agent._llm_engine.call_count == 1
-
-    def test_prepare_is_a_noop(self) -> None:
-        agent = make_planact_agent([self.INDEPENDENT])
-        task = agent.think(new_task(agent))
-        assert agent.prepare(task) is task
-        assert asyncio.run(agent.async_prepare(task)) is task
 
     def test_limit_one_runs_one_statement_per_act(self) -> None:
         agent = make_planact_agent([self.INDEPENDENT])
@@ -251,12 +245,12 @@ class TestPlanActBatching:
     def test_unlimited_concurrency_takes_every_independent_statement(self) -> None:
         agent = make_planact_agent([self.INDEPENDENT], statement_concurrency_limit=None)
         task = agent.act(agent.think(new_task(agent)))
-        assert len(task.completed) == 3 and sources(task.pending) == [["return [a, b, c]"]]
+        assert len(task.completed) == 3 and sources(task.pending) == [["__result__ = [a, b, c]"]]
         agent = make_planact_agent([self.INDEPENDENT], statement_concurrency_limit=None)
         assert agent.invoke({"prompt": "run"}).result == [2, 4, 6]
 
     def test_same_target_statements_run_sequentially(self) -> None:
-        plan = "x = add(1, 1)\nx = add(x, 5)\nreturn x"
+        plan = "x = add(1, 1)\nx = add(x, 5)\n__result__ = x"
         agent = make_planact_agent([plan], statement_concurrency_limit=None)
         task = agent.act(agent.think(new_task(agent)))
         assert len(task.completed) == 1
@@ -269,7 +263,7 @@ class TestPlanActBatching:
         assert len(task.completed) == 1 and len(task.pending) == 1
 
     def test_dependent_statement_waits_for_its_input(self) -> None:
-        plan = "a = add(1, 1)\nb = add(a, 1)\nreturn b"
+        plan = "a = add(1, 1)\nb = add(a, 1)\n__result__ = b"
         agent = make_planact_agent([plan], statement_concurrency_limit=None)
         task = agent.act(agent.think(new_task(agent)))
         assert len(task.completed) == 1
@@ -302,14 +296,14 @@ class TestPlanActBatching:
         assert task.complete and len(task.completed) == 3 and seen == ["mid"]
 
     def test_a_return_runs_alone_and_last(self) -> None:
-        agent = make_planact_agent(["a = add(1, 1)\nreturn a"], statement_concurrency_limit=None)
+        agent = make_planact_agent(["a = add(1, 1)\n__result__ = a"], statement_concurrency_limit=None)
         task = agent.act(agent.think(new_task(agent)))
-        assert task.complete is False and sources(task.pending) == [["return a"]]
+        assert task.complete is False and sources(task.pending) == [["__result__ = a"]]
         task = agent.act(task)
         assert task.complete and task.generated_response == 2
 
     def test_return_finishes_the_run_with_its_value(self) -> None:
-        agent = make_planact_agent(["return 3"])
+        agent = make_planact_agent(["__result__ = 3"])
         task = agent.act(agent.think(new_task(agent)))
         assert task.complete and task.generated_response == 3 and task.pending == []
 
@@ -321,7 +315,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(
-            ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
+            ["a = meet('x')\nb = meet('y')\n__result__ = [a, b]"], statement_concurrency_limit=None,
         )
         agent.sandbox.register_tool(meet)
         assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == ["x", "y"]
@@ -346,7 +340,7 @@ class TestPlanActBatching:
             return tag
 
         agent = make_planact_agent(
-            ["a = meet('x')\nb = meet('y')\nreturn [a, b]"], statement_concurrency_limit=None,
+            ["a = meet('x')\nb = meet('y')\n__result__ = [a, b]"], statement_concurrency_limit=None,
         )
         agent.sandbox.register_tool(meet)
         assert agent.invoke({"prompt": "run"}).result == ["x", "y"]
@@ -374,7 +368,7 @@ class TestPlanActContext:
         assert task.context["a"].value == 2 and task.context["b"].value == 4
 
     def test_a_batch_commits_before_the_next_batch_runs(self) -> None:
-        agent = make_planact_agent(["a = add(1, 1)\nb = add(a, 1)\nreturn b"])
+        agent = make_planact_agent(["a = add(1, 1)\nb = add(a, 1)\n__result__ = b"])
         task = agent.think(new_task(agent))
         task = agent.act(task)
         assert task.context["a"].value == 2 and "b" not in task.context
@@ -383,7 +377,7 @@ class TestPlanActContext:
 
     def test_an_alias_mutated_in_a_later_round_leaves_the_readonly_original_alone(self) -> None:
         agent = make_planact_agent(
-            ["y = b[0]\nz = fail_tool()", "y.append(5)\nreturn y"], replanning_limit=1,
+            ["y = b[0]\nz = fail_tool()", "y.append(5)\n__result__ = y"], replanning_limit=1,
         )
         original = [[1]]
         agent.get_conversation().remember("b", original, "kept", readonly=True)
@@ -400,17 +394,19 @@ class TestPlanActContext:
         assert len(task.completed[0].steps) == 2
 
     def test_bare_call_results_are_not_auto_named(self) -> None:
-        agent = make_planact_agent(["add(1, 2)\nreturn 1"])
+        agent = make_planact_agent(["add(1, 2)\n__result__ = 1"])
         task = agent.act(agent.think(new_task(agent)))
         assert not [n for n in task.context if n.startswith("__r")]
 
     def test_readonly_variable_resolves(self) -> None:
-        agent = make_planact_agent(["a = add(limit, 1)\nreturn a"])
+        agent = make_planact_agent(["a = add(limit, 1)\n__result__ = a"])
         agent.get_conversation().remember("limit", 10, readonly=True)
         assert agent.invoke({"prompt": "run"}).result == 11
 
     def test_writable_variable_updated_and_persisted(self) -> None:
-        agent = make_planact_agent(["total = add(total, 2)\nreturn total"], record_enabled=True)
+        agent = make_planact_agent(
+            ["total = add(total, 2)\n__result__ = total"], record_enabled=True, context_map=["total"]
+        )
         agent.get_conversation().remember("total", 10, "Running total")
         assert agent.invoke({"prompt": "run"}).result == 12
         variable = agent.get_conversation().context["total"]
@@ -418,25 +414,25 @@ class TestPlanActContext:
 
     def test_assignment_to_a_readonly_variable_is_regenerated(self) -> None:
         agent = make_planact_agent(
-            ["limit = add(1, 1)\nreturn limit", "a = add(1, 1)\nreturn a"], regeneration_limit=1,
+            ["limit = add(1, 1)\n__result__ = limit", "a = add(1, 1)\n__result__ = a"], regeneration_limit=1,
         )
         agent.get_conversation().remember("limit", 10, readonly=True)
         assert agent.invoke({"prompt": "run"}).result == 2
         assert agent._llm_engine.call_count == 2
 
     def test_undeclared_new_name_is_not_persisted(self) -> None:
-        agent = make_planact_agent(["scratch = add(2, 3)\nreturn scratch"], record_enabled=True)
+        agent = make_planact_agent(["scratch = add(2, 3)\n__result__ = scratch"], record_enabled=True)
         assert agent.invoke({"prompt": "run"}).result == 5
         assert agent.get_conversation().context == {}
 
     def test_prior_turn_result_resolves_by_task_result_name(self) -> None:
-        agent = make_planact_agent(["return 42", "return task_result_0"], record_enabled=True)
+        agent = make_planact_agent(["__result__ = 42", "__result__ = task_result_0"], record_enabled=True)
         agent.invoke({"prompt": "first"})
         assert agent.invoke({"prompt": "second"}).result == 42
 
     def test_a_partly_failed_batch_keeps_its_successes_bound(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = fail_tool()", "return a"],
+            ["a = add(1, 1)\nb = fail_tool()", "__result__ = a"],
             statement_concurrency_limit=None, replanning_limit=1,
         )
         task = agent.act(agent.think(new_task(agent)))
@@ -451,25 +447,25 @@ class TestPlanActGenerationRetry:
         "bad",
         [
             "for i in range(3): pass",  # parse error
-            "x = nope(1)\nreturn x",  # unknown tool
-            "x = add(missing, 1)\nreturn x",  # undefined name
-            "x = add(1, 2, 3)\nreturn x",  # binding mismatch
+            "x = nope(1)\n__result__ = x",  # unknown tool
+            "x = add(missing, 1)\n__result__ = x",  # undefined name
+            "x = add(1, 2, 3)\n__result__ = x",  # binding mismatch
         ],
     )
     def test_invalid_plan_regenerates_then_succeeds(self, bad: str) -> None:
-        agent = make_planact_agent([bad, "return 7"])
+        agent = make_planact_agent([bad, "__result__ = 7"])
         assert agent.invoke({"prompt": "run"}).result == 7
         assert agent._llm_engine.call_count == 2
 
     def test_regeneration_feedback_reaches_the_next_prompt(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "return 1"])
+        agent = make_planact_agent(["x = nope(1)", "__result__ = 1"])
         agent.invoke({"prompt": "run"})
         messages = agent._llm_engine.calls[1]
         assert messages[-2] == {"role": "assistant", "content": "x = nope(1)"}
         assert "Your plan could not be used" in messages[-1]["content"]
 
     def test_a_rejected_draft_appends_exactly_one_feedback_pair_to_the_task_messages(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "y = nope(2)", "return 1"])
+        agent = make_planact_agent(["x = nope(1)", "y = nope(2)", "__result__ = 1"])
         task = new_task(agent)
         agent._llm_engine.invoke({"messages": agent.render_task(task)})  # build the frame
         frame = list(task.task_messages)
@@ -487,7 +483,7 @@ class TestPlanActGenerationRetry:
         assert task.regenerations_used == 1
 
     def test_the_engine_sees_the_accumulated_feedback_pairs(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "y = nope(2)", "return 1"])
+        agent = make_planact_agent(["x = nope(1)", "y = nope(2)", "__result__ = 1"])
         agent.invoke({"prompt": "run"})
         first, second, third = agent._llm_engine.calls
         assert len(second) == len(first) + 2
@@ -515,7 +511,7 @@ class TestPlanActGenerationRetry:
         assert "Failures this round" not in str(excinfo.value)
 
     def test_async_regeneration(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "return 3"])
+        agent = make_planact_agent(["x = nope(1)", "__result__ = 3"])
         assert asyncio.run(agent.async_invoke({"prompt": "run"})).result == 3
 
     def test_async_regeneration_budget_exhausted_raises(self) -> None:
@@ -524,13 +520,13 @@ class TestPlanActGenerationRetry:
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
     def test_regenerations_are_counted_on_the_task(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "return 1"])
+        agent = make_planact_agent(["x = nope(1)", "__result__ = 1"])
         task = agent.think(new_task(agent))
         assert task.regenerations_used == 1
 
     def test_regeneration_budget_restarts_each_round_and_the_run_total_accumulates(self) -> None:
         agent = make_planact_agent(
-            ["x = nope(1)", "a = fail_tool()", "x = nope(1)", "return 1"],
+            ["x = nope(1)", "a = fail_tool()", "x = nope(1)", "__result__ = 1"],
             regeneration_limit=1, replanning_limit=1, record_enabled=True,
         )
         assert agent.invoke({"prompt": "run"}).result == 1
@@ -538,22 +534,22 @@ class TestPlanActGenerationRetry:
 
     def test_round_failures_survive_an_invalid_repair_draft(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()", "x = nope(1)", "return 1"], replanning_limit=1,
+            ["a = fail_tool()", "x = nope(1)", "__result__ = 1"], replanning_limit=1,
         )
         agent.invoke({"prompt": "run"})
         assert "# THIS ROUND:" in steps_block(agent, 1)
         assert "# THIS ROUND:" in steps_block(agent, 2)
 
     def test_think_clears_round_failures_after_an_accepted_plan(self) -> None:
-        agent = make_planact_agent(["a = fail_tool()", "return 1"], replanning_limit=1)
+        agent = make_planact_agent(["a = fail_tool()", "__result__ = 1"], replanning_limit=1)
         task = agent.act(agent.think(new_task(agent)))
         assert len(task.round_failures) == 1
         task = agent.think(task)
         assert task.round_failures == [] and task.task_messages == []
-        assert sources(task.pending) == [["return 1"]]
+        assert sources(task.pending) == [["__result__ = 1"]]
 
     def test_each_regeneration_adds_an_llm_record(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "return 1"], record_enabled=True)
+        agent = make_planact_agent(["x = nope(1)", "__result__ = 1"], record_enabled=True)
         agent.invoke({"prompt": "run"})
         record = agent.get_conversation().records[-1]
         assert len(record.llm_records) == 2 and record.regenerations_used == 1
@@ -565,7 +561,7 @@ class TestPlanActGenerationRetry:
 class TestPlanActFailureAndRepair:
     def test_failed_statement_is_recorded_with_its_ran_steps(self) -> None:
         agent = make_planact_agent(
-            ["x = add(multiply(2, 3), fail_tool())\nreturn x", "return 1"],
+            ["x = add(multiply(2, 3), fail_tool())\n__result__ = x", "__result__ = 1"],
             replanning_limit=1, record_enabled=True,
         )
         assert agent.invoke({"prompt": "run"}).result == 1
@@ -577,7 +573,7 @@ class TestPlanActFailureAndRepair:
 
     def test_the_batch_finishes_and_the_rest_of_the_plan_is_dropped(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()\nb = add(1, 1)\nc = add(2, 2)\nreturn c", "return 1"],
+            ["a = fail_tool()\nb = add(1, 1)\nc = add(2, 2)\n__result__ = c", "__result__ = 1"],
             statement_concurrency_limit=2, replanning_limit=1,
         )
         task = agent.act(agent.think(new_task(agent)))
@@ -590,7 +586,7 @@ class TestPlanActFailureAndRepair:
 
     def test_repair_block_shows_completed_and_this_rounds_failures_only(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = fail_tool()\nc = add(a, 1)\nreturn c", "return 9"],
+            ["a = add(1, 1)\nb = fail_tool()\nc = add(a, 1)\n__result__ = c", "__result__ = 9"],
             replanning_limit=1,
         )
         agent.invoke({"prompt": "run"})
@@ -600,41 +596,41 @@ class TestPlanActFailureAndRepair:
         this_round = block.split("# THIS ROUND:\n")[1]
         assert this_round.startswith("b = fail_tool()  # FAILED:")
         assert "NOT RUN" not in block
-        assert "c = add(a, 1)" not in block and "return c" not in block
+        assert "c = add(a, 1)" not in block and "__result__ = c" not in block
 
     def test_a_sandbox_refusal_failure_note_carries_the_refusal_suffix(self) -> None:
-        agent = make_planact_agent(["r = n.strip()", "return 1"], replanning_limit=1)
+        agent = make_planact_agent(["r = n.strip()", "__result__ = 1"], replanning_limit=1)
         agent.get_conversation().remember("n", 1)
         agent.invoke({"prompt": "run"})
 
         assert SANDBOX_REFUSAL in steps_block(agent, 1)
 
     def test_repair_block_with_nothing_completed(self) -> None:
-        agent = make_planact_agent(["b = fail_tool()", "return 1"], replanning_limit=1)
+        agent = make_planact_agent(["b = fail_tool()", "__result__ = 1"], replanning_limit=1)
         agent.invoke({"prompt": "run"})
         assert "(nothing completed yet)" in steps_block(agent, 1)
 
     def test_the_repair_plan_covers_the_rest(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = fail_tool()\nreturn b", "b = add(a, 5)\nreturn b"],
+            ["a = add(1, 1)\nb = fail_tool()\n__result__ = b", "b = add(a, 5)\n__result__ = b"],
             replanning_limit=1,
         )
         assert agent.invoke({"prompt": "run"}).result == 7
 
     def test_the_recorded_run_has_only_ran_and_failed_statements(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()\nb = add(1, 1)\nreturn b", "return 4"],
+            ["a = fail_tool()\nb = add(1, 1)\n__result__ = b", "__result__ = 4"],
             replanning_limit=1, record_enabled=True,
         )
         agent.invoke({"prompt": "run"})
         record = agent.get_conversation().records[-1]
         assert [s.source for s in record.failed_statements] == ["a = fail_tool()"]
-        assert [s.source for s in record.statements] == ["return 4"]
+        assert [s.source for s in record.statements] == ["__result__ = 4"]
         assert all(s.status != "not_run" for s in (*record.statements, *record.failed_statements))
 
     def test_a_second_failure_shows_only_its_own_round(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()", "b = fail_tool()", "return 1"], replanning_limit=2,
+            ["a = fail_tool()", "b = fail_tool()", "__result__ = 1"], replanning_limit=2,
         )
         agent.invoke({"prompt": "run"})
         block = steps_block(agent, 2)
@@ -642,7 +638,7 @@ class TestPlanActFailureAndRepair:
 
     def test_resolution_failure_behaves_like_a_tool_failure_and_counts_a_call(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = add(a['k'], 1)\nreturn b", "return 1"],
+            ["a = add(1, 1)\nb = add(a['k'], 1)\n__result__ = b", "__result__ = 1"],
             replanning_limit=1, tool_calls_limit=5,
         )
         task = agent.act(agent.think(new_task(agent)))
@@ -662,7 +658,7 @@ class TestPlanActFailureAndRepair:
         assert len(task.failed_statements) == 1
 
     def test_a_non_tool_error_is_wrapped_with_the_replanning_limit_in_the_note(self) -> None:
-        agent = make_planact_agent(["x = add(a['k'], 1)", "return 1"])
+        agent = make_planact_agent(["x = add(a['k'], 1)", "__result__ = 1"])
         agent.get_conversation().remember("a", 1)
         task = agent.think(new_task(agent))
         with pytest.raises(ToolAgentError, match=r"replanning_limit=0") as info:
@@ -697,7 +693,7 @@ class TestPlanActFailureAndRepair:
 
     def test_repair_rounds_are_counted_in_the_record_and_result(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()", "b = fail_tool()", "return 1"],
+            ["a = fail_tool()", "b = fail_tool()", "__result__ = 1"],
             replanning_limit=2, record_enabled=True,
         )
         result = agent.invoke({"prompt": "run"})
@@ -706,17 +702,17 @@ class TestPlanActFailureAndRepair:
 
     def test_statement_ordinals_run_across_completed_and_failed(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = fail_tool()\nreturn 0", "return 1"],
+            ["a = add(1, 1)\nb = fail_tool()\n__result__ = 0", "__result__ = 1"],
             replanning_limit=1, record_enabled=True,
         )
         agent.invoke({"prompt": "run"})
         record = agent.get_conversation().records[-1]
         ordered = sorted((*record.statements, *record.failed_statements), key=lambda s: s.ordinal)
         assert [s.ordinal for s in ordered] == [0, 1, 2]
-        assert [s.source for s in ordered] == ["a = add(1, 1)", "b = fail_tool()", "return 1"]
+        assert [s.source for s in ordered] == ["a = add(1, 1)", "b = fail_tool()", "__result__ = 1"]
 
     def test_async_repair_matches(self) -> None:
-        agent = make_planact_agent(["a = fail_tool()\nreturn 0", "return 1"], replanning_limit=1)
+        agent = make_planact_agent(["a = fail_tool()\n__result__ = 0", "__result__ = 1"], replanning_limit=1)
         result = asyncio.run(agent.async_invoke({"prompt": "run"}))
         assert result.result == 1 and result.repair_rounds_used == 1
 
@@ -727,7 +723,7 @@ class TestPlanActFailureAndRepair:
         assert isinstance(info.value.__cause__, ToolInvocationError)
 
     def test_sync_and_async_act_reach_the_same_outcome(self) -> None:
-        plan = "a = add(1, 1)\nb = add(a, 1)\nreturn b"
+        plan = "a = add(1, 1)\nb = add(a, 1)\n__result__ = b"
         sync_agent = make_planact_agent([plan])
         sync_task = sync_agent.think(new_task(sync_agent))
         async_agent = make_planact_agent([plan])
@@ -746,7 +742,7 @@ class TestPlanActFailureAndRepair:
             seen.append(threading.get_ident())
             return 1
 
-        agent = make_planact_agent(["w = where()\nreturn w"])
+        agent = make_planact_agent(["w = where()\n__result__ = w"])
         agent.sandbox.register_tool(where)
         assert agent.invoke({"prompt": "run"}).result == 1
         assert seen == [threading.get_ident()]
@@ -761,7 +757,7 @@ class TestPlanActFailureAndRepair:
             return tag
 
         agent = make_planact_agent(
-            ["a = where('x')\nb = where('y')\nreturn [a, b]"], statement_concurrency_limit=2,
+            ["a = where('x')\nb = where('y')\n__result__ = [a, b]"], statement_concurrency_limit=2,
         )
         agent.sandbox.register_tool(where)
         task = agent.think(new_task(agent))
@@ -783,7 +779,7 @@ class TestPlanActFailureAndRepair:
             return x + y
 
         agent = make_planact_agent(
-            ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
+            ["a = add(1, 2)\nb = slow_add(3, 4)\n__result__ = [a, b]"], statement_concurrency_limit=2,
         )
         agent.sandbox.register_tool(slow_add)
         task = agent.think(new_task(agent))
@@ -792,7 +788,7 @@ class TestPlanActFailureAndRepair:
 
         assert (task.context["a"].value, task.context["b"].value) == (3, 7)
         again = make_planact_agent(
-            ["a = add(1, 2)\nb = slow_add(3, 4)\nreturn [a, b]"], statement_concurrency_limit=2,
+            ["a = add(1, 2)\nb = slow_add(3, 4)\n__result__ = [a, b]"], statement_concurrency_limit=2,
         )
         again.sandbox.register_tool(slow_add)
         assert again.invoke({"prompt": "run"}).result == [3, 7]
@@ -804,20 +800,20 @@ class TestPlanActFailureAndRepair:
             seen.append(threading.get_ident())
             return 1
 
-        agent = make_planact_agent(["w = where()\nreturn w"], statement_concurrency_limit=4)
+        agent = make_planact_agent(["w = where()\n__result__ = w"], statement_concurrency_limit=4)
         agent.sandbox.register_tool(where)
         agent.invoke({"prompt": "run"})
         assert seen == [threading.get_ident()]
 
     def test_sync_and_async_runs_of_the_same_plan_agree(self) -> None:
-        plan = "a = add(1, 1)\nb = fail_tool()\nc = add(2, 2)\nreturn 0"
+        plan = "a = add(1, 1)\nb = fail_tool()\nc = add(2, 2)\n__result__ = 0"
         views = []
         for run_invoke in (
             lambda agent: agent.invoke({"prompt": "run"}),
             lambda agent: asyncio.run(agent.async_invoke({"prompt": "run"})),
         ):
             agent = make_planact_agent(
-                [plan, "return 7"], statement_concurrency_limit=3, replanning_limit=1, record_enabled=True,
+                [plan, "__result__ = 7"], statement_concurrency_limit=3, replanning_limit=1, record_enabled=True,
             )
             result = run_invoke(agent)
             record = agent.get_conversation().records[-1]
@@ -855,13 +851,13 @@ class TestPlanActFailureAndRepair:
         assert isinstance(info.value.__cause__, ToolInvocationError)
 
     def test_act_returns_the_task_it_was_given(self) -> None:
-        agent = make_planact_agent(["return 1"])
+        agent = make_planact_agent(["__result__ = 1"])
         task = agent.think(new_task(agent))
         assert agent.act(task) is task
         assert asyncio.run(agent.async_act(task)) is task
 
     def test_async_act_runs_a_batch_and_settles(self) -> None:
-        agent = make_planact_agent(["a = add(1, 1)\nreturn a"])
+        agent = make_planact_agent(["a = add(1, 1)\n__result__ = a"])
         task = agent.think(new_task(agent))
         task = asyncio.run(agent.async_act(task))
         assert task.context["a"].value == 2 and not task.complete
@@ -869,9 +865,9 @@ class TestPlanActFailureAndRepair:
         assert task.complete and task.generated_response == 2
 
     def test_async_think_matches_think(self) -> None:
-        agent = make_planact_agent(["x = nope(1)", "a = add(1, 1)\nreturn a"])
+        agent = make_planact_agent(["x = nope(1)", "a = add(1, 1)\n__result__ = a"])
         task = asyncio.run(agent.async_think(new_task(agent)))
-        assert sources(task.pending) == [["a = add(1, 1)"], ["return a"]]
+        assert sources(task.pending) == [["a = add(1, 1)"], ["__result__ = a"]]
         assert task.regenerations_used == 1 and task.round_failures == []
 
     def test_keyboard_interrupt_in_a_tool_propagates(self) -> None:
@@ -889,18 +885,18 @@ class TestPlanActFailureAndRepair:
 # --------------------------------------------------------------------------- #
 class TestPlanActBudget:
     def test_round_one_directive_states_the_limit(self) -> None:
-        agent = make_planact_agent(["a = add(1, 1)\nreturn a"], tool_calls_limit=3)
+        agent = make_planact_agent(["a = add(1, 1)\n__result__ = a"], tool_calls_limit=3)
         agent.invoke({"prompt": "run"})
         assert last_user(agent, 0).rstrip().endswith("You may spend at most 3 tool calls in total.")
 
     def test_no_limit_means_no_budget_line(self) -> None:
-        agent = make_planact_agent(["return 1"])
+        agent = make_planact_agent(["__result__ = 1"])
         agent.invoke({"prompt": "run"})
         assert "tool calls" not in last_user(agent, 0).lower().split("write a plan")[1]
 
     def test_repair_directive_states_the_remainder(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = fail_tool()\nreturn 0", "return 1"],
+            ["a = add(1, 1)\nb = fail_tool()\n__result__ = 0", "__result__ = 1"],
             replanning_limit=1, tool_calls_limit=5,
         )
         agent.invoke({"prompt": "run"})
@@ -908,38 +904,38 @@ class TestPlanActBudget:
 
     def test_repair_remainder_never_goes_below_zero(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()", "return 1"], replanning_limit=1, tool_calls_limit=1,
+            ["a = fail_tool()", "__result__ = 1"], replanning_limit=1, tool_calls_limit=1,
         )
         agent.invoke({"prompt": "run"})
         assert "Tool calls remaining: 0 of 1." in last_user(agent, 1)
 
     def test_a_repair_plan_must_fit_what_remains(self) -> None:
         agent = make_planact_agent(
-            ["a = fail_tool()", "b = add(1, 1)", "return 1"], replanning_limit=1, tool_calls_limit=1,
+            ["a = fail_tool()", "b = add(1, 1)", "__result__ = 1"], replanning_limit=1, tool_calls_limit=1,
         )
         agent.invoke({"prompt": "run"})
         assert "makes 1 tool call(s), exceeding the 0 remaining" in last_user(agent, 2)
 
     def test_budget_overrun_is_checked_against_the_whole_plan(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = add(a, 1)\nreturn b", "a = add(1, 1)\nreturn a"],
+            ["a = add(1, 1)\nb = add(a, 1)\n__result__ = b", "a = add(1, 1)\n__result__ = a"],
             tool_calls_limit=1,
         )
         assert agent.invoke({"prompt": "run"}).result == 2
         assert "makes 2 tool call(s)" in last_user(agent, 1)
 
     def test_a_return_with_no_call_fits_a_zero_budget(self) -> None:
-        agent = make_planact_agent(["return 5"], tool_calls_limit=0)
+        agent = make_planact_agent(["__result__ = 5"], tool_calls_limit=0)
         assert agent.invoke({"prompt": "run"}).result == 5
 
     def test_a_pure_assignment_spends_nothing(self) -> None:
-        agent = make_planact_agent(["y = 1 + 1\nreturn y"], tool_calls_limit=0)
+        agent = make_planact_agent(["y = 1 + 1\n__result__ = y"], tool_calls_limit=0)
         assert agent.invoke({"prompt": "run"}).result == 2
         assert agent._llm_engine.call_count == 1
 
     def test_builtin_and_method_calls_are_free(self) -> None:
         agent = make_planact_agent(
-            ["n = len('abc')\nu = 'ab'.upper()\nreturn f'{n}{u}'"], tool_calls_limit=0,
+            ["n = len('abc')\nu = 'ab'.upper()\n__result__ = f'{n}{u}'"], tool_calls_limit=0,
         )
         result = agent.invoke({"prompt": "run"})
         assert result.result == "3AB"
@@ -947,37 +943,37 @@ class TestPlanActBudget:
 
     def test_a_mixed_plan_counts_registered_tools_only(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 2)\nn = len('abc')\nu = 'ab'.upper()\nreturn a"], tool_calls_limit=1,
+            ["a = add(1, 2)\nn = len('abc')\nu = 'ab'.upper()\n__result__ = a"], tool_calls_limit=1,
         )
         result = agent.invoke({"prompt": "run"})
         assert result.result == 3
         assert [(r.tool_name, r.call_count) for r in result.usage_report.by_tool] == [("add", 1)]
 
     def test_trace_tool_calls_off_drops_the_report_but_not_the_budget(self) -> None:
-        agent = make_planact_agent(["a = add(1, 2)\nreturn a"], tool_calls_limit=1, trace_tool_calls=False)
+        agent = make_planact_agent(["a = add(1, 2)\n__result__ = a"], tool_calls_limit=1, trace_tool_calls=False)
         assert agent.invoke({"prompt": "run"}).usage_report is None
-        agent = make_planact_agent(["x = add(multiply(2, 3), 4)", "return 1"], tool_calls_limit=1, trace_tool_calls=False)
+        agent = make_planact_agent(["x = add(multiply(2, 3), 4)", "__result__ = 1"], tool_calls_limit=1, trace_tool_calls=False)
         agent.invoke({"prompt": "run"})
         assert "makes 2 tool call(s)" in last_user(agent, 1)
 
     def test_nested_calls_each_count(self) -> None:
         agent = make_planact_agent(
-            ["x = add(multiply(2, 3), 4)", "return 1"], tool_calls_limit=1,
+            ["x = add(multiply(2, 3), 4)", "__result__ = 1"], tool_calls_limit=1,
         )
         agent.invoke({"prompt": "run"})
         assert "makes 2 tool call(s)" in last_user(agent, 1)
 
     def test_calls_used_counts_a_failed_call(self) -> None:
-        agent = make_planact_agent(["a = fail_tool()", "return 1"], replanning_limit=1, tool_calls_limit=2)
+        agent = make_planact_agent(["a = fail_tool()", "__result__ = 1"], replanning_limit=1, tool_calls_limit=2)
         task = agent.act(agent.think(new_task(agent)))
         assert task.tool_calls_used == 1
 
     def test_the_budget_is_counted_across_rounds(self) -> None:
         agent = make_planact_agent(
             [
-                "a = add(1, 1)\nb = fail_tool()\nreturn 0",
-                "c = add(a, 1)\nd = add(c, 1)\nreturn d",
-                "c = add(a, 1)\nreturn c",
+                "a = add(1, 1)\nb = fail_tool()\n__result__ = 0",
+                "c = add(a, 1)\nd = add(c, 1)\n__result__ = d",
+                "c = add(a, 1)\n__result__ = c",
             ],
             replanning_limit=1, tool_calls_limit=3,
         )
@@ -991,27 +987,27 @@ class TestPlanActBudget:
 class TestPlanActRecordAndResult:
     def test_successful_run_records_statements(self) -> None:
         agent = make_planact_agent(
-            ["a = add(2, 3)\nb = add(a, 1)\nreturn b"], record_enabled=True,
+            ["a = add(2, 3)\nb = add(a, 1)\n__result__ = b"], record_enabled=True,
         )
         result = agent.invoke({"prompt": "run"})
         record = agent.get_conversation().records[-1]
 
         assert result.result == 6
-        assert [s.source for s in record.statements] == ["a = add(2, 3)", "b = add(a, 1)", "return b"]
+        assert [s.source for s in record.statements] == ["a = add(2, 3)", "b = add(a, 1)", "__result__ = b"]
         assert record.failed_statements == ()
         assert record.repair_rounds_used == 0
         assert [s.ordinal for s in record.statements] == [0, 1, 2]
 
     def test_batched_statements_are_recorded_in_ordinal_order(self) -> None:
         agent = make_planact_agent(
-            ["a = add(1, 1)\nb = add(2, 2)\nreturn a"], statement_concurrency_limit=None, record_enabled=True,
+            ["a = add(1, 1)\nb = add(2, 2)\n__result__ = a"], statement_concurrency_limit=None, record_enabled=True,
         )
         agent.invoke({"prompt": "run"})
         record = agent.get_conversation().records[-1]
         assert [s.ordinal for s in record.statements] == [0, 1, 2]
 
     def test_failed_run_usage_counts_the_failed_call(self) -> None:
-        agent = make_planact_agent(["a = fail_tool()", "return 1"], replanning_limit=1)
+        agent = make_planact_agent(["a = fail_tool()", "__result__ = 1"], replanning_limit=1)
         result = agent.invoke({"prompt": "run"})
         assert result.failed_call_count == 1
 
@@ -1030,26 +1026,28 @@ def second_item(second: Any) -> str:
 class TestPlanActPostInvokeRouting:
     def test_post_invoke_receives_the_whole_response(self) -> None:
         agent = make_planact_agent(
-            ["a = add(2, 3)\nreturn a"], post_invoke=shout, response_to_post="result",
+            ["a = add(2, 3)\n__result__ = a"], post_invoke=shout, response_to_post="result",
         )
         assert agent.invoke({"prompt": "go"}).result == "5!"
 
     def test_response_to_post_selector_slices_the_response(self) -> None:
         agent = make_planact_agent(
-            ["pair = [4, 5]\nreturn pair"], post_invoke=second_item, response_to_post={1: "second"},
+            ["pair = [4, 5]\n__result__ = pair"], post_invoke=second_item, response_to_post={1: "second"},
         )
         assert agent.invoke({"prompt": "go"}).result == "second=5"
 
-    def test_response_to_context_routes(self) -> None:
+    def test_only_a_mapped_target_persists(self) -> None:
         agent = make_planact_agent(
-            ["pair = [4, 5]\nreturn pair"], record_enabled=True, response_to_context={0: "first"},
+            ["pair = [4, 5]\nother = 1\n__result__ = pair"], record_enabled=True, context_map=["pair"],
         )
         agent.invoke({"prompt": "go"})
-        assert agent.get_conversation().context["first"].value == 4
+        context = agent.get_conversation().context
+        assert context["pair"].value == [4, 5]
+        assert "other" not in context
 
     def test_async_post_invoke_routing(self) -> None:
         agent = make_planact_agent(
-            ["pair = [4, 5]\nreturn pair"], post_invoke=second_item, response_to_post={1: "second"},
+            ["pair = [4, 5]\n__result__ = pair"], post_invoke=second_item, response_to_post={1: "second"},
         )
         assert asyncio.run(agent.async_invoke({"prompt": "go"})).result == "second=5"
 
@@ -1081,7 +1079,7 @@ class TestPlanActVet:
         task = new_task(agent)
         task.completed.extend(run(agent, "a = add(1, 2)"))
         agent._write_context(task, {"a": 3}, create=True)
-        outcome = agent._vet("b = add(a, 1)\nreturn b", task)
+        outcome = agent._vet("b = add(a, 1)\n__result__ = b", task)
         assert [s.ordinal for s in outcome] == [1, 2]
 
     def test_the_budget_counts_tool_calls_only(self) -> None:
@@ -1190,8 +1188,21 @@ class TestPlanActConclude:
     def test_a_return_finishes_with_its_value(self) -> None:
         agent = make_planact_agent([])
         task = new_task(agent)
-        agent._conclude(task, run(agent, "return 5"))
+        agent._conclude(task, run(agent, "__result__ = 5"))
         assert task.complete and task.generated_response == 5
+
+    def test_a_return_reply_is_a_repairable_parse_error(self) -> None:
+        agent = make_planact_agent(["a = add(1, 2)\nreturn a", "a = add(1, 2)\n__result__ = a"])
+        assert agent.invoke({"prompt": "run"}).result == 3
+        assert agent._llm_engine.call_count == 2
+        assert "__result__ =" in agent._llm_engine.calls[1][-1]["content"]
+
+    def test_the_result_assignment_is_never_written_to_the_context(self) -> None:
+        agent = make_planact_agent(["a = add(1, 2)\n__result__ = a"])
+        task = agent.act(agent.think(new_task(agent)))
+        task = agent.act(task)
+        assert task.complete and task.generated_response == 3
+        assert "__result__" not in task.context
 
     def test_a_drained_plan_finishes_with_none(self) -> None:
         agent = make_planact_agent([])
@@ -1213,17 +1224,19 @@ class TestPlanActConclude:
 # --------------------------------------------------------------------------- #
 class TestMutationAndSafety:
     def test_method_call_mutates_the_tasks_copy_and_record_saves_it(self) -> None:
-        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")], record_enabled=True)
+        agent = make_planact_agent(
+            [fenced("x = items.append(99)\n__result__ = items")], record_enabled=True, context_map=["items"]
+        )
         agent.get_conversation().remember("items", [1, 2, 3])
 
         result = agent.invoke({"prompt": "mutate"})
 
         assert result.result == [1, 2, 3, 99]
-        # record's sweep writes the whole writable context back: an in-place change persists
+        # record's sweep writes the mapped destinations back: an in-place change persists
         assert agent.get_conversation().context["items"].value == [1, 2, 3, 99]
 
     def test_without_recording_the_conversations_value_is_untouched(self) -> None:
-        agent = make_planact_agent([fenced("x = items.append(99)\nreturn items")])
+        agent = make_planact_agent([fenced("x = items.append(99)\n__result__ = items")])
         agent.get_conversation().remember("items", [1, 2, 3])
 
         assert agent.invoke({"prompt": "mutate"}).result == [1, 2, 3, 99]
@@ -1231,7 +1244,7 @@ class TestMutationAndSafety:
 
     def test_mutation_persists_across_a_repair_round(self) -> None:
         agent = make_planact_agent(
-            [fenced("x = items.append(99)\nb = fail_tool()\nreturn items"), fenced("return items")],
+            [fenced("x = items.append(99)\nb = fail_tool()\n__result__ = items"), fenced("__result__ = items")],
             replanning_limit=1,
         )
         agent.get_conversation().remember("items", [1, 2, 3])
@@ -1241,9 +1254,9 @@ class TestMutationAndSafety:
     def test_mutating_a_copy_of_a_task_result_leaves_it_unchanged(self) -> None:
         agent = make_planact_agent(
             [
-                fenced("return [1, 2, 3]"),
-                fenced("c = list(task_result_0)\nx = c.append(99)\nreturn c"),
-                fenced("return task_result_0"),
+                fenced("__result__ = [1, 2, 3]"),
+                fenced("c = list(task_result_0)\nx = c.append(99)\n__result__ = c"),
+                fenced("__result__ = task_result_0"),
             ],
             record_enabled=True,
         )
@@ -1255,20 +1268,20 @@ class TestMutationAndSafety:
         assert (first.result, second.result, third.result) == ([1, 2, 3], [1, 2, 3, 99], [1, 2, 3])
 
     def test_attribute_call_on_a_context_variable(self) -> None:
-        agent = make_planact_agent([fenced("return mydict.get('a')")])
+        agent = make_planact_agent([fenced("__result__ = mydict.get('a')")])
         agent.get_conversation().remember("mydict", {"a": 1})
 
         assert agent.invoke({"prompt": "get a"}).result == 1
 
     def test_mutator_on_a_readonly_variable_runs_on_the_copy(self) -> None:
-        agent = make_planact_agent([fenced("items.append(99)\nreturn items")])
+        agent = make_planact_agent([fenced("items.append(99)\n__result__ = items")])
         agent.get_conversation().remember("items", [1], readonly=True)
 
         assert agent.invoke({"prompt": "go"}).result == [1, 99]
         assert agent.get_conversation().context["items"].value == [1]
 
     def test_copying_a_readonly_variable_then_mutating_the_copy_works(self) -> None:
-        agent = make_planact_agent([fenced("c = list(items)\nx = c.append(99)\nreturn c")])
+        agent = make_planact_agent([fenced("c = list(items)\nx = c.append(99)\n__result__ = c")])
         agent.get_conversation().remember("items", [1], readonly=True)
 
         assert agent.invoke({"prompt": "go"}).result == [1, 99]
@@ -1276,7 +1289,7 @@ class TestMutationAndSafety:
 
     def test_loader_escape_script_is_rejected_with_feedback(self) -> None:
         script = fenced(
-            "l = __loader__()\nm = l.load_module('nt')\nout = m.system('echo hi')\nreturn out"
+            "l = __loader__()\nm = l.load_module('nt')\nout = m.system('echo hi')\n__result__ = out"
         )
         agent = make_planact_agent([script], regeneration_limit=0)
 
@@ -1286,16 +1299,16 @@ class TestMutationAndSafety:
     @pytest.mark.parametrize(
         "script, expected",
         [
-            ("m = map(s.format, items)\nreturn list(m)", "not in the currently available sandbox"),
-            ("r = sorted(items, key=s.format)\nreturn r", "not in the currently available sandbox"),
-            ("t = type(x)\nm = t.mro()\nreturn m", "not in the currently available sandbox"),
-            ("r = s.format(x)\nreturn r", "not in the currently available sandbox"),
-            ('r = f"{x.__class__}"\nreturn r', "dunder"),
-            ("r = getattr(x, 'y')\nreturn r", "not in the currently available sandbox"),
-            ("r = vars(x)\nreturn r", "not in the currently available sandbox"),
-            ("r = globals()\nreturn r", "not in the currently available sandbox"),
-            ("r = x.__class__.__bases__\nreturn r", "dunder"),
-            ("r = open('f')\nreturn r", "not in the currently available sandbox"),
+            ("m = map(s.format, items)\n__result__ = list(m)", "not in the currently available sandbox"),
+            ("r = sorted(items, key=s.format)\n__result__ = r", "not in the currently available sandbox"),
+            ("t = type(x)\nm = t.mro()\n__result__ = m", "not in the currently available sandbox"),
+            ("r = s.format(x)\n__result__ = r", "not in the currently available sandbox"),
+            ('r = f"{x.__class__}"\n__result__ = r', "dunder"),
+            ("r = getattr(x, 'y')\n__result__ = r", "not in the currently available sandbox"),
+            ("r = vars(x)\n__result__ = r", "not in the currently available sandbox"),
+            ("r = globals()\n__result__ = r", "not in the currently available sandbox"),
+            ("r = x.__class__.__bases__\n__result__ = r", "dunder"),
+            ("r = open('f')\n__result__ = r", "not in the currently available sandbox"),
         ],
     )
     def test_adversarial_corpus_is_rejected(self, script: str, expected: str) -> None:

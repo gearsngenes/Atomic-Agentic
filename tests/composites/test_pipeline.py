@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import FrozenInstanceError
 from typing import Any
 
 import pytest
 
 from atomic_agentic.composites import Pipeline
-from atomic_agentic.exceptions import ToolDefinitionError
+from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import AtomicResult
 from atomic_agentic.tools.base import Tool
 
@@ -96,6 +95,18 @@ def build(steps: list[Any], name: str = "pipe", **kwargs: Any) -> Pipeline:
     return Pipeline(name, "Test pipeline.", steps, **kwargs)
 
 
+def _receiver() -> Any:
+    """A step whose only parameter is the composed spelling ``COMP``."""
+    namespace: dict[str, Any] = {}
+    exec(
+        f"def recv({COMP}):\n"
+        '    """Report what the composed parameter received."""\n'
+        f"    return {COMP}\n",
+        namespace,
+    )
+    return namespace["recv"]
+
+
 class TestConstruction:
     def test_rejects_non_list_steps(self) -> None:
         with pytest.raises(TypeError, match="non-empty list"):
@@ -105,41 +116,68 @@ class TestConstruction:
         with pytest.raises(ValueError, match="must not be empty"):
             build([])
 
-    def test_rejects_wrong_tuple_length(self) -> None:
-        with pytest.raises(ValueError, match="length 3"):
-            build([(add_one, "k", "extra")])
+    def test_rejects_tuple_entry(self) -> None:
+        with pytest.raises(TypeError, match="expected a callable"):
+            build([(add_one, "k")])
 
     @pytest.mark.parametrize("entry", [42, None, object()])
     def test_rejects_unsupported_entry(self, entry: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError, match="expected a callable"):
             build([entry])
 
-    def test_rejects_bad_binding_type(self) -> None:
+    def test_rejects_bad_state_map_type(self) -> None:
         with pytest.raises(TypeError):
-            build([(add_one, 5)])
+            build([add_one, double], state_maps={0: 5})  # type: ignore[dict-item]
+
+    def test_rejects_non_dict_state_maps(self) -> None:
+        with pytest.raises(TypeError, match="dict"):
+            build([add_one, double], state_maps=[(0, "k")])  # type: ignore[arg-type]
+
+    def test_rejects_none_state_map_value(self) -> None:
+        with pytest.raises(TypeError, match="None"):
+            build([add_one, double], state_maps={0: None})  # type: ignore[dict-item]
 
     def test_rejects_duplicate_destinations(self) -> None:
         with pytest.raises(ValueError, match="duplicate"):
-            build([(make_ab, {"a": "x", "b": "x"}), add_xy])
-
-    def test_none_binding_equals_bare(self) -> None:
-        pipe = build([(add_one, None), double])
-        assert pipe.steps[0].binding is None
+            build([make_ab, add_xy], state_maps={0: {"a": "x", "b": "x"}})
 
     def test_duplicate_instance_and_single_step_are_legal(self) -> None:
         step = make_tool(triple, "triple_step")
-        pipe = build([(step, "value"), step])
-        assert pipe.steps[0].invokable is pipe.steps[1].invokable
+        pipe = build([step, step], state_maps={0: "value"})
+        assert pipe.steps[0] is pipe.steps[1]
         single = build([step])
         assert len(single.steps) == 1
 
-    def test_empty_last_binding_raises(self) -> None:
-        with pytest.raises(ValueError, match="at least one destination"):
-            build([add_one, (make_ab, {})])
+    @pytest.mark.parametrize("key", [1, -1])
+    def test_last_step_state_map_is_rejected(self, key: int) -> None:
+        with pytest.raises(ValueError, match="last step"):
+            build([add_one, (make_ab)], state_maps={key: ["a"]})
 
-    def test_empty_intermediate_binding_is_allowed(self) -> None:
-        pipe = build([(add_one, {}), triple])
-        assert pipe.steps[0].binding == {}
+    def test_single_step_pipeline_takes_no_state_map(self) -> None:
+        with pytest.raises(ValueError, match="last step"):
+            build([add_one], state_maps={0: "k"})
+
+    @pytest.mark.parametrize("key", [3, -4])
+    def test_out_of_range_key_raises(self, key: int) -> None:
+        with pytest.raises(ValueError, match="out of range"):
+            build([add_one, double, label], state_maps={key: "k"})
+
+    @pytest.mark.parametrize("key", [True, "0", 1.0, None])
+    def test_non_int_key_raises(self, key: Any) -> None:
+        with pytest.raises(TypeError, match="int"):
+            build([add_one, double, label], state_maps={key: "k"})
+
+    def test_two_keys_for_one_step_raise(self) -> None:
+        with pytest.raises(ValueError, match="two keys"):
+            build([add_one, double, label], state_maps={0: "k", -3: "j"})
+
+    def test_empty_intermediate_state_map_is_allowed(self) -> None:
+        pipe = build([add_one, triple], state_maps={0: {}})
+        assert pipe.to_dict()["state_maps"] == [[0, {}]]
+
+    def test_negative_index_resolves_from_the_end(self) -> None:
+        pipe = build([make_ab, take_a, triple], state_maps={-3: ["a"]})
+        assert pipe.to_dict()["state_maps"] == [[0, {"a": "a"}]]
 
     def test_rejects_invalid_name(self) -> None:
         with pytest.raises(ValueError):
@@ -148,18 +186,18 @@ class TestConstruction:
 
 class TestCoercion:
     def test_bare_str_step_is_rejected(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError, match="expected a callable"):
             build(["Hello {who}"], name="p")
 
     def test_prompt_template_step_is_kept(self) -> None:
         template = PromptTemplate(template="Hello {who}", name="hello", description="d")
         pipe = build([template], name="p")
-        assert pipe.steps[0].invokable is template
+        assert pipe.steps[0] is template
         assert pipe.invoke({"who": "AA"}).result == "Hello AA"
 
     def test_callable_step_becomes_named_tool(self) -> None:
         pipe = build([add_one, double], name="p")
-        step = pipe.steps[1].invokable
+        step = pipe.steps[1]
         assert isinstance(step, Tool)
         assert step.name == "p_1"
         assert step.description.startswith("Step 1 of pipeline p")
@@ -167,51 +205,42 @@ class TestCoercion:
     def test_invokable_step_kept_as_is(self) -> None:
         tool = make_tool(add_one, "mine")
         pipe = build([tool])
-        assert pipe.steps[0].invokable is tool
+        assert pipe.steps[0] is tool
 
 
 class TestSteps:
-    def test_steps_is_tuple_of_frozen_steps(self) -> None:
-        pipe = build([add_one, (double, "second")])
+    def test_steps_is_tuple_of_invokables(self) -> None:
+        pipe = build([add_one, double])
         assert isinstance(pipe.steps, tuple)
-        assert all(isinstance(s, Pipeline.Step) for s in pipe.steps)
-        with pytest.raises(FrozenInstanceError):
-            pipe.steps[0].binding = "x"  # type: ignore[misc]
+        assert all(isinstance(s, AtomicInvokable) for s in pipe.steps)
 
 
 class TestSchema:
-    def test_parameters_come_from_step_zero_regardless_of_binding(self) -> None:
+    def test_parameters_come_from_step_zero_regardless_of_state_map(self) -> None:
         first = make_tool(add_one, "first")
         bare = build([first, double])
-        bound = build([(first, "first"), double])
+        mapped = build([first, double], state_maps={0: "first"})
         assert bare.parameters == first.parameters
-        assert bound.parameters == first.parameters
+        assert mapped.parameters == first.parameters
         assert not bare.has_varkwargs
 
-    def test_return_type_bare_is_last_steps(self) -> None:
+    def test_return_type_is_last_steps_whatever_the_state_maps(self) -> None:
         last = make_tool(label, "last")
-        pipe = build([add_one, double, last])
-        assert pipe.return_type == last.return_type
-
-    @pytest.mark.parametrize("binding", [["a"], {"a": "x"}])
-    def test_return_type_bound_collection_is_dict(self, binding: Any) -> None:
-        pipe = build([(make_ab, binding)])
-        assert pipe.return_type == ("dict[str, Any]",)
-
-    def test_return_type_bound_str_is_any(self) -> None:
-        assert build([(triple, "k")]).return_type == ("Any",)
+        assert build([add_one, double, last]).return_type == last.return_type
+        mapped = build([add_one, double, last], state_maps={0: ["first"], 1: "second"})
+        assert mapped.return_type == last.return_type
 
     def test_explicit_parameters_forward_undeclared_inputs(self) -> None:
         extra = [
-            ParamSpec(name="value", index=0, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
-            ParamSpec(name="bonus", index=1, kind=ParamSpec.KEYWORD_ONLY, type=("Any",)),
+            Param(name="value", index=0, kind=Param.KEYWORD_ONLY, type=("Any",)),
+            Param(name="bonus", index=1, kind=Param.KEYWORD_ONLY, type=("Any",)),
         ]
-        pipe = build([(triple, "value"), (add_bonus, "total")], parameters=extra)
+        pipe = build([triple, add_bonus], state_maps={0: "value"}, parameters=extra)
         assert pipe.parameters == extra
         assert pipe.invoke({"value": 2, "bonus": 10}).result == 16
 
     def test_undeclared_inputs_are_dropped_without_parameters(self) -> None:
-        pipe = build([(triple, "value"), (add_bonus, "total")])
+        pipe = build([triple, add_bonus], state_maps={0: "value"})
         assert pipe.invoke({"value": 2, "bonus": 10}).result == 6
 
 
@@ -225,33 +254,37 @@ class TestState:
         with pytest.raises(TypeError, match="unbound"):
             pipe.invoke({"value": 1})
 
-    def test_bound_intermediate_stores_its_keys(self) -> None:
-        pipe = build([(triple, "value"), add_one])
+    def test_mapped_intermediate_stores_its_keys(self) -> None:
+        pipe = build([triple, add_one], state_maps={0: "value"})
         assert pipe.invoke({"value": 2}).result == {"first": 7}
 
-    def test_list_binding_filters(self) -> None:
-        pipe = build([(make_ab, ["a"]), take_a])
+    def test_list_state_map_filters(self) -> None:
+        pipe = build([make_ab, take_a], state_maps={0: ["a"]})
         assert pipe.invoke({"value": 5}).result == 5
 
-    def test_dict_binding_renames(self) -> None:
-        pipe = build([(make_ab, {"a": "value"}), triple])
+    def test_dict_state_map_renames(self) -> None:
+        pipe = build([make_ab, triple], state_maps={0: {"a": "value"}})
         assert pipe.invoke({"value": 5}).result == 15
 
     def test_int_selectors_unpack_tuple(self) -> None:
-        pipe = build([(pair, {0: "x", 1: "y"}), add_xy])
+        pipe = build([pair, add_xy], state_maps={0: {0: "x", 1: "y"}})
         assert pipe.invoke({"value": 4}).result == 9
+
+    def test_missing_intermediate_selector_is_skipped(self) -> None:
+        pipe = build([make_ab, take_a], state_maps={0: {"a": "a", "zzz": "z"}})
+        assert pipe.invoke({"value": 2}).result == 2
 
     def test_later_step_reads_non_adjacent_key(self) -> None:
         # step 2 reads "first" (step 0) and "tripled" (step 1), skipping adjacency
-        pipe = build([add_one, (triple, "tripled"), add_first_and_tripled])
+        pipe = build([add_one, triple, add_first_and_tripled], state_maps={1: "tripled"})
         assert pipe.invoke({"value": 1}).result == 2 + 3
 
     def test_step_zero_inputs_stay_visible(self) -> None:
         pipe = build([add_one, double, add_value_and_second])
         assert pipe.invoke({"value": 1}).result == 1 + 4
 
-    def test_str_binding_does_not_cover_next_steps_parameters(self) -> None:
-        pipe = build([(make_ab, "blob"), add_xy])
+    def test_str_state_map_does_not_cover_next_steps_parameters(self) -> None:
+        pipe = build([make_ab, add_xy], state_maps={0: "blob"})
         with pytest.raises(TypeError):
             pipe.invoke({"value": 1})
 
@@ -259,31 +292,27 @@ class TestState:
         pipe = build([collect_kwargs])
         assert pipe.invoke({"p": 1, "q": 2}).result == {"p": 1, "q": 2}
 
+    def test_decomposed_destination_feeds_a_composed_parameter(self) -> None:
+        pipe = build([make_ab, _receiver()], state_maps={0: {"a": DEC}})
+        assert pipe.invoke({"value": 2}).result == 2
+
 
 class TestReturn:
-    def test_last_bare_returns_raw_response_of_any_type(self) -> None:
+    def test_last_step_returns_raw_response_of_any_type(self) -> None:
         assert build([triple]).invoke({"value": 2}).result == 6
         assert build([make_text]).invoke({"value": 2}).result == "v2"
         assert build([pair]).invoke({"value": 2}).result == (2, 3)
 
-    def test_last_bound_str_returns_stored_value(self) -> None:
-        assert build([(triple, "k")]).invoke({"value": 2}).result == 6
+    def test_last_mapping_is_returned_whole_and_unfiltered(self) -> None:
+        assert build([make_ab]).invoke({"value": 2}).result == {"a": 2, "b": 3}
 
-    def test_last_bound_list_returns_dict(self) -> None:
-        assert build([(make_ab, ["a"])]).invoke({"value": 2}).result == {"a": 2}
+    def test_a_final_callable_reshapes_the_result(self) -> None:
+        def pick(a: int) -> dict[str, int]:
+            """Keep only a, renamed."""
+            return {"x": a}
 
-    def test_last_bound_dict_returns_destinations(self) -> None:
-        pipe = build([(make_ab, {"a": "x", "b": "y"})])
-        assert pipe.invoke({"value": 2}).result == {"x": 2, "y": 3}
-
-    def test_decomposed_last_destination_returns_composed_key(self) -> None:
-        pipe = build([(make_ab, {"a": DEC})])
-        assert pipe.invoke({"value": 2}).result == {COMP: 2}
-
-    def test_missing_last_selector_raises_key_error(self) -> None:
-        pipe = build([(make_ab, {"a": "a", "zzz": "z"})])
-        with pytest.raises(KeyError, match="z"):
-            pipe.invoke({"value": 2})
+        pipe = build([make_ab, pick], state_maps={0: ["a"]})
+        assert pipe.invoke({"value": 2}).result == {"x": 2}
 
     def test_result_is_plain_atomic_result(self) -> None:
         result = build([add_one]).invoke({"value": 1})
@@ -307,7 +336,7 @@ class TestDepth:
 
 class TestAsync:
     def test_async_mirrors_sync(self) -> None:
-        pipe = build([(pair, {0: "x", 1: "y"}), add_xy])
+        pipe = build([pair, add_xy], state_maps={0: {0: "x", 1: "y"}})
         assert asyncio.run(pipe.async_invoke({"value": 4})).result == 9
         assert pipe.invoke({"value": 4}).result == 9
 
@@ -315,21 +344,24 @@ class TestAsync:
         pipe = build([add_one, double, label])
         assert asyncio.run(pipe.async_invoke({"value": 1})).result == "value=4"
 
-    def test_async_str_binding_and_bound_last(self) -> None:
-        pipe = build([(triple, "value"), (add_one, ["first"])])
+    def test_async_state_maps(self) -> None:
+        pipe = build([triple, add_one], state_maps={0: "value"})
         assert asyncio.run(pipe.async_invoke({"value": 2})).result == {"first": 7}
-        pipe = build([(triple, "value"), (triple, "out")])
+        pipe = build([triple, triple], state_maps={0: "value"})
         assert asyncio.run(pipe.async_invoke({"value": 2})).result == 18
 
 
 class TestSerialization:
-    def test_to_dict_carries_bindings(self) -> None:
-        pipe = build([add_one, (make_ab, {"a": "x"}), (triple, "value")])
+    def test_to_dict_carries_state_maps_as_index_pairs(self) -> None:
+        pipe = build([add_one, make_ab, triple], state_maps={1: {"a": "x"}, 0: "k"})
         data = pipe.to_dict()
         assert data["step_count"] == 3
-        assert [s["binding"] for s in data["steps"]] == [None, {"a": "x"}, "value"]
-        assert data["steps"][0]["invokable"]["name"] == "pipe_0"
+        assert data["state_maps"] == [[0, "k"], [1, {"a": "x"}]]
+        assert data["steps"][0]["name"] == "pipe_0"
         assert "return_index" not in data
+
+    def test_to_dict_without_state_maps(self) -> None:
+        assert build([add_one, double]).to_dict()["state_maps"] == []
 
 
 class TestSurface:

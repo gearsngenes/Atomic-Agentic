@@ -9,7 +9,7 @@ import pytest
 
 from atomic_agentic.composites import Graph, Pipeline
 from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
-from atomic_agentic.models.parameters import ParamSpec
+from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult
 from atomic_agentic.tools.base import Tool
 
@@ -96,13 +96,29 @@ class TestConstruction:
         with pytest.raises(ValueError, match="valid Python identifier"):
             Graph("g", "d", {bad: echo})
 
-    def test_rejects_wrong_tuple_length(self) -> None:
-        with pytest.raises(ValueError, match="length 3"):
-            build({"n": (echo, "k", "x")}, [], "n")
+    def test_rejects_tuple_entry(self) -> None:
+        with pytest.raises(TypeError, match="state_maps"):
+            build({"n": (echo, "k")}, [], "n")  # type: ignore[dict-item]
 
-    def test_rejects_bad_binding_type(self) -> None:
+    def test_rejects_bad_state_map_type(self) -> None:
         with pytest.raises(TypeError):
-            build({"n": (echo, 5)}, [], "n")
+            build({"n": echo}, [], "n", state_maps={"n": 5})  # type: ignore[dict-item]
+
+    def test_rejects_non_dict_state_maps(self) -> None:
+        with pytest.raises(TypeError, match="dict"):
+            build({"n": echo}, [], "n", state_maps=[("n", "k")])  # type: ignore[arg-type]
+
+    def test_rejects_state_map_for_unknown_node(self) -> None:
+        with pytest.raises(ValueError, match="not a node"):
+            build({"n": echo}, [], "n", state_maps={"zzz": "k"})
+
+    def test_rejects_none_state_map_value(self) -> None:
+        with pytest.raises(TypeError, match="None"):
+            build({"n": echo}, [], "n", state_maps={"n": None})  # type: ignore[dict-item]
+
+    def test_rejects_non_str_state_map_key(self) -> None:
+        with pytest.raises(TypeError, match="str"):
+            build({"n": echo}, [], "n", state_maps={1: "k"})  # type: ignore[dict-item]
 
     @pytest.mark.parametrize("entry", [42, None, object()])
     def test_rejects_unsupported_entry(self, entry: Any) -> None:
@@ -169,7 +185,7 @@ class TestConstruction:
 
     def test_default_parameters_and_return_type(self) -> None:
         graph = build({"n": echo}, [], "n")
-        assert [(p.name, p.kind) for p in graph.parameters] == [("kwargs", ParamSpec.VAR_KEYWORD)]
+        assert [(p.name, p.kind) for p in graph.parameters] == [("kwargs", Param.VAR_KEYWORD)]
         assert graph.return_type == ("Any",)
 
     @pytest.mark.parametrize("returns", [None, "k", ["k"]])
@@ -181,7 +197,7 @@ class TestConstruction:
         assert graph.return_type == ("Any",)
 
     def test_explicit_parameters_are_used(self) -> None:
-        params = [ParamSpec(name="x", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("int",))]
+        params = [Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("int",))]
         graph = build({"n": bump}, [], "n", parameters=params)
         assert [p.name for p in graph.parameters] == ["x"]
 
@@ -203,7 +219,7 @@ class TestConstruction:
         with pytest.raises(TypeError):
             graph.nodes["x"] = graph.nodes["n"]  # type: ignore[index]
         with pytest.raises(dataclasses.FrozenInstanceError):
-            graph.nodes["n"].binding = "k"  # type: ignore[misc]
+            graph.nodes["n"].state_map = "k"  # type: ignore[misc]
 
 
 class TestCoercion:
@@ -220,7 +236,7 @@ class TestCoercion:
 
     def test_invokable_is_kept_and_may_repeat(self) -> None:
         tool = Tool(function=echo, name="mine", description="Mine.")
-        graph = build({"one": tool, "two": (tool, "k")}, [], ["one", "two"])
+        graph = build({"one": tool, "two": tool}, [], ["one", "two"], state_maps={"two": "k"})
         assert graph.nodes["one"].invokable is tool
         assert graph.nodes["two"].invokable is tool
 
@@ -243,8 +259,8 @@ class TestSeeding:
 
     def test_named_parameter_collision_raises(self) -> None:
         params = [
-            ParamSpec(name="a", index=0, kind=ParamSpec.POSITIONAL_OR_KEYWORD, type=("Any",)),
-            ParamSpec(name="rest", index=1, kind=ParamSpec.VAR_KEYWORD, type=("Any",)),
+            Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=("Any",)),
+            Param(name="rest", index=1, kind=Param.VAR_KEYWORD, type=("Any",)),
         ]
         graph = build({"n": echo}, [], "n", parameters=params)
         with pytest.raises(TypeError, match="collide"):
@@ -257,7 +273,7 @@ class TestSeeding:
         assert log == [("n", {"x": 1, "y": 2})]
 
 
-class TestBindings:
+class TestStateMaps:
     def test_unbound_merges_mapping_whole(self) -> None:
         graph = build({"n": abc}, [], "n")
         assert graph.invoke({}).result == {"a": 1, "b": 2}
@@ -268,32 +284,34 @@ class TestBindings:
             graph.invoke({})
 
     def test_str_binding_stores_whole_response(self) -> None:
-        graph = build({"n": (five, "k")}, [], "n", returns="k")
+        graph = build({"n": five}, [], "n", state_maps={"n": "k"}, returns="k")
         assert graph.invoke({}).result == 5
 
     def test_list_binding_filters(self) -> None:
-        graph = build({"n": (abc, ["a"])}, [], "n")
+        graph = build({"n": abc}, [], "n", state_maps={"n": ["a"]})
         assert graph.invoke({}).result == {"a": 1}
 
     def test_dict_binding_renames(self) -> None:
-        graph = build({"n": (abc, {"a": "z"})}, [], "n")
+        graph = build({"n": abc}, [], "n", state_maps={"n": {"a": "z"}})
         assert graph.invoke({}).result == {"z": 1}
 
     @pytest.mark.parametrize("binding", [[], {}])
     def test_empty_binding_writes_nothing_but_still_fires_edges(self, binding: Any) -> None:
-        graph = build({"a": (abc, binding), "b": five}, [("a", "b")], "a", returns=None)
+        graph = build(
+            {"a": abc, "b": five}, [("a", "b")], "a", state_maps={"a": binding}, returns=None
+        )
         # b is unbound and returns a non-mapping, so reaching it proves the edge fired
         with pytest.raises(TypeError, match="node 'b'"):
             graph.invoke({})
 
     def test_empty_binding_leaves_state_untouched(self) -> None:
-        graph = build({"a": (abc, [])}, [], "a")
+        graph = build({"a": abc}, [], "a", state_maps={"a": []})
         assert graph.invoke({"keep": 1}).result == {"keep": 1}
 
     def test_missing_selector_is_skipped_with_debug_log(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        graph = build({"n": (abc, {"a": "a", "zzz": "zzz"})}, [], "n")
+        graph = build({"n": abc}, [], "n", state_maps={"n": {"a": "a", "zzz": "zzz"}})
         with caplog.at_level(logging.DEBUG, logger=GRAPH_LOGGER):
             assert graph.invoke({}).result == {"a": 1}
         assert any("zzz" in r.getMessage() for r in caplog.records)
@@ -490,16 +508,17 @@ class TestResultAndModes:
 class TestSerialization:
     def test_to_dict(self) -> None:
         graph = build(
-            {"a": (abc, {"a": "x"}), "b": echo},
+            {"a": abc, "b": echo},
             [("a", "b"), ("a", router_returning(None))],
             ["a"],
+            state_maps={"a": {"a": "x"}},
             returns=["x"],
             max_traversal_depth=9,
             collision_handling_order=["b"],
         )
         data = graph.to_dict()
-        assert data["nodes"]["a"]["binding"] == {"a": "x"}
-        assert data["nodes"]["b"]["binding"] is None
+        assert data["state_maps"] == {"a": {"a": "x"}}
+        assert set(data["nodes"]) == {"a", "b"}
         assert data["edges"][0] == ["a", "b"]
         assert data["edges"][1][0] == "a" and isinstance(data["edges"][1][1], dict)
         assert data["start"] == ["a"]
@@ -529,9 +548,9 @@ class TestUnicodeNodeNames:
     def test_edges_and_start_accept_either_spelling(self) -> None:
         g = Graph("g", "d", nodes={DEC: echo, "b": echo}, edges=[(COMP, "b")], start=[COMP])
         assert g.nodes[COMP].outgoing == ("b",)
-        assert g.add_edge("b", DEC) is True
+        assert g.add_edges([("b", DEC)]) is True
         assert g.nodes["b"].outgoing == (COMP,)
-        assert g.add_edge("b", COMP) is False
+        assert g.add_edges([("b", COMP)]) is False
 
     def test_collision_order_is_normalized(self) -> None:
         g = Graph("g", "d", nodes={COMP: echo}, collision_handling_order=[DEC])
@@ -545,11 +564,11 @@ class TestUnicodeNodeNames:
         with pytest.raises(ValueError, match="keyword"):
             Graph("g", "d", nodes={"class": echo})
 
-    def test_add_node_normalizes_and_detects_existing(self) -> None:
+    def test_add_nodes_normalizes_and_detects_existing(self) -> None:
         g = Graph("g", "d", nodes={COMP: echo})
         with pytest.raises(ValueError, match="already"):
-            g.add_node(DEC, echo)
-        g.add_node("x", echo)
+            g.add_nodes({DEC: echo})
+        g.add_nodes({"x": echo})
         assert list(g.nodes) == [COMP, "x"]
 
 
@@ -568,20 +587,24 @@ def _receiver() -> Any:
 class TestStateKeyNormalization:
     def test_bound_decomposed_destination_feeds_a_composed_parameter(self) -> None:
         graph = build(
-            {"a": (five, DEC), "b": _receiver()}, [("a", "b")], "a", returns="got"
+            {"a": five, "b": _receiver()},
+            [("a", "b")],
+            "a",
+            state_maps={"a": DEC},
+            returns="got",
         )
         assert graph.invoke({}).result == 5
 
     def test_returns_str_selects_the_composed_key(self) -> None:
-        graph = build({"a": (five, COMP)}, [], "a", returns=DEC)
+        graph = build({"a": five}, [], "a", state_maps={"a": COMP}, returns=DEC)
         assert graph.invoke({}).result == 5
 
     def test_returns_list_is_keyed_composed(self) -> None:
-        graph = build({"a": (five, COMP)}, [], "a", returns=[DEC])
+        graph = build({"a": five}, [], "a", state_maps={"a": COMP}, returns=[DEC])
         assert graph.invoke({}).result == {COMP: 5}
 
     def test_set_returns_normalizes(self) -> None:
-        graph = build({"a": (five, DEC)}, [], "a")
+        graph = build({"a": five}, [], "a", state_maps={"a": DEC})
         graph.set_returns(DEC)
         assert graph.returns == COMP
         assert graph.invoke({}).result == 5
@@ -594,14 +617,19 @@ class TestStateKeyNormalization:
         graph = build({"a": writer({})}, [], "a")
         assert graph.invoke({DEC: 1}).result == {COMP: 1}
 
-    def test_repeat_until_key_is_normalized(self) -> None:
+    def test_router_reads_the_composed_key(self) -> None:
         def tick(**kwargs: Any) -> dict[str, int]:
             """Count up in the composed key."""
             return {DEC: kwargs.get(COMP, 0) + 1}
 
-        graph = build({"seed": echo}, [], "seed")
-        graph.add_sequence(
-            {"tick": tick}, start_from="seed", repeat_until={DEC: 3}
+        def again_until_three(**state: Any) -> str | None:
+            """Loop back to tick until the composed key reaches three."""
+            return "tick" if state.get(COMP, 0) < 3 else None
+
+        graph = build(
+            {"seed": echo, "tick": tick},
+            [("seed", "tick"), ("tick", again_until_three)],
+            "seed",
         )
         assert graph.invoke({}).result[COMP] == 3
 

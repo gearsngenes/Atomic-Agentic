@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Set as AbstractSet
 from typing import (
     Any,
     Callable,
@@ -18,9 +18,10 @@ import logging
 from ..exceptions import (
     AgentError,
     AgentInvocationError,
+    ToolDefinitionError,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..models.parameters import ParamSpec
+from ..models.parameters import Param
 from ..llm.base import LLMEngine
 from ..models.results import AgentResult
 from ..adapters import to_tool
@@ -32,14 +33,13 @@ from ..models.agents.conversations import Conversation
 
 from ..constants.agents import (
     DEFAULT_CONVERSATION_NAME,
+    SCRIPT_RESULT_NAME,
     TASK_RESULT_PREFIX,
-    RUNTIME_PARAM,
 )
 from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE, EMPTY_MESSAGE
 from ..utils.binding import Binding, normalize_binding, slice_response
 from ..utils.core import best_effort_copy, find_non_data, is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
-    semantically_identical,
     insert_by_category,
     build_parameter_reports,
     apply_parameter_reports,
@@ -64,8 +64,8 @@ class Agent(AtomicInvokable, ABC):
     named, public steps (``create_task``, ``summarize``, ``pre_process``,
     ``post_process``, ``record``) so a caller can assemble their own
     lifecycle by hand, but delegates the actual LLM work to the ``think``/
-    ``prepare``/``act`` abstract-or-overridable hooks that concrete
-    subclasses implement. A family varies ``create_task`` only through the
+    ``act`` hooks (``think`` is an overridable no-op, ``act`` is abstract)
+    that concrete subclasses implement. A family varies ``create_task`` only through the
     ``_TASK_CLS`` class attribute and the ``_seed_task`` hook --
     ``create_task`` itself is never overridden.
 
@@ -82,7 +82,6 @@ class Agent(AtomicInvokable, ABC):
         task = self.pre_process(task)
         while not task.complete:
             task = self.think(task)
-            task = self.prepare(task)
             task = self.act(task)
         payload = self.post_process(task)
         self.record(task)
@@ -103,8 +102,6 @@ class Agent(AtomicInvokable, ABC):
     - The parameter sources ``_extra_parameter_sources()`` returns, in list
       order (e.g. ``BasicAgent`` returns its instructions, so their
       placeholders become agent inputs).
-    - The runtime context parameter (``**runtime_context``), when
-      ``use_runtime_context`` is set at construction.
 
     The sources are reconciled together via one N-way compatibility report
     (``utils.parameters.build_parameter_reports``) rather than a pairwise
@@ -113,7 +110,7 @@ class Agent(AtomicInvokable, ABC):
     compatible-but-not-identical overlap warns once per construction call,
     grouped across every such name — not one warning per name. The
     highest-priority declaring source (``pre_invoke`` > ``post_invoke`` >
-    parameter sources in order > runtime) supplies ``kind``/``default``/``description``
+    parameter sources in order) supplies ``kind``/``default``/``description``
     together; the constructed ``type`` is the full witness set of compatible
     type tokens, not just the winning source's own declared type. An
     identical overlap is silent. Grafting uses ``insert_by_category`` so every
@@ -122,49 +119,37 @@ class Agent(AtomicInvokable, ABC):
 
     Binding routes
     --------------
-    Three construction knobs say where values flow; context never feeds
-    pre/post. ``response_to_post`` and ``response_to_context`` share one
-    grammar for slicing the generated response: a ``str`` (whole response), a
-    collection of ``str`` (those keys of a mapping response), or a
-    ``{selector: name}`` dict.
+    Two construction knobs say where values flow; context never feeds
+    pre/post.
 
-    - ``response_to_post``: fills ``post_invoke`` parameters (every
-      destination must be one); nothing reaches the post stage by default.
-    - ``response_to_context``: after the post stage, replaces a writable
-      context variable, skips a readonly one, or creates an absent one (no
-      description, render mode ``"s"``).
-    - ``inputs_to_context``: a collection of input names or an
-      ``{input: name}`` dict. At ``create_task`` -- after input filtering,
-      before ``pre_invoke`` -- each present input (a defaulted one counts)
-      replaces a writable context variable, skips a readonly one, or creates
-      an absent one, the same way.
-
-    Both context routes name *declared destinations*. ``record`` persists a
-    declared destination the call changed -- creating it in the conversation
-    if absent -- and writes back any other changed variable only if the
-    conversation still holds it. See ``record``.
+    - ``response_to_post``: a ``str`` (whole response), a collection of ``str``
+      (those keys of a mapping response), or a ``{selector: name}`` dict. It
+      fills ``post_invoke`` parameters (every destination must be one);
+      nothing reaches the post stage by default.
+    - ``context_map``: ``None``, a collection of names (each maps to itself)
+      or a ``{source: destination}`` dict; assignable after construction.
+      At ``create_task`` -- after input filtering, before ``pre_invoke`` --
+      each present input that is a source replaces a writable context
+      variable, skips a readonly one, or creates an absent one (no
+      description, render mode ``"s"``). ``BasicAgent`` also writes the
+      mapped keys of a collection response when its `act` produces it, the same
+      way; the tool agents' bound names are written by their own loops.
+      Only the mapped destinations persist: see ``record``. The map is never
+      checked against the agent's parameters or schema.
 
     ``post_invoke=None`` means no post stage. Either stage may be a ``str``
     (a ``PromptTemplate``), a callable, or any ``AtomicInvokable``, agents
     included (recursion is allowed and unguarded).
 
-    Runtime context
-    ---------------
-    ``**runtime_context`` carries improvised per-call variables that have no
-    explicit conversation mapping. The parameter exists iff
-    ``use_runtime_context`` is set at construction or ``pre_invoke``/
-    ``post_invoke`` or a parameter source declares it. One rule for every
-    source: a declaration (or any parameter named ``runtime_context``) must be
-    semantically identical to ``RUNTIME_PARAM``, knob on or off, and that is
-    the only ``**kwargs`` allowed (anything else raises ``AgentError``);
-    ``*args`` is allowed. Each declarer receives the dict. With ``use_runtime_context`` set, ``create_task``
-    flattens the dict into ``task.context`` by its own keys -- before
-    ``inputs_to_context``, so an explicit mapping wins a name clash --
-    replacing a writable variable, skipping a readonly one and creating an
-    absent one. A key that is not a declared destination is per-call: it
-    persists only by replacing a variable the conversation already holds.
-    Without the knob, a parameter declared only by pre/post reaches just that
-    declarer.
+    Variadics
+    ---------
+    At most one ``*args`` parameter and one ``**kwargs`` parameter across
+    ``pre_invoke``, ``post_invoke`` and the parameter sources (any source may
+    own either); a second of a kind raises ``AgentError``. The owner of
+    ``**kwargs`` makes the agent's signature accept undeclared keywords and
+    receives every input it does not name itself (including keys other slots
+    declare); ``context_map`` can name a key of that payload. The ``*args``
+    owner receives its explicit list or tuple payload under its own name.
 
     ``record_enabled`` / ``records_window``
     ----------------------------------------
@@ -211,8 +196,7 @@ class Agent(AtomicInvokable, ABC):
 
     Context and recording
     ---------------------
-    Context changes made during a call (``inputs_to_context`` and
-    ``response_to_context`` values) are written back to the conversation by
+    Context changes made during a call (the ``context_map`` destinations) are written back to the conversation by
     ``record`` -- the same ``commit`` that appends the turn. So with
     ``record_enabled`` False neither happens: such an agent (a judge or probe)
     never changes a conversation, and its bound values reach only the result,
@@ -239,16 +223,11 @@ class Agent(AtomicInvokable, ABC):
         llm_engine: LLMEngine,
         pre_invoke: str | Callable[..., Any] | AtomicInvokable = DEFAULT_PRE_INVOKE,
         post_invoke: Optional[str | Callable[..., Any] | AtomicInvokable] = None,
-        inputs_to_context: Iterable[str] | Mapping[str, str] = (),
-        response_to_context: str | Iterable[str] | Mapping[Any, str] = (),
+        context_map: Iterable[str] | Mapping[Any, str] | None = None,
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
-        use_runtime_context: bool = False,
         record_enabled: bool = True,
         records_window: Optional[int] = None,
     ) -> None:
-        if type(use_runtime_context) is not bool:
-            raise ValueError("use_runtime_context must be a bool.")
-
         # ── Pre and post stages ──────────────────────────────────────────────
         # A str becomes a PromptTemplate, a callable a Tool, an invokable (a
         # sub-agent included) is used as is; anything else raises from to_tool.
@@ -270,29 +249,28 @@ class Agent(AtomicInvokable, ABC):
         # Called once; subclasses have already set their instructions attributes.
         sources = self._extra_parameter_sources()
 
-        # ── Variadic keywords and the runtime name ───────────────────────────
-        # One rule for every source, independent of the knob: a **kwargs
-        # parameter must BE the runtime parameter (every name a source
-        # consumes must be enumerable at construction), and any parameter NAMED
-        # runtime_context must be identical to it.
+        # ── Variadics ─────────────────────────────────────────────────────────────
+        # At most one *args owner and one **kwargs owner (the latter receives
+        # every undeclared input).
         checked = [
             (pre_tool, "pre_invoke"),
             (post_tool, "post_invoke"),
             *((src, src.name) for src in sources),
         ]
+        owners: dict[str, tuple[str, str]] = {}
         for tool, label in checked:
             for p in () if tool is None else tool.parameters:
-                if (
-                    p.kind == ParamSpec.VAR_KEYWORD or p.name == RUNTIME_PARAM.name
-                ) and not semantically_identical(p, RUNTIME_PARAM):
+                if p.kind not in (Param.VAR_POSITIONAL, Param.VAR_KEYWORD):
+                    continue
+                if p.kind in owners:
+                    shown = "*args" if p.kind == Param.VAR_POSITIONAL else "**kwargs"
                     raise AgentError(
-                        f"Agent.{label} parameter {p.name!r} (kind={p.kind!r}, "
-                        f"type={p.type!r}) must be identical to the runtime context "
-                        f"parameter (**{RUNTIME_PARAM.name}, type Any, no default or "
-                        "description): a **kwargs parameter is allowed only as that "
-                        "parameter, and that name is reserved for it. Wrap the "
-                        "callable to drop it."
+                        f"Agent.{label} parameter {p.name!r} is a {shown} parameter, "
+                        f"but Agent.{owners[p.kind][0]} already declares "
+                        f"{owners[p.kind][1]!r}; an agent accepts at most one of each. "
+                        "Wrap one callable to drop it."
                     )
+                owners[p.kind] = (label, p.name)
 
         # ── Bindings ─────────────────────────────────────────────────────────
         # A post parameter filled by response_to_post that no other source
@@ -302,12 +280,6 @@ class Agent(AtomicInvokable, ABC):
         # caller's value is what the post receives, so the declarations must be
         # compatible.
         post_params = list(post_tool.parameters) if post_tool is not None else []
-        inputs_binding = self._normalize_binding(
-            inputs_to_context, route="inputs_to_context", allow_str=False
-        )
-        context_binding = self._normalize_binding(
-            response_to_context, route="response_to_context"
-        )
         post_binding = self._normalize_binding(response_to_post, route="response_to_post")
         bound_post = (
             {post_binding} if isinstance(post_binding, str)
@@ -319,12 +291,6 @@ class Agent(AtomicInvokable, ABC):
                 f"response_to_post destinations {sorted(not_post)} are not post_invoke "
                 "parameters (or there is no post_invoke)."
             )
-        if RUNTIME_PARAM.name in bound_post:
-            raise AgentError(
-                f"response_to_post cannot target {RUNTIME_PARAM.name!r}: it is the "
-                "caller's runtime context channel, not a post parameter the "
-                "response may fill."
-            )
         pre_declared = list(pre_tool.parameters)
         source_params = [list(src.parameters) for src in sources]
         declared_elsewhere = {p.name for p in pre_declared} | {
@@ -334,50 +300,22 @@ class Agent(AtomicInvokable, ABC):
 
         # ── Schema composition ───────────────────────────────────────────────
         # The sources are reconciled N-way (pre_invoke > post_invoke >
-        # parameter sources in order > runtime), raising on the first genuine conflict and
-        # warning once for compatible-but-not-identical names. Any runtime_context
-        # declaration reaching this point is already identical to RUNTIME_PARAM.
+        # parameter sources in order), raising on the first genuine conflict and
+        # warning once for compatible-but-not-identical names.
         post_only = [p for p in post_params if p.name not in response_filled]
         report_sources = [pre_declared, post_only, *source_params]
         labels = ["pre_invoke", "post_invoke", *(src.name for src in sources)]
-        if use_runtime_context:
-            report_sources.append([RUNTIME_PARAM])
-            labels.append("use_runtime_context")
         reports = build_parameter_reports(report_sources)
         constructed = apply_parameter_reports(
             reports, tuple(labels), error_cls=AgentError, stacklevel=4
         )
         agent_parameters = insert_by_category([], constructed)
 
-        # Input sources must be names the constructed agent accepts.
-        accepted = {
-            p.name for p in agent_parameters
-            if p.kind not in (ParamSpec.VAR_POSITIONAL, ParamSpec.VAR_KEYWORD)
-        }
-        unknown = sorted(set(inputs_binding) - accepted)
-        if unknown:
-            raise AgentError(
-                f"inputs_to_context sources {unknown} are not non-variadic parameters "
-                "of this agent (a post parameter filled only by response_to_post is not one)."
-            )
-
         # Lifecycle components and the per-consumer name sets create_task slices by.
         self._pre_invoke: AtomicInvokable = pre_tool
         self._post_invoke: Optional[AtomicInvokable] = post_tool
-        self._inputs_to_context = inputs_binding  # dict[str, str]; {} when unbound
-        self._response_to_context = context_binding  # str | dict[Any, str]; {} when unbound
+        self._context_map: dict[Any, str] = self._normalize_context_map(context_map)
         self._response_to_post = post_binding  # str | dict[Any, str]; {} when unbound
-        # Declared destinations: the only names record() may create in a conversation.
-        destinations = set(inputs_binding.values())
-        if isinstance(context_binding, str):
-            destinations.add(context_binding)
-        elif context_binding:
-            destinations.update(context_binding.values())
-        self._context_destinations: frozenset[str] = frozenset(destinations)
-        self._pre_names = frozenset(p.name for p in pre_declared)
-        self._post_names = frozenset(p.name for p in post_params)
-        self._agentic_names = frozenset(p.name for ps in source_params for p in ps)
-        self._use_runtime_context: bool = use_runtime_context
 
         # Store Agent runtime configuration.
         self._llm_engine: LLMEngine = llm_engine
@@ -436,16 +374,13 @@ class Agent(AtomicInvokable, ABC):
             return obj
         if isinstance(obj, str):
             return PromptTemplate(template=obj, name=name, description=description)
+        if obj is None:
+            raise ToolDefinitionError(f"{name!r} slot: expected a non-empty `component`.")
         return to_tool(obj, name=name, description=description)
 
     @staticmethod
-    def _normalize_binding(
-        value: Any,
-        *,
-        route: str,
-        allow_str: bool = True,
-    ) -> Binding:
-        """Validate one binding knob and return its normalized form.
+    def _normalize_binding(value: Any, *, route: str) -> Binding:
+        """Validate ``response_to_post`` and return its normalized form.
 
         1. ``None`` raises (pass an empty collection for no binding).
         2. The shape rules (str / iterable of names / mapping, empty,
@@ -455,9 +390,6 @@ class Agent(AtomicInvokable, ABC):
            stored NFKC-normalized and never stripped, and must not start with
            ``TASK_RESULT_PREFIX``; two spellings of one destination are a
            duplicate.
-        4. ``inputs_to_context`` only: the selectors (sources) are validated
-           the same way and stored normalized; membership in the agent's
-           schema is checked by ``__init__``.
         """
         if value is None:
             raise AgentError(
@@ -465,7 +397,7 @@ class Agent(AtomicInvokable, ABC):
             )
 
         try:
-            binding = normalize_binding(value, label=route, allow_str=allow_str)
+            binding = normalize_binding(value, label=route)
         except (TypeError, ValueError) as exc:
             raise AgentError(str(exc)) from exc
 
@@ -488,16 +420,54 @@ class Agent(AtomicInvokable, ABC):
             raise AgentError(f"{route} has duplicate destinations.")
         if isinstance(binding, str):
             return checked[0]
+        return dict(zip(binding, checked))
 
-        selectors = list(binding)
-        if route == "inputs_to_context":
+    @staticmethod
+    def _normalize_context_map(value: Any) -> dict[Any, str]:
+        """Validate and normalize ``context_map``; ``{}`` for ``None``.
+
+        1. A ``Mapping`` is ``{source: destination}``; any other iterable
+           except ``str``/``bytes`` is a collection of names (each maps to
+           itself, sorted when unordered); anything else raises ``AgentError``.
+        2. Each destination is a valid, non-keyword identifier stored
+           NFKC-normalized, not a ``task_result_i`` name and not ``__result__``.
+        3. A ``str`` source is validated and stored the same way; any other
+           hashable source (an index) is kept as written. Duplicate sources
+           raise; duplicate destinations are valid (a later entry wins).
+        4. Never compared with the agent's parameters or schema.
+        """
+        if value is None:
+            return {}
+        if isinstance(value, Mapping):
+            pairs = list(value.items())
+        elif isinstance(value, Iterable) and not isinstance(value, (str, bytes, bytearray)):
+            names = list(value)
+            if isinstance(value, AbstractSet) and all(isinstance(n, str) for n in names):
+                names.sort()
+            pairs = [(n, n) for n in names]
+        else:
+            raise AgentError(
+                "context_map must be None, a collection of names, or a "
+                f"{{source: destination}} mapping; got {type(value).__name__}."
+            )
+        normalized: dict[Any, str] = {}
+        for source, destination in pairs:
             try:
-                selectors = [validate_name(s, f"{route} source") for s in selectors]
+                dest = validate_name(destination, "context_map destination")
+                if isinstance(source, str):
+                    source = validate_name(source, "context_map source")
+                hash(source)
             except (TypeError, ValueError) as exc:
                 raise AgentError(str(exc)) from exc
-            if len(set(selectors)) != len(selectors):
-                raise AgentError(f"{route} has duplicate sources.")
-        return dict(zip(selectors, checked))
+            if is_reserved_name(dest) or dest == SCRIPT_RESULT_NAME:
+                raise AgentError(
+                    f"context_map destination {destination!r} is reserved "
+                    f"(a {TASK_RESULT_PREFIX!r} name or {SCRIPT_RESULT_NAME!r})."
+                )
+            if source in normalized:
+                raise AgentError(f"context_map has duplicate source {source!r}.")
+            normalized[source] = dest
+        return normalized
 
     # ------------------------------------------------------------------ #
     # Agent Properties
@@ -522,7 +492,7 @@ class Agent(AtomicInvokable, ABC):
         the call was bound to. ``False``: a normal ``AgentResult`` is still
         returned, but nothing is stored in any conversation for that
         invocation -- regardless of ``records_window``. Context write-back
-        (``inputs_to_context``/``response_to_context`` values) is part of the
+        (the ``context_map`` destinations) is part of the
         same commit, so it is skipped too.
         """
         return self._record_enabled
@@ -567,15 +537,15 @@ class Agent(AtomicInvokable, ABC):
         return self._post_invoke
 
     @property
-    def inputs_to_context(self) -> dict[str, str]:
-        """Normalized ``{input name: context name}`` mapping; ``{}`` when unbound."""
-        return dict(self._inputs_to_context)
+    def context_map(self) -> dict[Any, str]:
+        """Normalized ``{source: destination}`` map (a copy); ``{}`` when empty."""
+        return dict(self._context_map)
 
-    @property
-    def response_to_context(self) -> str | dict[Any, str]:
-        """Normalized response -> context binding (a name, or ``{selector: name}``; ``{}`` when unbound)."""
-        spec = self._response_to_context
-        return dict(spec) if isinstance(spec, dict) else spec
+    @context_map.setter
+    def context_map(self, value: Iterable[str] | Mapping[Any, str] | None) -> None:
+        """Validate like the constructor and replace the map. A running call
+        keeps the snapshot it took at ``create_task``."""
+        self._context_map = self._normalize_context_map(value)
 
     @property
     def response_to_post(self) -> str | dict[Any, str]:
@@ -637,14 +607,14 @@ class Agent(AtomicInvokable, ABC):
     # Every step of invoke()/async_invoke() is a public method (see invoke's
     # docstring for the sequence). create_task is concrete and never
     # overridden; a family varies it only through _TASK_CLS and the
-    # _seed_task hook. think/prepare ship as
-    # no-ops; act stays hard-abstract -- every subclass's advance-by-one-round
+    # _seed_task hook. think ships as a
+    # no-op; act stays hard-abstract -- every subclass's advance-by-one-round
     # execution logic genuinely differs.
     def create_task(self, inputs: Mapping[str, Any]) -> AgentTask:
         """Build this invocation's task from the filtered ``inputs``.
 
         Reads: the active conversation (name and records), ``records_window``,
-        the pre/post/agentic parameter names, ``inputs``. Writes (onto the new
+        ``inputs``. Writes (onto the new
         task): ``conversation`` (the active name, snapshotted here so a later
         ``switch_conversation`` cannot retarget this call), ``turns`` (a
         pinned copy of the window: ``records_window == 0`` -> ``[]``,
@@ -652,25 +622,18 @@ class Agent(AtomicInvokable, ABC):
         mapping, untouched), ``context`` (``WorkingVariable``s of the bound
         conversation's context, each value a ``best_effort_copy``, built by
         ``_seed_context`` -- the seed point; a later ``remember()`` is not
-        visible to the task), the ``pre_inputs``/
-        ``post_inputs``/``agentic_inputs`` views, ``run_id`` (minted only
-        when ``record_enabled``). Right after the task is built (before ``_seed_task``
-        and ``pre_process``) ``_seed_context`` writes the call's
-        ``runtime_context`` dict (when ``use_runtime_context`` is on) and
-        ``inputs_to_context`` into ``task.context``, the explicit mapping
-        winning a name clash: a created variable persists only if it is a
-        declared destination (``record`` decides). ``post_process`` writes bound
-        response values into ``task.context`` the same way (create or replace);
-        any other writer must go through ``_write_context``.
+        visible to the task), ``context_map`` (the call's snapshot),
+        ``run_id`` (minted only when ``record_enabled``). Right after the task is built (before ``_seed_task``
+        and ``pre_process``) ``_seed_context`` writes
+        the mapped inputs into ``task.context``: a created variable
+        persists only if it is a ``context_map`` destination (``record`` decides).
+        ``BasicAgent.act`` writes the mapped response keys the same way
+        (create or replace); any other writer must go through ``_write_context``.
 
-        The three views are slices of ``inputs`` by name -- views, not a
-        partition: a name consumed by several buckets goes into each. Post
-        receives the caller inputs for its declared parameters, with bound
-        values overlaid by ``post_process``; pre/post see ``runtime_context``
-        only if they declare it. ``agentic_inputs`` holds the
-        names the agent's parameter sources declare (the instructions); it is
-        the union over all sources, and each source takes only its own names
-        from it.
+        ``inputs`` is the one view: every slot (``pre_invoke``, the
+        instructions, ``post_invoke``) is invoked over it and filters out its
+        own names; the post stage also gets the ``response_to_post`` pieces
+        overlaid.
 
         The task class comes from ``_TASK_CLS``; ``_seed_task`` then does any
         family-specific seeding. Not overridden by subclasses. Pure
@@ -692,9 +655,7 @@ class Agent(AtomicInvokable, ABC):
             inputs=inputs,
             conversation=active_key,
             context={},
-            pre_inputs={k: v for k, v in inputs.items() if k in self._pre_names},
-            post_inputs={k: v for k, v in inputs.items() if k in self._post_names},
-            agentic_inputs={k: v for k, v in inputs.items() if k in self._agentic_names},
+            context_map=dict(self._context_map),
             run_id=uuid4().hex if self._record_enabled else None,
         )
         memo = self._seed_context(task, conversation.context)
@@ -709,19 +670,14 @@ class Agent(AtomicInvokable, ABC):
         1. Every variable of the conversation's ``context`` becomes a
            ``WorkingVariable`` in ``task.context`` (the task's working context
            holds any value; ``record`` saves only data back).
-        2. With ``use_runtime_context``, the call's ``runtime_context`` dict
-           contributes its entries by their own keys; every key must be a valid
-           Python identifier (not a keyword) not starting with
-           ``TASK_RESULT_PREFIX``, stored NFKC-normalized, else
-           ``AgentInvocationError`` (before anything is written).
-        3. ``inputs_to_context`` then contributes each source present in
+        2. ``task.context_map`` contributes each ``str`` source present in
            ``task.inputs`` (a defaulted one counts, since ``filter_inputs``
-           already injected it) under its destination; an absent source is
-           skipped. Merged after the runtime entries, so an explicit mapping
-           wins a name clash.
-        4. One ``_write_context`` with ``create=True``: a writable variable is
+           already injected it), else in the ``**kwargs`` payload, under its
+           destination; an absent source is skipped and a later entry wins a
+           shared destination.
+        3. One ``_write_context`` with ``create=True``: a writable variable is
            replaced, a readonly one skipped, an absent one created.
-        5. Every value is replaced by ``best_effort_copy`` with one memo for the
+        4. Every value is replaced by ``best_effort_copy`` with one memo for the
            whole task (two names holding one object keep sharing it), so the
            task never works on an object the caller or a conversation holds;
            they change only through ``record`` after the task. The memo is
@@ -730,24 +686,18 @@ class Agent(AtomicInvokable, ABC):
         task.context.update(
             {name: WorkingVariable.from_variable(variable) for name, variable in context.items()}
         )
-        bound: dict[str, Any] = {}
-        if self._use_runtime_context:
-            runtime = task.inputs[RUNTIME_PARAM.name]
-            for key, value in runtime.items():
-                try:
-                    name = validate_name(key, f"{RUNTIME_PARAM.name} key")
-                except (TypeError, ValueError) as exc:
-                    raise AgentInvocationError(str(exc)) from exc
-                if is_reserved_name(name) or name in bound:
-                    raise AgentInvocationError(
-                        f"{RUNTIME_PARAM.name} key {key!r} must not start with "
-                        f"{TASK_RESULT_PREFIX!r} and must be unique after normalization."
-                    )
-                bound[name] = value
-        bound.update(
-            {dest: task.inputs[src] for src, dest in self._inputs_to_context.items()
-             if src in task.inputs}
+        kwargs_name = next(
+            (p.name for p in self.parameters if p.kind == Param.VAR_KEYWORD), None
         )
+        payload = task.inputs.get(kwargs_name, {})
+        bound = {}
+        for src, dest in task.context_map.items():
+            if not isinstance(src, str):
+                continue
+            if src in task.inputs:
+                bound[dest] = task.inputs[src]
+            elif src in payload:
+                bound[dest] = payload[src]
         self._write_context(task, bound, create=True)
         memo: dict[int, Any] = {}
         for name, variable in list(task.context.items()):
@@ -798,7 +748,7 @@ class Agent(AtomicInvokable, ABC):
     def pre_process(self, task: AgentTask) -> AgentTask:
         """Produce the prompt, then render the instructions.
 
-        1. Run ``pre_invoke`` over ``task.pre_inputs``; always overwrites
+        1. Run ``pre_invoke`` over ``task.inputs``; always overwrites
            ``task.user_prompt``. A non-``str`` result raises ``TypeError``
            naming the stage; errors the stage raises propagate unchanged.
         2. Last step: ``_render_slots(task)`` renders the agent's
@@ -807,7 +757,7 @@ class Agent(AtomicInvokable, ABC):
         Returns ``task``.
         """
         logger.debug(f"Agent.{self.name}.pre_invoke preprocessing inputs")
-        raw_prompt = self._pre_invoke.invoke(task.pre_inputs).result
+        raw_prompt = self._pre_invoke.invoke(task.inputs).result
         if not isinstance(raw_prompt, str):
             raise TypeError(
                 f"{self._pre_invoke.name!r} returned {type(raw_prompt).__name__}; "
@@ -821,7 +771,7 @@ class Agent(AtomicInvokable, ABC):
         """Async mirror of ``pre_process``; ends with
         ``_async_render_slots(task)``."""
         logger.debug(f"Agent.{self.name}.pre_invoke preprocessing inputs asynchronously")
-        raw_prompt = (await self._pre_invoke.async_invoke(task.pre_inputs)).result
+        raw_prompt = (await self._pre_invoke.async_invoke(task.inputs)).result
         if not isinstance(raw_prompt, str):
             raise TypeError(
                 f"{self._pre_invoke.name!r} returned {type(raw_prompt).__name__}; "
@@ -845,25 +795,13 @@ class Agent(AtomicInvokable, ABC):
         A family that overrides ``think`` must override this too."""
         return task
 
-    def prepare(self, task: AgentTask) -> AgentTask:
-        """Advance ``task``'s preparation phase by one round.
-
-        Concrete no-op passthrough, same rationale as ``think``.
-        """
-        return task
-
-    async def async_prepare(self, task: AgentTask) -> AgentTask:
-        """Async mirror of ``prepare``; the default is a no-op, so it runs inline.
-        A family that overrides ``prepare`` must override this too."""
-        return task
-
     @abstractmethod
     def act(self, task: AgentTask) -> AgentTask:
         """Advance ``task``'s execution phase by one round; may set
         ``task.complete``.
 
         The base lifecycle loop in ``invoke()``/``async_invoke()`` is
-        ``task = think(task); task = prepare(task); task = act(task)``,
+        ``task = think(task); task = act(task)``,
         repeated until ``task.complete``. Implementations must set
         ``task.generated_response`` and ``task.complete = True`` on the
         round that finishes the invocation. Hard-abstract — every concrete
@@ -968,34 +906,24 @@ class Agent(AtomicInvokable, ABC):
         return render_task_block(task.user_prompt, entries, self._CONTEXT_PREAMBLE)
 
     def _bind_response(self, task: AgentTask) -> dict[str, Any]:
-        """Slice the generated response per the two response routes.
+        """Slice the generated response per ``response_to_post`` and return the
+        pieces (every destination is a post parameter, checked at construction).
 
-        1. Both routes are sliced first (``slice_response``, skipping missing
-           selectors), so a bad response shape raises before anything runs or
-           is written. A ``str``/``bytes``/``bytearray`` response with selectors raises
-           ``AgentInvocationError``; any other ``TypeError`` propagates.
-        2. The ``response_to_post`` pieces overwrite those entries of
-           ``task.post_inputs`` (every destination is a post parameter, checked
-           at construction).
-
-        Returns the ``response_to_context`` pieces (a skipped selector has no
-        entry), which ``post_process`` hands to the context sink.
+        The response is sliced with ``slice_response`` (skipping missing
+        selectors), so a bad response shape raises before anything runs. A
+        ``str``/``bytes``/``bytearray`` response with selectors raises
+        ``AgentInvocationError``; any other ``TypeError`` propagates.
         """
         response = task.generated_response
         try:
             post_bound = slice_response(
                 response, self._response_to_post, label="response_to_post", on_missing="skip"
             )
-            context_bound = slice_response(
-                response, self._response_to_context, label="response_to_context", on_missing="skip"
-            )
         except TypeError as exc:
             if isinstance(response, (str, bytes, bytearray)):
                 raise AgentInvocationError(str(exc)) from exc
             raise
-        task.post_inputs.update(post_bound)
-        return context_bound
-
+        return post_bound
     @staticmethod
     def _write_context(
         task: AgentTask, bound: Mapping[str, Any], *, create: bool = False
@@ -1017,38 +945,32 @@ class Agent(AtomicInvokable, ABC):
                 task.context[name] = replace(variable, value=value)
 
     def post_process(self, task: AgentTask) -> dict[str, Any]:
-        """Resolve response bindings, run ``post_invoke``, write the context
-        sink, and build the result.
+        """Resolve response bindings, run ``post_invoke`` and build the result.
 
-        1. Slice ``task.generated_response`` per ``response_to_post`` and
-           ``response_to_context`` and overlay the post pieces onto
-           ``task.post_inputs`` (can raise before anything runs).
+        1. Slice ``task.generated_response`` per ``response_to_post``
+           (can raise before anything runs).
         2. With no post stage the response is the result; otherwise ``post_invoke``
-           runs over ``task.post_inputs``.
-        3. Context sink: the ``response_to_context`` values create or replace
-           ``task.context`` variables (``_write_context``, readonly skipped).
-        4. Build the result payload from the task.
-        Errors from steps 1-2 propagate unchanged, before the sink and before
-        ``record``, so nothing is written and the turn is not recorded.
+           runs over ``task.inputs`` with those pieces overlaid.
+        3. Build the result payload from the task.
+        Errors from steps 1-2 propagate unchanged, before ``record``, so
+        nothing is written and the turn is not recorded.
         """
         logger.debug(f"Agent.{self.name}.post_invoke postprocessing result")
-        bound = self._bind_response(task)
+        pieces = self._bind_response(task)
         if self._post_invoke is None:
             result = task.generated_response
         else:
-            result = self._post_invoke.invoke(task.post_inputs).result
-        self._write_context(task, bound, create=True)
+            result = self._post_invoke.invoke({**task.inputs, **pieces}).result
         return self.result_payload_from_task(task, result)
 
     async def async_post_process(self, task: AgentTask) -> dict[str, Any]:
         """Async mirror of ``post_process``."""
         logger.debug(f"Agent.{self.name}.post_invoke postprocessing result asynchronously")
-        bound = self._bind_response(task)
+        pieces = self._bind_response(task)
         if self._post_invoke is None:
             result = task.generated_response
         else:
-            result = (await self._post_invoke.async_invoke(task.post_inputs)).result
-        self._write_context(task, bound, create=True)
+            result = (await self._post_invoke.async_invoke({**task.inputs, **pieces})).result
         return self.result_payload_from_task(task, result)
 
     def _record_base_fields(self, task: AgentTask) -> dict[str, Any]:
@@ -1114,15 +1036,12 @@ class Agent(AtomicInvokable, ABC):
 
         Context write-back offers ``commit`` the task's context, swept at this
         point (``_context_to_commit``): readonly and ``task_result_i`` entries
-        are never offered, nor a value that is not data, and only a declared
-        destination (``inputs_to_context`` / ``response_to_context``) or a name
-        the conversation still holds is. A variable the call left untouched is
-        written back with its (equal) value; an in-place change persists. So a declared name is created (or
-        re-created if forgotten mid-call: the call's output wins), while a
-        runtime-only key, a scratch name or a non-declared name forgotten
-        mid-call is dropped. The held-name check reads ``conv.context``
-        without its lock (an atomically swapped immutable view); a held name
-        forgotten before the commit is created by it (latest writer wins).
+        are never offered, nor a value that is not data, and only a
+        ``context_map`` destination (the call's snapshot) is. A mapped variable
+        the call left untouched is written back with its (equal) value; an
+        in-place change persists. A mapped name is created, or re-created if
+        forgotten mid-call (the call's output wins); any unmapped name is
+        dropped, even one the conversation holds.
 
         ``prev`` is "the last turn this call read" (``task.turns[-1]``) and is
         provenance only: turn selection never uses it. ``children`` is
@@ -1142,16 +1061,17 @@ class Agent(AtomicInvokable, ABC):
         """The variables ``record`` offers the conversation.
 
         Skipped: a readonly variable and a reserved name (``task_result_i``,
-        never written back); a name that is neither a declared destination
-        nor still held by ``conv`` (an invented name is scratch); a value that
+        never written back); a name that is not a ``context_map`` destination of
+        this call (an unmapped name is scratch); a value that
         is not data (it stays in the task). The rest become plain
         ``ContextVariable``s.
         """
+        destinations = set(task.context_map.values())
         offered: dict[str, ContextVariable] = {}
         for name, variable in task.context.items():
             if variable.readonly or is_reserved_name(name):
                 continue
-            if name not in self._context_destinations and name not in conv.context:
+            if name not in destinations:
                 continue
             if find_non_data(variable.value) is not None:
                 continue
@@ -1295,26 +1215,25 @@ class Agent(AtomicInvokable, ABC):
 
     def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Run the lifecycle (class docstring) and return the result payload."""
-        # 1. seed and prepare the task
+        # 1. seed and pre-process the task
         task = self.create_task(inputs)
         task = self.summarize(task)
         task = self.pre_process(task)
 
-        # 2-3. the think/prepare/act loop
+        # 2. the think/act loop
         logger.debug(f"Agent.{self.name} performing logic")
         while not task.complete:
             task = self.think(task)
-            task = self.prepare(task)
             task = self.act(task)
 
-        # 4-6. payload, then record; a raise before record stores nothing
+        # 3-5. payload, then record; a raise before record stores nothing
         payload = self.post_process(task)
         self.record(task)
         return payload
 
     async def _async_invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Async twin: ``async_summarize``/``async_pre_process``/``async_think``/
-        ``async_prepare``/``async_act``/``async_post_process``; ``create_task`` and
+        ``async_act``/``async_post_process``; ``create_task`` and
         ``record`` are sync."""
         task = self.create_task(inputs)
         task = await self.async_summarize(task)
@@ -1323,7 +1242,6 @@ class Agent(AtomicInvokable, ABC):
         logger.debug(f"Agent.{self.name} performing async logic")
         while not task.complete:
             task = await self.async_think(task)
-            task = await self.async_prepare(task)
             task = await self.async_act(task)
 
         payload = await self.async_post_process(task)
@@ -1339,10 +1257,8 @@ class Agent(AtomicInvokable, ABC):
         d.update({
             "pre_invoke": self.pre_invoke.to_dict(),
             "post_invoke": self.post_invoke.to_dict() if self.post_invoke is not None else None,
-            "inputs_to_context": self.inputs_to_context,
-            "response_to_context": self.response_to_context,
+            "context_map": self.context_map,
             "response_to_post": self.response_to_post,
-            "use_runtime_context": self._use_runtime_context,
             "llm": self._llm_engine.to_dict(),
             "record_enabled": self.record_enabled,
             "records_window": self.records_window,
