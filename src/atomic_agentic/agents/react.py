@@ -10,7 +10,7 @@ failed); the run ends when a ``__result__`` assignment runs, or with ``None`` wh
 generated plan, many statements) that shares the statement core
 (``utils/statements.py``), ``ToolAgent``'s ``_reject_draft`` and
 ``ToolStatementAgent``'s ``_commit``, collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
-commits, then recovers or concludes.
+commits, then concludes or thinks again.
 
 Statement forms: a bare ``call(...)``, ``x = <expression>`` and
 ``__result__ = <expression>``. An expression may contain calls (a registered tool,
@@ -288,12 +288,12 @@ class ReActAgent(ToolStatementAgent):
     # ------------------------------------------------------------------ #
     def act(self, task: ReActTask) -> ReActTask:
         """
-        Run this round's statement, commit it, then recover or conclude.
+        Run this round's statement, commit it, then conclude or think again.
 
         1. Run it against a snapshot of the context.
         2. Clear ``task.statement``.
-        3. Commit the result (a batch of one); a failure recovers, a ``__result__``
-           assignment concludes, anything else leaves the loop to think again.
+        3. Commit the result (a batch of one), then ``_conclude``: a ``__result__``
+           assignment or a spent budget finishes, anything else thinks again.
         """
         statement = run_statement(task.statement, self._namespace(task), self._sandbox.dispatch_tools)
         task.statement = None  # STATE

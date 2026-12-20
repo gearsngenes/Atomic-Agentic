@@ -22,7 +22,6 @@ from atomic_agentic.constants.prompts import (
     SANDBOX_TYPES,
     SANDBOX_TYPES_READ_ONLY,
     SANDBOX_USER_TYPES,
-    LAST_STATEMENT_ISSUE,
     LAST_STATEMENT_NOTICE,
     STATEMENT_DIRECTIVE,
     STATEMENT_RETRY_DIRECTIVE,
@@ -59,7 +58,6 @@ ROUND_MESSAGE_NAMES = (
     "STATEMENT_RETRY_DIRECTIVE",
     "STATEMENTS_REMAINING_LINE",
     "LAST_STATEMENT_NOTICE",
-    "LAST_STATEMENT_ISSUE",
     "PLAN_COMPLETED_HEADING",
     "PLAN_ROUND_HEADING",
     "STATEMENT_COMPLETED_HEADING",
@@ -241,10 +239,10 @@ class TestFamilyPromptContent:
         assert not re.search(r"^\s*return\b", prompt, re.MULTILINE)
 
     def test_fixed_directives_say_result_not_return(self) -> None:
-        constants = (STATEMENT_DIRECTIVE, STATEMENT_RETRY_DIRECTIVE, LAST_STATEMENT_NOTICE, LAST_STATEMENT_ISSUE)
+        constants = (STATEMENT_DIRECTIVE, STATEMENT_RETRY_DIRECTIVE, LAST_STATEMENT_NOTICE)
         for text in constants:
             assert "return" not in text
-        for text in (STATEMENT_DIRECTIVE, LAST_STATEMENT_NOTICE, LAST_STATEMENT_ISSUE):
+        for text in (STATEMENT_DIRECTIVE, LAST_STATEMENT_NOTICE):
             assert "__result__" in text
 
     def test_reactor_teaches_rounds_budget_and_last_result(self) -> None:
