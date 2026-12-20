@@ -76,10 +76,10 @@ from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
 from ..models.results.agents import PlanActAgentResult
-from ..exceptions import BlackboardParseError, ReplanningBudgetError
+from ..exceptions import ReplanningBudgetError
+from ..utils.script import parse_generation
 from ..utils.statements import (
     async_run_statement,
-    compile_statements,
     plan_batches,
     render_statements,
     run_statement,
@@ -361,11 +361,11 @@ class PlanActAgent(ToolStatementAgent):
         """Compile and check a plan: its statements, or numbered issue text on rejection."""
         # RULE: a parse error rejects the draft
         try:
-            statements, _ = compile_statements(
-                raw_text, self._sandbox, limit=None,
+            statements = parse_generation(
+                raw_text, self._sandbox,
                 start_ordinal=len(task.completed) + len(task.failed_statements),
             )
-        except BlackboardParseError as e:
+        except ValueError as e:
             return str(e)
 
         limit = self._tool_calls_limit

@@ -16,7 +16,6 @@ from ..constants.agents import (
     TRAILING_CODE_FENCE_PATTERN,
     UNSUPPORTED_EXPR_LABELS,
 )
-from ..exceptions import BlackboardParseError
 from ..models.agents.statement_models import Statement, Step
 from ..models.results.agents import ToolUsageRecord, ToolUsageReport
 
@@ -148,7 +147,7 @@ def reject_unsupported_forms(node: ast.expr) -> None:
     """
     for candidate in ast.walk(node):
         if isinstance(candidate, ast.Await):
-            raise BlackboardParseError(
+            raise ValueError(
                 "'await' is not available: "
                 f"{ast.unparse(candidate)!r} -- write the call as an ordinary "
                 "statement."
@@ -156,14 +155,14 @@ def reject_unsupported_forms(node: ast.expr) -> None:
 
         label = UNSUPPORTED_EXPR_LABELS.get(type(candidate))
         if label is not None:
-            raise BlackboardParseError(
+            raise ValueError(
                 f"{label} expressions are not supported: "
                 f"{ast.unparse(candidate)!r} -- rewrite as explicit "
                 "statements instead."
             )
 
         if isinstance(candidate, ast.Attribute) and DUNDER_ATTRIBUTE_PATTERN.fullmatch(candidate.attr):
-            raise BlackboardParseError(
+            raise ValueError(
                 f"dunder (double-underscore) attribute access is not permitted: "
                 f"{ast.unparse(candidate)!r}."
             )

@@ -4,7 +4,6 @@ import ast
 
 import pytest
 
-from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.constants.agents import ATTR_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
@@ -108,7 +107,7 @@ class TestCheckCallBindings:
 class TestRejectUnsupportedForms:
     @pytest.mark.parametrize("source", ["1 if a else 2", "f() if a else 2", "g(1 if a else 2)"])
     def test_every_conditional_expression_is_rejected(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expressions are not supported"):
+        with pytest.raises(ValueError, match="conditional expressions are not supported"):
             reject_unsupported_forms(ast.parse(source, mode="eval").body)
 
     def test_and_or_pass(self) -> None:

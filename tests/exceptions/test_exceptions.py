@@ -131,7 +131,7 @@ class TestBlackboardParseError:
             raise BlackboardParseError("boom")
 
     def test_chains_the_original_exception_via_cause(self) -> None:
-        with pytest.raises(BlackboardParseError) as exc_info:
+        with pytest.raises(ValueError) as exc_info:
             parse_statement("x = 1 / 0", Sandbox())
 
         assert isinstance(exc_info.value.__cause__, ZeroDivisionError)

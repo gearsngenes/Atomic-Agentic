@@ -15,7 +15,6 @@ from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import (
     AgentError,
-    BlackboardParseError,
     RegenerationBudgetError,
     ToolDefinitionError,
     ToolRegistrationError,
@@ -30,7 +29,8 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
-from atomic_agentic.utils.statements import check_statements, compile_statements, run_statement
+from atomic_agentic.utils.script import parse_first_statement
+from atomic_agentic.utils.statements import check_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, make_stub_tool_agent, multiply
@@ -1095,8 +1095,8 @@ class TestContextNamesAcrossDoors:
         assert list(task.context) == [COMP]
         assert task.context[COMP].value == "from-input"
 
-        statements, _ = compile_statements(f"answer = {DEC}", Sandbox(), limit=1)
-        issues = check_statements(statements, agent.sandbox, frozenset(task.context), frozenset())
+        statement, _ = parse_first_statement(f"answer = {DEC}", Sandbox())
+        issues = check_statements([statement], agent.sandbox, frozenset(task.context), frozenset())
         assert issues == []
 
     def test_input_alone_lands_on_the_stored_variable(self) -> None:
@@ -1266,12 +1266,12 @@ class TestSandboxArgument:
         first.sandbox.allow(None, accessors=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
-        statement = compile_statements(source, first.sandbox, limit=1)[0][0]
+        statement = parse_first_statement(source, first.sandbox)[0]
         failed = run_statement(statement, {}, first.sandbox.dispatch_tools)
         # 'ab' is a str, which has its own table entry: zfill is refused at run time either way
         assert failed.steps[-1].error is not None
-        with pytest.raises(BlackboardParseError):
-            compile_statements(source, second.sandbox, limit=1)
+        with pytest.raises(ValueError):
+            parse_first_statement(source, second.sandbox)
 
 
 class TestRejectDraft:

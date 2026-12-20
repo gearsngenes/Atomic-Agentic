@@ -36,7 +36,7 @@ from ..constants.prompts import (
     CODEACT_REWRITE_DIRECTIVE,
     DEFAULT_PRE_INVOKE,
 )
-from ..exceptions import BlackboardParseError, RewriteBudgetError
+from ..exceptions import RewriteBudgetError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
@@ -272,7 +272,7 @@ class CodeActAgent(ToolAgent):
                 tool_names=self._sandbox, context_names=task.context,
             )
             return source, rewrite_script(tree)
-        except BlackboardParseError as e:
+        except ValueError as e:
             return str(e)
         except RecursionError:
             return "the script is nested too deeply (a very long expression or a very deep structure); write it flatter."

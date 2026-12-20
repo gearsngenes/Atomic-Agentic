@@ -458,6 +458,14 @@ class TestReActLastRound:
 
 
 class TestReActVetAndBudget:
+    def test_a_value_error_from_the_parser_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make_react_agent([])
+        monkeypatch.setattr("atomic_agentic.agents.react.parse_first_statement", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
+        assert agent._vet("anything", new_task(agent)) == "rejected"
+        monkeypatch.setattr("atomic_agentic.agents.react.parse_first_statement", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        with pytest.raises(TypeError, match="bug"):
+            agent._vet("anything", new_task(agent))
+
     def test_statements_remaining(self) -> None:
         agent = make_react_agent([], statements_limit=3)
         task = new_task(agent)

@@ -5,7 +5,8 @@ Each round the model writes a statement in a fenced ``python`` block; only the
 first statement is used (later ones are dropped and logged, never
 regenerated). The agent vets it, runs it, commits it and shows the outcome next
 round (the statements completed so far, and the last statement's failure if it
-failed); the run ends when a ``__result__`` assignment runs. A cousin of ``PlanActAgent`` (one
+failed); the run ends when a ``__result__`` assignment runs, or with ``None`` when
+``statements_limit`` is spent first. A cousin of ``PlanActAgent`` (one
 generated plan, many statements) that shares the statement core
 (``utils/statements.py``), ``ToolAgent``'s ``_reject_draft`` and
 ``ToolStatementAgent``'s ``_commit``, collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
@@ -28,16 +29,15 @@ statement, the rest stay not run.
 
 Budget: ``statements_limit`` (default ``20``; ``None`` is unbounded) counts
 rounds. A statement that ran or failed costs one round; a regeneration is free.
-The last available statement must assign ``__result__`` (calls inside
-it allowed): anything else on the last round is rejected and regenerated, up to
-``regeneration_limit``, then raised. With ``statements_limit=None`` there is no
-forced ``__result__`` assignment and no exhaustion check.
+The last round carries a hint to assign ``__result__``, but it is not enforced: a
+run that spends its last round without one ends with ``None`` and a logged
+warning. ``__result__`` is an early stop, not a required end. With
+``statements_limit=None`` there is no cap.
 
-Failure: a draft that does not parse, check or fit the last-round rule costs a
-regeneration before anything runs. A statement that fails at run time is
-recorded and shown to the model next round; with no round left the run raises a
-``ToolAgentError`` chained from the failed step's error (so the only way to run
-out of rounds without an answer is the last ``__result__`` assignment failing).
+Failure: a draft that does not parse or check costs a regeneration before
+anything runs. A statement that fails at run time is recorded and shown to the
+model next round; if it was the last round the run ends with ``None`` (the
+failure stays on the record).
 
 Sync and async: ``act`` runs the statement natively on the caller's thread
 (``run_statement``); ``async_act`` awaits ``async_run_statement``. Nothing else
@@ -56,7 +56,6 @@ from ..a2a import A2AClientHub
 from ..constants.agents import SCRIPT_RESULT_NAME
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
-    LAST_STATEMENT_ISSUE,
     LAST_STATEMENT_NOTICE,
     NOTHING_COMPLETED,
     REACTOR_PROMPT,
@@ -67,7 +66,7 @@ from ..constants.prompts import (
     STATEMENT_RETRY_DIRECTIVE,
     STATEMENTS_REMAINING_LINE,
 )
-from ..exceptions import BlackboardParseError, ToolAgentError
+from ..utils.script import parse_first_statement
 from ..invokables import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
@@ -76,9 +75,7 @@ from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import ReActTask
 from ..utils.statements import (
     async_run_statement,
-    compile_statements,
     render_statement_failure,
-    render_statements,
     run_statement,
 )
 
@@ -273,20 +270,15 @@ class ReActAgent(ToolStatementAgent):
         """Compile and check one statement: it, or issue text on rejection."""
         # RULE: a parse error rejects the draft
         try:
-            statements, dropped = compile_statements(
-                raw_text, self._sandbox, limit=1, start_ordinal=task.statements_used,
+            statement, dropped = parse_first_statement(
+                raw_text, self._sandbox, ordinal=task.statements_used,
             )
-        except BlackboardParseError as e:
+        except ValueError as e:
             return str(e)
-        statement = statements[0]
         if dropped:
             logger.debug(
                 f"ReActAgent.{self.name}: ignored {dropped} statement(s) after the first"
             )
-
-        # RULE: the last available statement must assign __result__
-        if self._statements_remaining(task) == 1 and statement.target != SCRIPT_RESULT_NAME:
-            return LAST_STATEMENT_ISSUE
 
         # RULE: unknown names, bad bindings and readonly writes reject the draft
         return self._issues([statement], task) or statement
@@ -307,10 +299,7 @@ class ReActAgent(ToolStatementAgent):
         task.statement = None  # STATE
 
         failed = self._commit(task, [statement])
-        if failed:
-            self._recover(task, failed)
-        elif statement.target == SCRIPT_RESULT_NAME:
-            self._conclude(task, statement)
+        self._conclude(task, statement, failed)
         return task
 
     async def async_act(self, task: ReActTask) -> ReActTask:
@@ -321,27 +310,31 @@ class ReActAgent(ToolStatementAgent):
         task.statement = None  # STATE
 
         failed = self._commit(task, [statement])
-        if failed:
-            self._recover(task, failed)
-        elif statement.target == SCRIPT_RESULT_NAME:
-            self._conclude(task, statement)
+        self._conclude(task, statement, failed)
         return task
 
-    def _recover(self, task: ReActTask, failed: list[Statement]) -> None:
-        """The statement failed: show it next round, or raise if no round is left."""
+    def _conclude(self, task: ReActTask, statement: Statement, failed: list[Statement]) -> None:
+        """
+        The round's outcome: a successful ``__result__`` assignment finishes with
+        its value; with no round left the run finishes with ``None``; otherwise
+        the loop thinks again.
+
+        1. ``task.round_failures`` = the statement when it failed (shown next round).
+        2. A successful ``__result__`` assignment: finish with its value.
+        3. No round left: log a warning, finish with ``None``.
+        """
         task.round_failures = list(failed)  # STATE
-        # RULE: no rounds left -> raise, chained from the failed step's error
-        if self._statements_remaining(task) == 0:
-            error = next(s for s in failed[0].steps if s.status == "failed").error
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: statement failed and no "
-                f"statements remain (statements_limit={self._statements_limit}): "
-                f"{render_statements(failed)}"
-            ) from error
-        # NEXT: think plans again and shows round_failures
+        if not failed and statement.target == SCRIPT_RESULT_NAME:
+            self._finish(task, statement.value)
+        elif self._statements_remaining(task) == 0:
+            logger.warning(
+                f"ReActAgent.{self.name}: reached statements_limit="
+                f"{self._statements_limit} without a __result__; returning None."
+            )
+            self._finish(task)
+        # NEXT: otherwise think plans again and shows round_failures
 
-    def _conclude(self, task: ReActTask, statement: Statement) -> None:
-        """A ``__result__`` assignment ran: its value is the response."""
-        task.generated_response = statement.value  # STATE
+    def _finish(self, task: ReActTask, value: Any = None) -> None:
+        """Set the response (``None`` when no ``__result__`` was assigned) and complete the task."""
+        task.generated_response = value  # STATE
         task.complete = True  # STATE
-

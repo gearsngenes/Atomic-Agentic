@@ -17,7 +17,7 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
 )
 from ..constants.prompts import SANDBOX_REFUSAL
-from ..exceptions import BlackboardParseError, ToolRegistrationError
+from ..exceptions import ToolRegistrationError
 from ..models.agents.statement_models import Statement, Step
 from .agents import (
     evaluate_expr,
@@ -97,7 +97,7 @@ def _process_call_args(
                 try:
                     evaluate_expr(inner, {})
                 except Exception as e:
-                    raise BlackboardParseError(
+                    raise ValueError(
                         "* unpack is a constant expression that failed to "
                         f"evaluate: {e!r}"
                     ) from e
@@ -113,7 +113,7 @@ def _process_call_args(
             try:
                 evaluate_expr(processed, {})
             except Exception as e:
-                raise BlackboardParseError(
+                raise ValueError(
                     "positional argument is a constant expression that "
                     f"failed to evaluate: {e!r}"
                 ) from e
@@ -128,7 +128,7 @@ def _process_call_args(
         )
         if kw.arg is None:
             if seen_unpack:
-                raise BlackboardParseError(
+                raise ValueError(
                     "at most one ** unpack is supported per call."
                 )
             seen_unpack = True
@@ -141,7 +141,7 @@ def _process_call_args(
             try:
                 evaluate_expr(processed_value, {})
             except Exception as e:
-                raise BlackboardParseError(
+                raise ValueError(
                     f"argument {key!r} is a constant expression that failed "
                     f"to evaluate: {e!r}"
                 ) from e
@@ -181,14 +181,14 @@ def _build_call_step(
     if isinstance(call_node.func, ast.Attribute):
         method_name = call_node.func.attr
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(method_name):
-            raise BlackboardParseError(
+            raise ValueError(
                 f"dunder (double-underscore) attribute access is not permitted: "
                 f"{ast.unparse(call_node.func)!r}."
             )
         # A name known to any type or to the unknown-type box passes; which
         # type it is allowed on is the run-time gate's check.
         if not attr_name_possible(method_name, sandbox):
-            raise BlackboardParseError(
+            raise ValueError(
                 f"method {method_name!r} is {SANDBOX_REFUSAL}: "
                 f"{ast.unparse(call_node.func)!r}."
             )
@@ -206,7 +206,7 @@ def _build_call_step(
             try:
                 evaluate_expr(obj_expr, {})
             except Exception as e:
-                raise BlackboardParseError(
+                raise ValueError(
                     "attribute/method call's object expression is a constant "
                     f"expression that failed to evaluate: {e!r}"
                 ) from e
@@ -231,7 +231,7 @@ def _build_call_step(
     reject_unsupported_forms(call_node.func)
     tool_name = ast.unparse(call_node.func)
     if tool_name in RESERVED_SCRIPT_NAMES:
-        raise BlackboardParseError(
+        raise ValueError(
             f"{tool_name!r} is reserved by the framework and cannot be called."
         )
     positional, keyword = _process_call_args(
@@ -274,7 +274,7 @@ def _build_read_step(
     """
     attr = attr_node.attr
     if not attr_name_possible(attr, sandbox):
-        raise BlackboardParseError(
+        raise ValueError(
             f"attribute {attr!r} is {SANDBOX_REFUSAL}: {ast.unparse(attr_node)!r}."
         )
     obj_expr = _hoist_calls(
@@ -285,7 +285,7 @@ def _build_read_step(
         try:
             evaluate_expr(obj_expr, {})
         except Exception as e:
-            raise BlackboardParseError(
+            raise ValueError(
                 "attribute read's object expression is a constant expression "
                 f"that failed to evaluate: {e!r}"
             ) from e
@@ -303,7 +303,7 @@ def _reject_await(node: ast.expr) -> None:
     call's own argument expressions). Keeps wording identical across both
     sites rather than risking drift between two independent raises.
     """
-    raise BlackboardParseError(
+    raise ValueError(
         "'await' is not available: "
         f"{ast.unparse(node)!r} -- write the call as an ordinary statement."
     )
@@ -428,22 +428,22 @@ def parse_statement(
     with ``SUB_NAME_PREFIX`` anywhere in the statement is rejected: those are
     the parser's scratch names.
 
-    Raises ``BlackboardParseError`` for every rejection category (always via
+    Raises ``ValueError`` for every rejection category (always via
     ``raise ... from e`` where an underlying exception exists) -- never
     silently repaired, never returned as an issues list.
     """
     try:
         tree = ast.parse(source, mode="exec")
     except SyntaxError as e:
-        raise BlackboardParseError(str(e)) from e
+        raise ValueError(str(e)) from e
 
     if len(tree.body) != 1:
-        raise BlackboardParseError(f"expected exactly one statement; got {len(tree.body)}.")
+        raise ValueError(f"expected exactly one statement; got {len(tree.body)}.")
 
     stmt = tree.body[0]
     for node in ast.walk(stmt):
         if isinstance(node, ast.Name) and node.id.startswith(SUB_NAME_PREFIX):
-            raise BlackboardParseError(
+            raise ValueError(
                 f"names starting with {SUB_NAME_PREFIX!r} are used internally by "
                 f"the parser; choose another name: {node.id!r}."
             )
@@ -465,13 +465,13 @@ def parse_statement(
             try:
                 evaluate_expr(processed, {})
             except Exception as e:
-                raise BlackboardParseError(
+                raise ValueError(
                     f"{what} is a constant that failed to evaluate: {e!r}"
                 ) from e
         return Step(kind="eval", args=(processed,))
 
     if isinstance(stmt, ast.Return):
-        raise BlackboardParseError(
+        raise ValueError(
             "`return` is not available: end the work with "
             "`__result__ = <expression>` as your last statement."
         )
@@ -494,29 +494,29 @@ def parse_statement(
     # isinstance, not a looser check -- ast.AugAssign ("x += 1") is a
     # distinct node type and never satisfies this, rejecting it for free.
     if not isinstance(stmt, ast.Assign):
-        raise BlackboardParseError(
+        raise ValueError(
             "expected an assignment (`x = ...`) or a bare call; "
             f"got {type(stmt).__name__}."
         )
 
     if len(stmt.targets) != 1:
-        raise BlackboardParseError("chained assignment (multiple targets) is not supported.")
+        raise ValueError("chained assignment (multiple targets) is not supported.")
 
     target = stmt.targets[0]
     if not isinstance(target, ast.Name):
-        raise BlackboardParseError(
+        raise ValueError(
             "the assignment target must be a single bare identifier; got "
             f"{type(target).__name__}."
         )
 
     identifier = target.id
     if identifier.startswith(TASK_RESULT_PREFIX):
-        raise BlackboardParseError(
+        raise ValueError(
             f"identifier {identifier!r} is reserved: `task_result_N` names are "
             "earlier runs' results and are read-only; choose another name."
         )
     if identifier != SCRIPT_RESULT_NAME and is_script_reserved_name(identifier):
-        raise BlackboardParseError(
+        raise ValueError(
             f"identifier {identifier!r} is reserved: a framework or builtin name "
             "cannot be assigned; choose another name."
         )
@@ -538,7 +538,7 @@ def parse_statement(
 
 
 def _compile_gate(nodes: list[ast.stmt]) -> None:
-    """Compile ``nodes`` inside a function body, raising ``BlackboardParseError``
+    """Compile ``nodes`` inside a function body, raising ``ValueError``
     on what the statement-level checks cannot catch (a duplicate keyword
     argument, assignment to ``__debug__``)."""
     shell = ast.parse("def _script():\n    pass")
@@ -546,7 +546,7 @@ def _compile_gate(nodes: list[ast.stmt]) -> None:
     try:
         compile(shell, "<generation>", "exec")
     except SyntaxError as e:
-        raise BlackboardParseError(f"line {e.lineno}: {e.msg}") from e
+        raise ValueError(f"line {e.lineno}: {e.msg}") from e
 
 
 def parse_first_statement(
@@ -554,7 +554,7 @@ def parse_first_statement(
 ) -> tuple[Statement, int]:
     """
     Parse one generation into the ``Statement`` of its FIRST statement, for
-    the sandbox ``sandbox``. Raises ``BlackboardParseError`` for every rejection.
+    the sandbox ``sandbox``. Raises ``ValueError`` for every rejection.
 
     Returns ``(statement, dropped)``: ``dropped`` is how many later statements
     were ignored.
@@ -569,7 +569,7 @@ def parse_first_statement(
     try:
         tree = ast.parse(text, mode="exec")
     except SyntaxError as e:
-        raise BlackboardParseError(str(e)) from e
+        raise ValueError(str(e)) from e
 
     body = list(tree.body)
     while (
@@ -580,7 +580,7 @@ def parse_first_statement(
     ):
         body.pop(0)
     if not body:
-        raise BlackboardParseError(
+        raise ValueError(
             "no statement found in the reply; reply with one ```python block."
         )
 
@@ -688,7 +688,7 @@ def parse_generation(
     overwrite the first.
 
     Per-statement errors are collected, not fail-fast: one
-    ``BlackboardParseError`` carries every error, one per line, as
+    ``ValueError`` carries every error, one per line, as
     ``line N: ...`` (line numbers relative to the code after fence removal).
     A genuine ``ast.parse`` syntax error is fatal and reported alone. When no
     statement error was found, the consumed statements are compiled inside a
@@ -711,7 +711,7 @@ def parse_generation(
     try:
         tree = ast.parse(text, mode="exec")
     except SyntaxError as e:
-        raise BlackboardParseError(str(e)) from e
+        raise ValueError(str(e)) from e
 
     errors: list[str] = []
     consumed: list[ast.stmt] = []
@@ -740,7 +740,7 @@ def parse_generation(
                 ordinal=start_ordinal + len(statements),
                 start_index=hoist_index,
             )
-        except BlackboardParseError as e:
+        except ValueError as e:
             errors.append(f"line {node.lineno}: {e}")
             continue
 
@@ -753,11 +753,11 @@ def parse_generation(
     if not errors:
         try:
             _compile_gate(consumed)
-        except BlackboardParseError as e:
+        except ValueError as e:
             errors.append(str(e))
 
     if errors:
-        raise BlackboardParseError("\n".join(errors))
+        raise ValueError("\n".join(errors))
 
     return statements
 

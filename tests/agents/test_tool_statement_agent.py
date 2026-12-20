@@ -13,7 +13,8 @@ from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
 from atomic_agentic.exceptions import AgentInvocationError
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.utils.statements import compile_statements, run_statement
+from atomic_agentic.utils.script import parse_first_statement
+from atomic_agentic.utils.statements import run_statement
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolStatementAgent, add, make_stub_tool_statement_agent
@@ -32,7 +33,7 @@ def _new_task(agent: ToolAgent, prompt: str = "next", **extra_inputs: Any) -> An
 
 def _statement(source: str, agent: ToolAgent) -> Any:
     """Compile one statement and run it against the agent's own tools."""
-    statement = compile_statements(source, Sandbox(), limit=1)[0][0]
+    statement = parse_first_statement(source, Sandbox())[0]
     return run_statement(statement, {}, agent.sandbox.dispatch_tools)
 
 

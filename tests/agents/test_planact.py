@@ -27,7 +27,8 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
-from atomic_agentic.utils.statements import compile_statements, run_statement
+from atomic_agentic.utils.script import parse_generation
+from atomic_agentic.utils.statements import run_statement
 
 from .conftest import FakeLLMEngine, make_planact_agent
 
@@ -55,7 +56,7 @@ def sources(batches: list[list[Statement]]) -> list[list[str]]:
 
 
 def run(agent: PlanActAgent, source: str) -> list[Statement]:
-    statements, _ = compile_statements(source, Sandbox(), limit=None)
+    statements = parse_generation(source, Sandbox())
     return [run_statement(s, {}, agent.sandbox.dispatch_tools) for s in statements]
 
 
@@ -1056,6 +1057,14 @@ class TestPlanActPostInvokeRouting:
 # Lifecycle steps: _vet / _commit / _recover / _conclude
 # --------------------------------------------------------------------------- #
 class TestPlanActVet:
+    def test_a_value_error_from_the_parser_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make_planact_agent([])
+        monkeypatch.setattr("atomic_agentic.agents.planact.parse_generation", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
+        assert agent._vet("anything", new_task(agent)) == "rejected"
+        monkeypatch.setattr("atomic_agentic.agents.planact.parse_generation", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        with pytest.raises(TypeError, match="bug"):
+            agent._vet("anything", new_task(agent))
+
     def test_parse_error_returns_the_error_text(self) -> None:
         agent = make_planact_agent([])
         outcome = agent._vet("x = (", new_task(agent))

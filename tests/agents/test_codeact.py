@@ -171,6 +171,17 @@ class TestThink:
         assert "# FAILED SCRIPT" not in str(caught.value)
 
 
+class TestVet:
+    def test_a_value_error_from_the_vetter_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make("__result__ = 1")
+        task = agent.create_task({"prompt": "go"})
+        monkeypatch.setattr("atomic_agentic.agents.codeact.vet_script", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
+        assert agent._vet("anything", task) == "rejected"
+        monkeypatch.setattr("atomic_agentic.agents.codeact.vet_script", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        with pytest.raises(TypeError, match="bug"):
+            agent._vet("anything", task)
+
+
 class TestAct:
     @pytest.mark.parametrize("mode", MODES)
     def test_the_answer_is_dunder_result(self, mode: str) -> None:
