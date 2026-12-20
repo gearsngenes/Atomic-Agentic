@@ -10,7 +10,7 @@ from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
-from atomic_agentic.exceptions import AgentInvocationError, ToolAgentError
+from atomic_agentic.exceptions import AgentInvocationError
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.utils.statements import compile_statements, run_statement
@@ -103,43 +103,6 @@ class TestSeedTask:
 
         assert task.context["task_result_0"].value == "earlier"
         assert task.context["task_result_0"].readonly is True
-
-
-class TestExhaustionDetail:
-    def test_empty_with_no_round_failures(self) -> None:
-        agent = make_stub_tool_statement_agent()
-
-        assert agent._exhaustion_detail(_new_task(agent)) == ""
-
-    def test_renders_the_round_failures(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
-        task = _new_task(agent)
-        task.round_failures.append(_statement("x = add(1, 'a', 3)", agent))
-
-        detail = agent._exhaustion_detail(task)
-
-        assert detail.startswith("Failures this round:\n")
-        assert "x = add(1, 'a', 3)" in detail
-
-    def test_the_exhaustion_message_ends_with_the_detail_after_the_feedback(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add], regeneration_limit=0)
-        task = _new_task(agent)
-        task.round_failures.append(_statement("x = add(1, 'a', 3)", agent))
-
-        with pytest.raises(ToolAgentError) as caught:
-            agent._reject_draft(task, "d", "issue", 0)
-
-        message = str(caught.value)
-        assert "Last feedback: issue\n\nFailures this round:\n" in message
-        assert "x = add(1, 'a', 3)" in message.split("Failures this round:\n", 1)[1]
-
-    def test_no_failures_leaves_the_message_at_the_feedback(self) -> None:
-        agent = make_stub_tool_statement_agent(regeneration_limit=0)
-
-        with pytest.raises(ToolAgentError) as caught:
-            agent._reject_draft(_new_task(agent), "d", "issue", 0)
-
-        assert str(caught.value).endswith("Last feedback: issue")
 
 
 class TestCommit:

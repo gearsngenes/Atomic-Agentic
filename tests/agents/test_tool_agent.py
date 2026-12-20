@@ -16,7 +16,7 @@ from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import (
     AgentError,
     BlackboardParseError,
-    ToolAgentError,
+    RegenerationBudgetError,
     ToolDefinitionError,
     ToolRegistrationError,
 )
@@ -143,9 +143,9 @@ class TestToolAgentConstruction:
     def test_regeneration_limit_defaults_to_five(self) -> None:
         assert make_stub_tool_agent().regeneration_limit == 5
 
-    @pytest.mark.parametrize("value", [-1, "1", 1.5])
-    def test_regeneration_limit_rejects_negative_or_non_int(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="regeneration_limit"):
+    @pytest.mark.parametrize(("value", "error"), [(-1, ValueError), ("1", TypeError), (1.5, TypeError), (True, TypeError)])
+    def test_regeneration_limit_rejects_negative_or_non_int(self, value: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="regeneration_limit"):
             make_stub_tool_agent(regeneration_limit=value)
 
     def test_regeneration_limit_is_read_only(self) -> None:
@@ -1300,26 +1300,27 @@ class TestRejectDraft:
         task = _new_task(agent)
 
         agent._reject_draft(task, "d", "issue", 1)  # still within the budget
-        with pytest.raises(ToolAgentError, match=r"regeneration budget exhausted after 3 attempt\(s\).*issue"):
+        with pytest.raises(RegenerationBudgetError, match=r"failed after 2 regeneration\(s\).*issue") as caught:
             agent._reject_draft(task, "d", "issue", 2)
 
+        assert caught.value.limit == 2
         assert task.regenerations_used == 1
 
     def test_zero_limit_raises_on_the_first_rejection(self) -> None:
         agent = make_stub_tool_agent(regeneration_limit=0)
 
-        with pytest.raises(ToolAgentError, match="exhausted after 1 attempt"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 0 regeneration") as caught:
             agent._reject_draft(_new_task(agent), "d", "issue", 0)
 
-    def test_the_default_exhaustion_detail_is_empty(self) -> None:
+        assert caught.value.limit == 0
+
+    def test_the_message_is_the_headline_and_the_feedback(self) -> None:
         agent = make_stub_tool_agent(regeneration_limit=0)
 
-        assert agent._exhaustion_detail(_new_task(agent)) == ""
-        with pytest.raises(ToolAgentError) as caught:
+        with pytest.raises(RegenerationBudgetError) as caught:
             agent._reject_draft(_new_task(agent), "d", "issue", 0)
 
-        assert str(caught.value).endswith("Last feedback: issue")
-        assert "Failures this round" not in str(caught.value)
+        assert str(caught.value).endswith("failed after 0 regeneration(s). Last feedback: issue")
 
 
 class _RecordingStub(StubToolAgent):

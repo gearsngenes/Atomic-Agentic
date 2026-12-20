@@ -36,7 +36,7 @@ from ..constants.prompts import (
     CODEACT_REWRITE_DIRECTIVE,
     DEFAULT_PRE_INVOKE,
 )
-from ..exceptions import BlackboardParseError, ToolAgentError
+from ..exceptions import BlackboardParseError, RewriteBudgetError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
@@ -131,10 +131,15 @@ class CodeActAgent(ToolAgent):
 
     @rewrite_limit.setter
     def rewrite_limit(self, value: int) -> None:
-        if type(value) is not int or value < 0:
-            raise ToolAgentError(
+        if type(value) is not int:
+            raise TypeError(
                 f"{type(self).__name__}.{self.name}: rewrite_limit must be an "
-                f"int >= 0; got {value!r}."
+                f"int; got {value!r}."
+            )
+        if value < 0:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: rewrite_limit must be "
+                f">= 0; got {value!r}."
             )
         self._rewrite_limit = value
 
@@ -145,11 +150,16 @@ class CodeActAgent(ToolAgent):
 
     @timeout.setter
     def timeout(self, value: Optional[float]) -> None:
-        # "not value > 0" also refuses NaN
-        if value is not None and (type(value) not in (int, float) or not value > 0):
-            raise ToolAgentError(
+        if value is not None and type(value) not in (int, float):
+            raise TypeError(
                 f"{type(self).__name__}.{self.name}: timeout must be None or a "
-                f"number > 0; got {value!r}."
+                f"number; got {value!r}."
+            )
+        # "not value > 0" also refuses NaN
+        if value is not None and not value > 0:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: timeout must be > 0; "
+                f"got {value!r}."
             )
         self._timeout = value
 
@@ -160,10 +170,15 @@ class CodeActAgent(ToolAgent):
 
     @stdout_hint_limit.setter
     def stdout_hint_limit(self, value: Optional[int]) -> None:
-        if value is not None and (type(value) is not int or value < 0):
-            raise ToolAgentError(
+        if value is not None and type(value) is not int:
+            raise TypeError(
                 f"{type(self).__name__}.{self.name}: stdout_hint_limit must be "
-                f"None or an int >= 0; got {value!r}."
+                f"None or an int; got {value!r}."
+            )
+        if value is not None and value < 0:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: stdout_hint_limit must be "
+                f">= 0; got {value!r}."
             )
         self._stdout_hint_limit = value
 
@@ -188,10 +203,6 @@ class CodeActAgent(ToolAgent):
     def _render_directive(self, task: CodeActTask) -> str:
         """Ask for a script, or for a new one after a failed run."""
         return CODEACT_REWRITE_DIRECTIVE if task.attempts else CODEACT_DIRECTIVE
-
-    def _exhaustion_detail(self, task: CodeActTask) -> str:
-        """The failed run being rewritten, for the budget-exhausted error."""
-        return self._render_steps(task)
 
     # ------------------------------------------------------------------ #
     # Think: draft one script
@@ -347,10 +358,10 @@ class CodeActAgent(ToolAgent):
         if task.rewrites_used < self._rewrite_limit:
             return
         attempt = task.attempts[-1]
-        raise ToolAgentError(
-            f"{type(self).__name__}.{self.name}: script failed and no rewrite is "
-            f"available (rewrite_limit={self._rewrite_limit}):\n\n"
-            f"{render_script_failure(attempt, self._stdout_hint_limit)}"
+        raise RewriteBudgetError(
+            f"{type(self).__name__}.{self.name}: failed after "
+            f"{self._rewrite_limit} rewrite(s).",
+            limit=self._rewrite_limit,
         ) from attempt.error
 
     # ------------------------------------------------------------------ #

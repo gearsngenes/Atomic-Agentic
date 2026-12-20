@@ -5,8 +5,7 @@ Owns the surface that ``PlanActAgent``, ``ReActAgent`` and ``CodeActAgent`` shar
 registry and level settings (a ``Sandbox`` on ``agent.sandbox``), the optional user-defined
 ``instructions``, the one execution knob common to every grammar
 (``regeneration_limit``; each family owns its own budget), the
-lifecycle helper every family uses (``_reject_draft``, with the
-``_exhaustion_detail`` hook a family overrides to show its failure state), the
+lifecycle helper every family uses (``_reject_draft``), the
 sandbox rendering, and the context-native task frame. The statement family
 (``PlanActAgent``, ``ReActAgent``) has its own ancestor,
 ``ToolStatementAgent``, which owns what is specific to Python-style
@@ -45,7 +44,7 @@ from .base import Agent
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import WorkingVariable
 from ..models.agents.tasks import AgentTask, ToolAgentTask
-from ..exceptions import AgentInvocationError, ToolAgentError
+from ..exceptions import AgentInvocationError, RegenerationBudgetError
 from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -88,8 +87,8 @@ class ToolAgent(Agent, ABC):
     - ``regeneration_limit`` and ``trace_tool_calls`` (the usage-report switch),
       the shared knobs, and the shared lifecycle
       helper ``_reject_draft`` (count a rejected draft, queue the family's
-      ``_REJECTION_NOTICE`` as feedback, raise once the budget is spent, with
-      the family's ``_exhaustion_detail`` appended to that error; ``""`` here).
+      ``_REJECTION_NOTICE`` as feedback, raise ``RegenerationBudgetError`` once
+      the budget is spent).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
       names), then the context-name checks (no tool id, no reserved name).
@@ -215,10 +214,15 @@ class ToolAgent(Agent, ABC):
 
         self.sandbox = sandbox if isinstance(sandbox, Sandbox) else Sandbox(sandbox, is_codeact=self._IS_CODEACT)
 
-        if type(regeneration_limit) is not int or regeneration_limit < 0:
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: regeneration_limit must "
-                f"be an int >= 0; got {regeneration_limit!r}."
+        if type(regeneration_limit) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.{self.name}: regeneration_limit must be "
+                f"an int; got {regeneration_limit!r}."
+            )
+        if regeneration_limit < 0:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: regeneration_limit must be "
+                f">= 0; got {regeneration_limit!r}."
             )
         self._regeneration_limit = regeneration_limit
         self.trace_tool_calls = trace_tool_calls
@@ -241,7 +245,7 @@ class ToolAgent(Agent, ABC):
     @trace_tool_calls.setter
     def trace_tool_calls(self, value: bool) -> None:
         if type(value) is not bool:
-            raise ToolAgentError(
+            raise TypeError(
                 f"{type(self).__name__}.{self.name}: trace_tool_calls must be a "
                 f"bool; got {value!r}."
             )
@@ -330,12 +334,11 @@ class ToolAgent(Agent, ABC):
         """
         # RULE: the regeneration budget is spent -> raise
         if rejections >= self._regeneration_limit:
-            detail = self._exhaustion_detail(task)
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: regeneration budget "
-                f"exhausted after {rejections + 1} attempt(s). "
-                f"Last feedback: {issues}"
-                + (f"\n\n{detail}" if detail else "")
+            raise RegenerationBudgetError(
+                f"{type(self).__name__}.{self.name}: failed after "
+                f"{self._regeneration_limit} regeneration(s). "
+                f"Last feedback: {issues}",
+                limit=self._regeneration_limit,
             )
         task.regenerations_used += 1  # STATE
         # STATE: the pair joins the frame; the next render sends it
@@ -343,11 +346,6 @@ class ToolAgent(Agent, ABC):
             {"role": "assistant", "content": raw_output if raw_output.strip() else EMPTY_MESSAGE},
             {"role": "user", "content": self._REJECTION_NOTICE.format(issues=issues)},
         ])
-
-    def _exhaustion_detail(self, task: ToolAgentTask) -> str:
-        """Extra text for the budget-exhausted error of ``_reject_draft``; ``""``
-        here. A family with failure state to show overrides it."""
-        return ""
 
     def render_turn(self, turn: AgentRecord, **kwargs: Any) -> list[dict[str, str]]:
         """

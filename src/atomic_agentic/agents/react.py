@@ -155,10 +155,15 @@ class ReActAgent(ToolStatementAgent):
 
     @statements_limit.setter
     def statements_limit(self, value: Optional[int]) -> None:
-        if value is not None and (type(value) is not int or value < 1):
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: statements_limit "
-                f"must be None or an int >= 1; got {value!r}."
+        if value is not None and type(value) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.{self.name}: statements_limit must be "
+                f"None or an int; got {value!r}."
+            )
+        if value is not None and value < 1:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: statements_limit must be "
+                f">= 1; got {value!r}."
             )
         self._statements_limit = value
 

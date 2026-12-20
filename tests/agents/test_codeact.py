@@ -11,7 +11,12 @@ from typing import Any
 import pytest
 
 from atomic_agentic.agents import CodeActAgent, PlanActAgent
-from atomic_agentic.exceptions import AgentInvocationError, ScriptTimeoutError, ToolAgentError
+from atomic_agentic.exceptions import (
+    AgentInvocationError,
+    RegenerationBudgetError,
+    RewriteBudgetError,
+    ScriptTimeoutError,
+)
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.models.agents.records import CodeActAgentRecord
 from atomic_agentic.agents.sandbox import Sandbox
@@ -88,18 +93,22 @@ class TestSurface:
         assert make(tools=box).sandbox is box
 
     @pytest.mark.parametrize(
-        ("setting", "value"),
+        ("setting", "value", "error"),
         [
-            ("rewrite_limit", -1), ("rewrite_limit", 1.0), ("rewrite_limit", None),
-            ("timeout", 0), ("timeout", -1), ("timeout", True), ("timeout", math.nan),
-            ("stdout_hint_limit", -1), ("stdout_hint_limit", 1.5),
-            ("trace_tool_calls", 1), ("trace_tool_calls", None),
+            ("rewrite_limit", -1, ValueError), ("rewrite_limit", 1.0, TypeError),
+            ("rewrite_limit", None, TypeError),
+            ("timeout", 0, ValueError), ("timeout", -1, ValueError),
+            ("timeout", True, TypeError), ("timeout", math.nan, ValueError),
+            ("stdout_hint_limit", -1, ValueError), ("stdout_hint_limit", 1.5, TypeError),
+            ("trace_tool_calls", 1, TypeError), ("trace_tool_calls", None, TypeError),
         ],
     )
-    def test_a_bad_setting_raises_at_construction_and_on_assignment(self, setting: str, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match=setting):
+    def test_a_bad_setting_raises_at_construction_and_on_assignment(
+        self, setting: str, value: Any, error: type[Exception]
+    ) -> None:
+        with pytest.raises(error, match=setting):
             make(**{setting: value})
-        with pytest.raises(ToolAgentError, match=setting):
+        with pytest.raises(error, match=setting):
             setattr(make(), setting, value)
 
     def test_to_dict_reports_the_settings(self) -> None:
@@ -148,14 +157,18 @@ class TestThink:
     def test_the_regeneration_budget_raises(self) -> None:
         agent = make("import os", "import os", regeneration_limit=1)
 
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 1 regeneration") as caught:
             agent.invoke({"prompt": "go"})
 
-    def test_exhaustion_in_a_rewrite_round_shows_the_failed_run(self) -> None:
+        assert caught.value.limit == 1
+
+    def test_exhaustion_in_a_rewrite_round_raises_the_regeneration_budget_error(self) -> None:
         agent = make("price_of('muffin')", "import os", rewrite_limit=1, regeneration_limit=0)
 
-        with pytest.raises(ToolAgentError, match="# FAILED SCRIPT"):
+        with pytest.raises(RegenerationBudgetError, match="Last feedback:") as caught:
             agent.invoke({"prompt": "go"})
+
+        assert "# FAILED SCRIPT" not in str(caught.value)
 
 
 class TestAct:
@@ -197,14 +210,15 @@ class TestAct:
     def test_spent_rewrites_raise_chained_and_record_nothing(self, mode: str) -> None:
         agent = make("price_of('muffin')")
 
-        with pytest.raises(ToolAgentError, match="no rewrite is available") as caught:
+        with pytest.raises(RewriteBudgetError, match=r"failed after 0 rewrite\(s\)") as caught:
             run(agent, mode)
 
+        assert caught.value.limit == 0
         assert caught.value.__cause__ is not None
         assert len(agent.get_conversation().records) == 0
 
     def test_a_timeout_fails_the_run(self) -> None:
-        with pytest.raises(ToolAgentError) as caught:
+        with pytest.raises(RewriteBudgetError) as caught:
             make("while True:\n    pass", timeout=0.2).invoke({"prompt": "go"})
 
         assert isinstance(caught.value.__cause__, ScriptTimeoutError)
@@ -400,7 +414,7 @@ try:
 except OSError as e:
     __result__ = e.errno
 """
-        with pytest.raises(ToolAgentError, match="FileNotFoundError"):
+        with pytest.raises(RegenerationBudgetError, match="FileNotFoundError"):
             run(make(script, regeneration_limit=0), "sync")
         agent = make(script, tools=Sandbox(is_codeact=True, builtin_level="file"))
 

@@ -18,7 +18,7 @@ import pytest
 
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
-from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
+from atomic_agentic.exceptions import RegenerationBudgetError, ToolAgentError, ToolInvocationError
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
@@ -75,9 +75,12 @@ class TestReActConstruction:
     def test_statements_limit_accepts_none_and_positive_int(self, value: int | None) -> None:
         assert make_react_agent([], statements_limit=value).statements_limit == value
 
-    @pytest.mark.parametrize("value", [0, -1, "2", True, 1.5])
-    def test_statements_limit_rejects_everything_else(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="statements_limit must be None or an int >= 1"):
+    @pytest.mark.parametrize(
+        ("value", "error"),
+        [(0, ValueError), (-1, ValueError), ("2", TypeError), (True, TypeError), (1.5, TypeError)],
+    )
+    def test_statements_limit_rejects_everything_else(self, value: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="statements_limit"):
             make_react_agent([], statements_limit=value)
 
     def test_statements_limit_setter_validates_after_construction(self) -> None:
@@ -86,7 +89,7 @@ class TestReActConstruction:
         assert agent.statements_limit == 7
         agent.statements_limit = None
         assert agent.statements_limit is None
-        with pytest.raises(ToolAgentError, match="statements_limit"):
+        with pytest.raises(ValueError, match="statements_limit"):
             agent.statements_limit = 0
 
     def test_limits_forwarded(self) -> None:
@@ -299,8 +302,9 @@ class TestReActGenerationRetry:
 
     def test_budget_exhausted_raises(self) -> None:
         agent = make_react_agent(["__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 0 regeneration") as caught:
             agent.invoke({"prompt": "run"})
+        assert caught.value.limit == 0
 
     def test_regeneration_feedback_reaches_the_next_prompt(self) -> None:
         agent = make_react_agent(["__result__ = missing", "__result__ = 1"], regeneration_limit=1)
@@ -352,7 +356,7 @@ class TestReActGenerationRetry:
 
     def test_async_retry_loop_budget_exhausted_raises(self) -> None:
         agent = make_react_agent(["__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 0 regeneration"):
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
 
@@ -374,7 +378,7 @@ class TestReActLastRound:
     def test_a_non_result_on_the_last_round_raises_at_the_regeneration_limit(self) -> None:
         agent = make_react_agent(["x = add(1, 2)"] * 3, statements_limit=1, regeneration_limit=2)
 
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted after 3 attempt"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 2 regeneration"):
             agent.invoke({"prompt": "run"})
         assert agent._llm_engine.call_count == 3
 
@@ -554,17 +558,6 @@ class TestReActExecutionFailure:
         assert "YOUR LAST STATEMENT FAILED" in prompt_text(agent, 1)
         assert "YOUR LAST STATEMENT FAILED" in prompt_text(agent, 2)
 
-    def test_exhausted_regeneration_after_a_failure_shows_the_failure(self) -> None:
-        agent = make_react_agent(["fail_tool()", "__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError, match="Failures this round:\\nfail_tool\\(\\)  # FAILED"):
-            agent.invoke({"prompt": "run"})
-
-    def test_exhausted_regeneration_without_a_failure_has_no_failure_section(self) -> None:
-        agent = make_react_agent(["__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError) as excinfo:
-            agent.invoke({"prompt": "run"})
-        assert "Failures this round" not in str(excinfo.value)
-
     def test_a_failed_statement_does_not_bind_its_target(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "__result__ = 1"])
         task = run_round(agent, new_task(agent))
@@ -701,9 +694,9 @@ class TestReActSyncAsyncParity:
         sync_agent = make_react_agent(["x = add(1, 2)"] * 2, statements_limit=1, regeneration_limit=1)
         async_agent = make_react_agent(["x = add(1, 2)"] * 2, statements_limit=1, regeneration_limit=1)
 
-        with pytest.raises(ToolAgentError) as sync_info:
+        with pytest.raises(RegenerationBudgetError) as sync_info:
             sync_agent.invoke({"prompt": "run"})
-        with pytest.raises(ToolAgentError) as async_info:
+        with pytest.raises(RegenerationBudgetError) as async_info:
             asyncio.run(async_agent.async_invoke({"prompt": "run"}))
 
         assert str(sync_info.value) == str(async_info.value)
