@@ -36,6 +36,46 @@ class ScriptTimeoutError(BaseException):
     script's ``except Exception`` cannot catch it."""
 
 
+class LLMCallBudgetError(RuntimeError):
+    """A run used up the extra LLM calls it was allowed (a regeneration,
+    replanning or rewrite budget).
+
+    A runtime outcome, not a fault in the code. Catch this to catch all three
+    budget errors; raise one of the subclasses, not this class. ``limit`` is
+    the budget that was spent; any feedback text belongs in the message.
+    """
+
+    def __init__(self, message: str, *, limit: int) -> None:
+        super().__init__(message)
+        self.limit = limit
+
+
+class RegenerationBudgetError(LLMCallBudgetError):
+    """The ToolAgent family rejected drafts until ``regeneration_limit`` was spent."""
+
+
+class ReplanningBudgetError(LLMCallBudgetError):
+    """PlanActAgent's ``replanning_limit`` was spent."""
+
+
+class RewriteBudgetError(LLMCallBudgetError):
+    """CodeActAgent's ``rewrite_limit`` was spent."""
+
+
+class TraversalLimitError(RuntimeError):
+    """A Graph run reached ``max_traversal_depth`` with nodes still ready.
+
+    ``limit`` is the depth cap; ``pending`` holds the names of the nodes that
+    were still ready. Counts node visits, not LLM calls, so it sits outside
+    the budget family.
+    """
+
+    def __init__(self, message: str, *, limit: int, pending: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.limit = limit
+        self.pending = pending
+
+
 class BlackboardParseError(RuntimeError):
     """Raised when parsing one raw statement into a Statement
     fails, or when the shared expression-parsing/rejection helpers in
@@ -145,6 +185,12 @@ __all__ = [
     "AgentInvocationError",
     "ToolAgentError",
     "ToolRegistrationError",
+    "ScriptTimeoutError",
+    "LLMCallBudgetError",
+    "RegenerationBudgetError",
+    "ReplanningBudgetError",
+    "RewriteBudgetError",
+    "TraversalLimitError",
     "BlackboardParseError",
     "DependencyFailedError",
     "SchemaError",
