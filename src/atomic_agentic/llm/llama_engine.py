@@ -273,7 +273,7 @@ class LlamaCppEngine(LLMEngine):
         return payload
 
     def _call_provider(self, payload: Any) -> Any:
-        """One ``create_chat_completion`` call; error wrapping is the template's.
+        """One ``create_chat_completion`` call; its exceptions propagate.
 
         Calls on one engine are serialized (``Llama`` is not thread-safe),
         for the sync path and the worker-thread async path alike.

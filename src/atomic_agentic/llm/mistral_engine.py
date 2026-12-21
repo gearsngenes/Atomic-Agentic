@@ -353,7 +353,7 @@ class MistralEngine(LLMEngine):
     def _call_provider(self, payload: Any) -> Any:
         """
         Single synchronous Mistral chat completion call; the payload is the
-        call's kwargs. Error-wrapping is handled by the shared ``LLMEngine``
+        call's kwargs. Provider exceptions propagate through the shared ``LLMEngine``
         template.
         """
         return self._client.chat.complete(**payload)

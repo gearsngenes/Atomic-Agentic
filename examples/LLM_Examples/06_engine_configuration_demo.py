@@ -3,7 +3,6 @@ import tempfile
 
 from dotenv import load_dotenv
 
-from atomic_agentic.exceptions import LLMEngineError
 from openai import OpenAI
 
 from atomic_agentic.adapters import to_llm
@@ -37,7 +36,7 @@ engine.update_runtime_parameters(temperature=None)
 print("after removing temperature:", engine.runtime_parameters)
 try:
     engine.update_runtime_parameters(stream=True)
-except LLMEngineError as exc:
+except ValueError as exc:
     print("rejected:", exc)
 
 # --- Messages contract ---
@@ -45,11 +44,11 @@ except LLMEngineError as exc:
 # non-blank content, except a blank user message while attachments exist.
 try:
     engine.invoke({"messages": [{"role": "system", "content": "No user turn."}]})
-except LLMEngineError as exc:
+except ValueError as exc:
     print("rejected:", exc)
 try:
     engine.invoke({"messages": [{"role": "user", "content": "  "}]})
-except LLMEngineError as exc:
+except ValueError as exc:
     print("rejected:", exc)
 
 # --- strict: structured-output conformance (OpenAI and Mistral) ---

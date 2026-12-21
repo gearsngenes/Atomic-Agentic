@@ -168,7 +168,7 @@ mappings with string values. The role must be `system`, `user` or
 `assistant` (case-insensitive), at least one `user` message is required, and
 every message needs non-blank content, except that a `user` message may be
 blank while the engine has attachments. A system message is optional.
-Anything else raises `LLMEngineError`. A missing reply text is `""`; a
+Anything else raises `TypeError` or `ValueError`. A missing reply text is `""`; a
 structured call returns `None` only for a JSON `null`.
 
 **Runtime parameters.** Generation settings are the provider's own call
