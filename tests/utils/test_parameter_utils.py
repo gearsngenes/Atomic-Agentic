@@ -12,6 +12,7 @@ from atomic_agentic.utils.parameters import (
     _insertion_category,
     _normalize_prompt_template,
     _try_parse_clean_field,
+    _validate_schema_name,
     _validate_parameter_order,
     apply_parameter_reports,
     build_parameter_report,
@@ -1059,6 +1060,10 @@ class TestParamTypeConstruction:
     def test_non_str_non_sequence_type_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
             Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type=123)  # type: ignore[arg-type]
+
+    def test_non_str_schema_name_raises_type_error(self) -> None:
+        with pytest.raises(TypeError, match="must be strings"):
+            _validate_schema_name(5)  # type: ignore[arg-type]
 
     def test_empty_tuple_type_raises_value_error(self) -> None:
         with pytest.raises(ValueError):
