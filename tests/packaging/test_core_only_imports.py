@@ -64,7 +64,6 @@ def test_all_core_packages_import_without_extras() -> None:
 def test_each_engine_reports_its_sdk_and_extra() -> None:
     snippet = '''
 import json
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import (AnthropicEngine, GeminiEngine, LiteLLMEngine,
                                 LlamaCppEngine, MistralEngine, OpenAIEngine)
 cases = {
@@ -80,7 +79,7 @@ for extra, build in cases.items():
     try:
         build()
         out[extra] = "no error"
-    except LLMEngineError as exc:
+    except ImportError as exc:
         out[extra] = str(exc)
 print(json.dumps(out))
 '''

@@ -9,7 +9,6 @@ import pytest
 
 llama_module = importlib.import_module("atomic_agentic.llm.llama_engine")
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import LlamaCppEngine
 from atomic_agentic.models.results import LlamaCppTokenUsage
 
@@ -88,24 +87,24 @@ def _make_engine(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> LlamaCppEngi
 class TestConstructor:
     def test_missing_llama_sdk_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llama_module, "Llama", None)
-        with pytest.raises(LLMEngineError, match="llama-cpp-python"):
+        with pytest.raises(ImportError, match="llama-cpp-python"):
             LlamaCppEngine(model="model.gguf")
 
     def test_neither_source_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llama_module, "Llama", FakeLlama)
-        with pytest.raises(LLMEngineError, match="exactly one of 'model' or 'llm'"):
+        with pytest.raises(ValueError, match="exactly one of 'model' or 'llm'"):
             LlamaCppEngine()
 
     def test_both_sources_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llama_module, "Llama", FakeLlama)
         preloaded = FakeLlama(model_path="a.gguf")
-        with pytest.raises(LLMEngineError, match="exactly one of 'model' or 'llm'"):
+        with pytest.raises(ValueError, match="exactly one of 'model' or 'llm'"):
             LlamaCppEngine(model="model.gguf", llm=preloaded)
 
     def test_llm_with_client_kwargs_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llama_module, "Llama", FakeLlama)
         preloaded = FakeLlama(model_path="a.gguf")
-        with pytest.raises(LLMEngineError, match="either 'llm' or client kwargs"):
+        with pytest.raises(ValueError, match="either 'llm' or client kwargs"):
             LlamaCppEngine(llm=preloaded, n_gpu_layers=1)
 
     def test_model_loads_with_defaults_and_caller_kwargs_win(
@@ -190,19 +189,19 @@ class TestFromPretrained:
         }
         assert engine.name == "LlamaCppEngine"
 
-    def test_missing_huggingface_hub_raises_engine_error(
+    def test_missing_huggingface_hub_raises_import_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(llama_module, "Llama", FakeLlama)
         FakeLlama.pretrained_error = ImportError("no hub")
 
-        with pytest.raises(LLMEngineError, match=r"huggingface-hub.*atomic-agentic\[llama\]"):
+        with pytest.raises(ImportError, match=r"huggingface-hub.*atomic-agentic\[llama\]"):
             LlamaCppEngine.from_pretrained("org/repo", "m.gguf")
 
     def test_sdk_check_runs_before_download(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llama_module, "Llama", None)
 
-        with pytest.raises(LLMEngineError, match="llama-cpp-python"):
+        with pytest.raises(ImportError, match="llama-cpp-python"):
             LlamaCppEngine.from_pretrained("org/repo", "m.gguf")
         assert FakeLlama.pretrained_calls == []
 
@@ -229,7 +228,7 @@ class TestRuntimeParameters:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match=r"unknown keys \['bogus'\].*valid keys") as exc:
+        with pytest.raises(ValueError, match=r"unknown keys \['bogus'\].*valid keys") as exc:
             engine.update_runtime_parameters(bogus=1)
         assert "temperature" in str(exc.value)
         assert "messages" not in str(exc.value).split("valid keys:")[1]
@@ -237,12 +236,12 @@ class TestRuntimeParameters:
     @pytest.mark.parametrize("key", ["messages", "response_format", "stream"])
     def test_reserved_keys_raise(self, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="managed by the engine"):
+        with pytest.raises(ValueError, match="managed by the engine"):
             engine.update_runtime_parameters(**{key: 1})
 
     def test_bad_key_in_batch_applies_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError):
+        with pytest.raises(ValueError):
             engine.update_runtime_parameters(temperature=0.1, bogus=1)
         assert engine.runtime_parameters == {}
 
@@ -294,7 +293,7 @@ class TestPayloadAndCall:
     def test_empty_choices_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="empty choices"):
+        with pytest.raises(ValueError, match="empty choices"):
             engine._extract_result({"choices": []}, requested_structured=False)
 
     def test_structured_call_sets_response_format(
@@ -351,7 +350,7 @@ class TestPayloadAndCall:
 
     def test_extract_result_rejects_bad_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="unexpected response shape"):
+        with pytest.raises(ValueError, match="unexpected response shape"):
             engine._extract_result({"bad": "shape"}, requested_structured=False)
 
     def test_extract_result_requested_parses_json(
@@ -408,7 +407,7 @@ class TestLlamaCppTokenUsage:
 
     def test_missing_usage_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="missing usage"):
+        with pytest.raises(ValueError, match="missing usage"):
             engine._extract_token_usage({"choices": []})
 
     def test_missing_usage_key_returns_zeros_when_not_required(
@@ -426,7 +425,7 @@ class TestLlamaCppTokenUsage:
     def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="require_usage"):
+        with pytest.raises(TypeError, match="require_usage"):
             engine.require_usage = 1  # type: ignore[assignment]
 
     def test_malformed_usage_still_raises_when_not_required(
@@ -435,19 +434,19 @@ class TestLlamaCppTokenUsage:
         engine = _make_engine(monkeypatch)
         engine.require_usage = False
 
-        with pytest.raises(LLMEngineError, match="mapping"):
+        with pytest.raises(ValueError, match="mapping"):
             engine._extract_token_usage({"choices": [], "usage": "bad"})
-        with pytest.raises(LLMEngineError, match="unexpected usage shape"):
+        with pytest.raises(ValueError, match="unexpected usage shape"):
             engine._extract_token_usage({"choices": [], "usage": {"wrong_key": 1}})
 
     def test_non_mapping_usage_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="must be a mapping"):
+        with pytest.raises(ValueError, match="must be a mapping"):
             engine._extract_token_usage({"choices": [], "usage": "bad"})
 
     def test_bad_usage_shape_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="unexpected usage shape"):
+        with pytest.raises(ValueError, match="unexpected usage shape"):
             engine._extract_token_usage({"choices": [], "usage": {"wrong_key": 1}})
 
 
@@ -482,7 +481,7 @@ class TestRealSignatureContract:
     ) -> None:
         engine = self._engine_over_real_signature(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="unknown keys"):
+        with pytest.raises(ValueError, match="unknown keys"):
             engine.update_runtime_parameters(not_a_real_param=1)
 
     @pytest.mark.parametrize("key", ["messages", "response_format", "stream"])
@@ -491,7 +490,7 @@ class TestRealSignatureContract:
     ) -> None:
         engine = self._engine_over_real_signature(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="managed by the engine"):
+        with pytest.raises(ValueError, match="managed by the engine"):
             engine.update_runtime_parameters(**{key: 1})
 
 

@@ -11,7 +11,6 @@ from google.genai import types as _real_genai_types
 
 gemini_module = importlib.import_module("atomic_agentic.llm.gemini_engine")
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import GeminiEngine
 from atomic_agentic.models.results import GeminiTokenUsage
 from atomic_agentic.utils.core import run_coro_sync
@@ -74,7 +73,7 @@ def _make_engine(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> GeminiEngine
 class TestGeminiEngine:
     def test_missing_genai_sdk_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(gemini_module, "genai", None)
-        with pytest.raises(LLMEngineError, match="google-genai"):
+        with pytest.raises(ImportError, match="google-genai"):
             GeminiEngine(model="gemini_test")
 
     def test_constructor_builds_client_from_kwargs_unchanged(
@@ -105,7 +104,7 @@ class TestGeminiEngine:
     ) -> None:
         monkeypatch.setattr(gemini_module, "genai", FakeGenAI)
 
-        with pytest.raises(LLMEngineError, match="either 'client' or client kwargs"):
+        with pytest.raises(ValueError, match="either 'client' or client kwargs"):
             GeminiEngine(
                 model="gemini-2.5-flash", client=FakeGenAIClient(), api_key="secret"
             )
@@ -130,7 +129,7 @@ class TestGeminiEngine:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=key):
+        with pytest.raises(ValueError, match=key):
             engine.update_runtime_parameters(**{key: "x"})
 
     def test_constructor_client_injection_skips_construction(
@@ -207,7 +206,7 @@ class TestGeminiEngine:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=r"^GeminiEngine\.invoke: .*blank content"):
+        with pytest.raises(ValueError, match=r"^GeminiEngine\.invoke: .*blank content"):
             engine.invoke({"messages": [{"role": "user", "content": ""}]})
 
     def test_call_provider_uses_sync_path(
@@ -378,7 +377,7 @@ class TestGeminiEngine:
         engine = _make_engine(monkeypatch)
         engine.update_runtime_parameters(temperature=0.2)
 
-        with pytest.raises(LLMEngineError, match="unknown keys") as excinfo:
+        with pytest.raises(ValueError, match="unknown keys") as excinfo:
             engine.update_runtime_parameters(not_a_real_field=1, temperature=0.9, also_bad=2)
 
         message = str(excinfo.value)
@@ -464,7 +463,7 @@ class TestGeminiAttachments:
         path = tmp_path / "payload.zip"
         path.write_bytes(b"data")
 
-        with pytest.raises(LLMEngineError, match="not permitted"):
+        with pytest.raises(ValueError, match="not permitted"):
             engine._validate_attachment_path(str(path))
 
     def test_validate_attachment_path_passes_for_txt(
@@ -493,9 +492,9 @@ class TestGeminiAttachments:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(ValueError, match="must not be empty"):
             engine.attach("")
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(TypeError, match="must be a str"):
             engine.attach(123)  # type: ignore[arg-type]
 
     def test_attach_stores_metadata_and_caches_the_same_path(
@@ -637,7 +636,7 @@ class TestGeminiTokenUsage:
         engine = _make_engine(monkeypatch)
         response = SimpleNamespace(usage_metadata=None)
 
-        with pytest.raises(LLMEngineError, match="usage_metadata"):
+        with pytest.raises(ValueError, match="usage_metadata"):
             engine._extract_token_usage(response)
 
     def test_extract_token_usage_none_returns_zeros_when_not_required(
@@ -657,7 +656,7 @@ class TestGeminiTokenUsage:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="require_usage"):
+        with pytest.raises(TypeError, match="require_usage"):
             engine.require_usage = 0  # type: ignore[assignment]
 
     def test_partial_usage_still_raises_when_not_required(
@@ -671,7 +670,7 @@ class TestGeminiTokenUsage:
             cached_content_token_count=None,
         )
 
-        with pytest.raises(LLMEngineError, match="prompt_token_count"):
+        with pytest.raises(ValueError, match="prompt_token_count"):
             engine._extract_token_usage(SimpleNamespace(usage_metadata=usage))
 
     def test_extract_token_usage_missing_prompt_token_count_raises(
@@ -686,7 +685,7 @@ class TestGeminiTokenUsage:
             tool_use_prompt_token_count=None,
             cached_content_token_count=None,
         )
-        with pytest.raises(LLMEngineError, match="prompt_token_count"):
+        with pytest.raises(ValueError, match="prompt_token_count"):
             engine._extract_token_usage(SimpleNamespace(usage_metadata=usage))
 
     def test_extract_token_usage_negative_generated_raises(
@@ -701,5 +700,5 @@ class TestGeminiTokenUsage:
             tool_use_prompt_token_count=None,
             cached_content_token_count=None,
         )
-        with pytest.raises(LLMEngineError, match="less than"):
+        with pytest.raises(ValueError, match="less than"):
             engine._extract_token_usage(SimpleNamespace(usage_metadata=usage))

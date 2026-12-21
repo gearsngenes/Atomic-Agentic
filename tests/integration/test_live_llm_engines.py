@@ -17,7 +17,6 @@ try:
 except ImportError:  # pragma: no cover
     try_to_load_from_cache = None
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import (
     AnthropicEngine,
     GeminiEngine,
@@ -101,7 +100,7 @@ def _build(factory: Callable[[], LLMEngine]) -> LLMEngine:
     """Run ``factory``; skip only for a missing SDK, re-raise anything else."""
     try:
         return factory()
-    except LLMEngineError as exc:
+    except ImportError as exc:
         if "pip install" not in str(exc):
             raise
         pytest.skip(str(exc))
@@ -242,9 +241,9 @@ def test_llm_engine_rejects_invalid_messages_before_provider_call(
 ) -> None:
     engine = _build(build_offline)
 
-    with pytest.raises(LLMEngineError, match="messages"):
+    with pytest.raises(TypeError, match="messages"):
         engine.invoke({"messages": "not a message list"})
-    with pytest.raises(LLMEngineError, match="blank content"):
+    with pytest.raises(ValueError, match="blank content"):
         engine.invoke({"messages": [{"role": "user", "content": " "}]})
 
 

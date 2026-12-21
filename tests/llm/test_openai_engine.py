@@ -11,7 +11,6 @@ openai = pytest.importorskip("openai")
 
 openai_module = importlib.import_module("atomic_agentic.llm.openai_engine")
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import OpenAIEngine
 from atomic_agentic.models.results import OpenAITokenUsage
 from atomic_agentic.utils.core import run_coro_sync
@@ -86,7 +85,7 @@ class TestOpenAIValidatingProperties:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="strict"):
+        with pytest.raises(TypeError, match="strict"):
             engine.strict = "not-a-bool"  # type: ignore[assignment]
 
     def test_strict_defaults_true_and_is_settable(
@@ -104,7 +103,7 @@ class TestOpenAIValidatingProperties:
 class TestOpenAIEngine:
     def test_missing_openai_sdk_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(openai_module, "OpenAI", None)
-        with pytest.raises(LLMEngineError, match="openai"):
+        with pytest.raises(ImportError, match="openai"):
             OpenAIEngine(model="gpt_test")
 
     def test_constructor_uses_fake_client_and_default_name(
@@ -150,7 +149,7 @@ class TestOpenAIEngine:
         monkeypatch.setattr(openai_module, "OpenAI", FakeOpenAIClient)
         monkeypatch.setattr(openai_module, "AsyncOpenAI", FakeAsyncOpenAIClient)
 
-        with pytest.raises(LLMEngineError, match="either 'client' or client kwargs"):
+        with pytest.raises(ValueError, match="either 'client' or client kwargs"):
             OpenAIEngine(model="gpt-4o-mini", client=FakeOpenAIClient(), api_key="secret")
 
     def test_sync_client_injection_skips_construction(
@@ -284,7 +283,7 @@ class TestOpenAIEngine:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=key):
+        with pytest.raises(ValueError, match=key):
             engine.update_runtime_parameters(**{key: "x"})
 
     def test_payload_is_the_sdk_call_kwargs(
@@ -559,7 +558,7 @@ class TestOpenAIExtractTokenUsage:
         engine = self._engine(monkeypatch)
         response = SimpleNamespace(usage=None)
 
-        with pytest.raises(LLMEngineError, match="did not include usage"):
+        with pytest.raises(ValueError, match="did not include usage"):
             engine._extract_token_usage(response)
 
     def test_usage_none_returns_zeros_when_not_required(
@@ -577,7 +576,7 @@ class TestOpenAIExtractTokenUsage:
     def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = self._engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="require_usage"):
+        with pytest.raises(TypeError, match="require_usage"):
             engine.require_usage = "no"  # type: ignore[assignment]
 
     def test_partially_malformed_usage_still_raises_when_not_required(
@@ -596,7 +595,7 @@ class TestOpenAIExtractTokenUsage:
     def test_negative_response_tokens_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A negative response_tokens value now fails TokenUsage's own
         # >= 0 field validation (base class), not an OpenAIEngine-level
-        # LLMEngineError — it never reaches the separate "exceeds
+        # error — it never reaches the separate "exceeds
         # generated_tokens" invariant since -3 is caught first.
         engine = self._engine(monkeypatch)
         response = SimpleNamespace(usage=self._usage(
@@ -616,7 +615,7 @@ class TestOpenAIAttachments:
         path = tmp_path / "payload.zip"
         path.write_bytes(b"data")
 
-        with pytest.raises(LLMEngineError, match="not permitted"):
+        with pytest.raises(ValueError, match="not permitted"):
             engine._validate_attachment_path(str(path))
 
     def test_validate_attachment_path_rejects_unsupported_ext(
@@ -626,7 +625,7 @@ class TestOpenAIAttachments:
         path = tmp_path / "doc.docx"
         path.write_bytes(b"data")
 
-        with pytest.raises(LLMEngineError, match="not supported"):
+        with pytest.raises(ValueError, match="not supported"):
             engine._validate_attachment_path(str(path))
 
     def test_validate_attachment_path_passes_for_txt(
@@ -661,13 +660,13 @@ class TestOpenAIAttachments:
 
         assert meta["inlined_text"] == "A" * 300_000
 
-    def test_prepare_attachment_failure_names_the_cause(
+    def test_prepare_attachment_failure_surfaces_the_os_error(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         engine = _make_engine(monkeypatch)
         missing = tmp_path / "gone.txt"
 
-        with pytest.raises(LLMEngineError, match=r"_prepare_attachment failed for .*: .*gone\.txt"):
+        with pytest.raises(OSError, match=r"gone\.txt"):
             engine._prepare_attachment(str(missing))
 
     def test_prepare_attachment_pdf_uploads(
@@ -703,9 +702,9 @@ class TestOpenAIAttachments:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(ValueError, match="must not be empty"):
             engine.attach("")
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(TypeError, match="must be a str"):
             engine.attach(123)  # type: ignore[arg-type]
 
     def test_attach_rejects_missing_and_illegal_paths(
@@ -715,9 +714,9 @@ class TestOpenAIAttachments:
         illegal = tmp_path / "payload.zip"
         illegal.write_bytes(b"data")
 
-        with pytest.raises(LLMEngineError, match="does not exist"):
+        with pytest.raises(ValueError, match="does not exist"):
             engine.attach(str(tmp_path / "missing.txt"))
-        with pytest.raises(LLMEngineError, match="not permitted"):
+        with pytest.raises(ValueError, match="not permitted"):
             engine.attach(str(illegal))
         assert engine.attachments == {}
 
@@ -862,7 +861,7 @@ class TestOpenAIAttachments:
         engine = _make_engine(monkeypatch)
         engine._attachments["doc.pdf"] = {"kind": "pdf", "uploaded": True, "file_id": "file_pdf"}
 
-        with pytest.raises(LLMEngineError, match=r"^OpenAIEngine\.invoke: .*blank content"):
+        with pytest.raises(ValueError, match=r"^OpenAIEngine\.invoke: .*blank content"):
             engine.invoke({"messages": [{"role": "user", "content": ""}]})
 
     def test_blank_user_turn_without_attachments_is_rejected(
@@ -870,7 +869,7 @@ class TestOpenAIAttachments:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=r"^OpenAIEngine\.invoke: .*blank content"):
+        with pytest.raises(ValueError, match=r"^OpenAIEngine\.invoke: .*blank content"):
             engine.invoke({"messages": [{"role": "user", "content": " "}]})
 
     def test_build_provider_payload_with_uploaded_image(

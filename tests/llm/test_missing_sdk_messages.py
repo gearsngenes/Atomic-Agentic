@@ -5,7 +5,6 @@ from importlib import metadata
 
 import pytest
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import (
     AnthropicEngine,
     GeminiEngine,
@@ -39,7 +38,7 @@ class TestMissingSdkMessages:
         monkeypatch.setattr(_module(module_name), attr, None)
         monkeypatch.setattr(_module(module_name), err_attr, None)
 
-        with pytest.raises(LLMEngineError) as excinfo:
+        with pytest.raises(ImportError) as excinfo:
             factory()
 
         assert dist in str(excinfo.value)
@@ -54,7 +53,7 @@ class TestMissingSdkMessages:
         monkeypatch.setattr(module, err_attr, boom)
         monkeypatch.setattr(metadata, "version", lambda package: "1.0.0")
 
-        with pytest.raises(LLMEngineError) as excinfo:
+        with pytest.raises(ImportError) as excinfo:
             factory()
 
         assert "installed but could not be imported" in str(excinfo.value)
@@ -72,7 +71,7 @@ def test_llama_hf_hub_missing_names_huggingface_hub_and_extra(monkeypatch) -> No
 
     monkeypatch.setattr(module, "Llama", _NoHubLlama)
 
-    with pytest.raises(LLMEngineError) as excinfo:
+    with pytest.raises(ImportError) as excinfo:
         LlamaCppEngine.from_pretrained("org/repo", "m.gguf")
 
     assert "huggingface-hub" in str(excinfo.value)
