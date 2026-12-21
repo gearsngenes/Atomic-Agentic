@@ -11,7 +11,6 @@ anthropic = pytest.importorskip("anthropic")
 
 import atomic_agentic.llm.anthropic_engine as engine_module
 from atomic_agentic.llm.anthropic_engine import AnthropicEngine
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.models.results.llm import AnthropicTokenUsage, RemoteLLMModelData
 from atomic_agentic.utils.core import run_coro_sync
 
@@ -85,7 +84,7 @@ class TestAnthropicEngine:
 
     def test_missing_sdk_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "Anthropic", None)
-        with pytest.raises(LLMEngineError, match="anthropic"):
+        with pytest.raises(ImportError, match="anthropic"):
             AnthropicEngine(model="claude-opus-4-8")
 
     # -- Constructor: client build ---------------------------------------------
@@ -121,7 +120,7 @@ class TestAnthropicEngine:
     ) -> None:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
 
-        with pytest.raises(LLMEngineError, match="either 'client' or client kwargs"):
+        with pytest.raises(ValueError, match="either 'client' or client kwargs"):
             AnthropicEngine(
                 model="claude-opus-4-8", client=FakeAnthropicClient(), api_key="k"
             )
@@ -173,7 +172,7 @@ class TestAnthropicEngine:
 
         engine.block_separator = "|"
         assert engine.block_separator == "|"
-        with pytest.raises(LLMEngineError, match="block_separator"):
+        with pytest.raises(TypeError, match="block_separator"):
             engine.block_separator = 5  # type: ignore[assignment]
         assert "block_separator" not in engine.runtime_parameters
 
@@ -184,7 +183,7 @@ class TestAnthropicEngine:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
         engine = AnthropicEngine(model="claude-opus-4-8")
 
-        with pytest.raises(LLMEngineError, match=key):
+        with pytest.raises(ValueError, match=key):
             engine.update_runtime_parameters(**{key: "x"})
 
     # -- _call_provider routing ------------------------------------------------
@@ -756,7 +755,7 @@ class TestAnthropicEngine:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
         engine = AnthropicEngine(model="claude-opus-4-8")
 
-        with pytest.raises(LLMEngineError, match=r"^AnthropicEngine\.invoke: .*blank content"):
+        with pytest.raises(ValueError, match=r"^AnthropicEngine\.invoke: .*blank content"):
             engine.invoke({"messages": [{"role": "user", "content": ""}]})
 
     def test_attachment_blocks_land_in_last_user_turn_not_first(
@@ -788,9 +787,9 @@ class TestAnthropicEngine:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
         engine = AnthropicEngine(model="claude-opus-4-8")
 
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(ValueError, match="must not be empty"):
             engine.attach("")
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(TypeError, match="must be a str"):
             engine.attach(123)  # type: ignore[arg-type]
 
     def test_attach_stores_metadata_and_a_private_block(
@@ -871,7 +870,7 @@ class TestAnthropicEngine:
         bad = tmp_path / "model.exe"
         bad.write_bytes(b"MZ")
 
-        with pytest.raises(LLMEngineError):
+        with pytest.raises(ValueError):
             engine._validate_attachment_path(str(bad))
 
     def test_validate_attachment_rejects_unsupported_ext(
@@ -882,10 +881,10 @@ class TestAnthropicEngine:
         docx = tmp_path / "report.docx"
         docx.write_bytes(b"PK")
 
-        with pytest.raises(LLMEngineError):
+        with pytest.raises(ValueError):
             engine._validate_attachment_path(str(docx))
 
-    def test_prepare_attachment_wraps_unexpected_exception(
+    def test_prepare_attachment_surfaces_os_error(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
@@ -896,7 +895,7 @@ class TestAnthropicEngine:
         bad_path = tmp_path / "notes.txt"
         bad_path.mkdir()
 
-        with pytest.raises(LLMEngineError, match=r"_prepare_attachment failed for .*: "):
+        with pytest.raises(OSError):
             engine._prepare_attachment(str(bad_path))
 
     def test_prepare_attachment_inlines_long_text_whole(

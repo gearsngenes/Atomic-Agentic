@@ -138,13 +138,21 @@ class A2AtomicExecutor(AgentExecutor):
         anything in this pass; if it's ever a real need, the actual fix is
         per-transport URL overrides, not re-widening this back to a sequence.
         """
-        if not isinstance(base_url, str) or not base_url.strip():
+        if not isinstance(base_url, str):
+            raise TypeError("base_url must be a string.")
+        if not base_url.strip():
             raise ValueError("base_url must be a non-empty string.")
-        if not isinstance(name, str) or not name.strip():
+        if not isinstance(name, str):
+            raise TypeError("name must be a string.")
+        if not name.strip():
             raise ValueError("name must be a non-empty string.")
-        if not isinstance(description, str) or not description.strip():
+        if not isinstance(description, str):
+            raise TypeError("description must be a string.")
+        if not description.strip():
             raise ValueError("description must be a non-empty string.")
-        if not isinstance(version, str) or not version.strip():
+        if not isinstance(version, str):
+            raise TypeError("version must be a string.")
+        if not version.strip():
             raise ValueError("version must be a non-empty string.")
         if transport_mode not in VALID_TRANSPORT_MODES:
             raise ValueError(
@@ -229,13 +237,13 @@ class A2AtomicExecutor(AgentExecutor):
         # cancel() below a real await point to interrupt.
         try:
             result = (await invokable.async_invoke(inputs)).result
+            response_part = new_data_part({ATOMIC_RESULT_KEY: result})
         except Exception as exc:
             await updater.failed(
                 updater.new_agent_message([new_text_part(f"{type(exc).__name__}: {exc}")])
             )
             return
 
-        response_part = new_data_part({ATOMIC_RESULT_KEY: result})
         await updater.add_artifact([response_part])
         await updater.complete()
 

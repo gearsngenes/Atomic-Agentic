@@ -5,6 +5,33 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a39.post2] - 2026-12-21
+
+Error boundaries and guard audit (Stage 12). Sixteen exception classes become six: definition-time and reply-shape errors are now Python builtins, a tool's own failure, an SDK failure and a provider failure surface as themselves instead of being wrapped, and the only AA-specific errors left are the three LLM-call budget errors under `LLMCallBudgetError`, `TraversalLimitError` and `ScriptTimeoutError`. `ReActAgent` now treats `__result__` as an early-stop marker instead of a required last statement. About 30 redundant guards are removed. This release is breaking for any code that catches a removed class or relies on a particular exception kind.
+
+### Changed
+
+- breaking: the extra-LLM-call budgets raise `RegenerationBudgetError` (every `ToolAgent` family), `ReplanningBudgetError` (`PlanActAgent`) and `RewriteBudgetError` (`CodeActAgent`), all under `LLMCallBudgetError(RuntimeError)` with a keyword-only `limit`. The message is the headline (`failed after N regeneration(s)`, plus the last feedback for regeneration); the draft, script and failure rendering are no longer in it, and a rewrite or replan error stays chained from the real failure.
+- breaking: a `Graph` that reaches `max_traversal_depth` with nodes still ready raises `TraversalLimitError(RuntimeError)` with `limit` and `pending`, in place of a bare `RuntimeError`.
+- breaking: `ReActAgent` treats `__result__ = <expr>` as an early stop. A run that reaches `statements_limit` without one ends with `None` and a logged warning instead of raising; the last statement is no longer forced to assign it, and `LAST_STATEMENT_ISSUE` is removed. `REACTOR_PROMPT` says so.
+- breaking: model text the parser rejects raises a plain `ValueError` (same message) in place of `BlackboardParseError`, and the `compile_statements` dispatcher is removed (`PlanActAgent` calls `parse_generation`, `ReActAgent` `parse_first_statement`).
+- breaking: a tool no longer wraps its callable's failure: the original exception surfaces, with its type, message and traceback, in place of `ToolInvocationError`. `Tool`, `to_tool`, `Sandbox.register`, `Graph` and `Router` definition errors are `TypeError` (wrong kind) or `ValueError` (invalid value) in place of `ToolDefinitionError` and `ToolRegistrationError`. An MCP result with `isError` raises `RuntimeError` carrying the payload, and a malformed envelope raises `ValueError`.
+- breaking: `MCPClientHub` and `A2AClientHub` no longer wrap SDK or transport failures; the SDK, `httpx` or OS exception surfaces as raised. `get_tool` and `get_skill` raise `KeyError` for an unknown name. A failed A2A task raises `RuntimeError` carrying the remote message; a malformed reply raises `ValueError`.
+- breaking: the six LLM engines no longer wrap provider failures in `LLMEngineError`; the provider exception surfaces. A missing SDK raises `ImportError`, a response with missing or malformed usage raises `ValueError`, and a non-list `messages` raises `TypeError`. `atomic_agentic.llm` no longer exports `LLMEngineError`.
+- breaking: agent errors raised as `AgentError`, `AgentInvocationError` and `ToolAgentError` are builtins: a bad setter value is `TypeError` or `ValueError`, an unknown conversation key is `KeyError`, and a thinking reply of the wrong shape (`ScratchpadAgent`, `SelfAskAgent`) is `ValueError`. Schema errors raise `ValueError` in place of `SchemaError`, and `apply_parameter_reports` no longer takes `error_cls`.
+- breaking: wrong-kind arguments raise `TypeError` where they raised `ValueError`: hub `location`, `args`, `client_kwargs`, `session_kwargs`, `inputs` and `remote_name`, `A2AClientHub` `relative_card_path` and `parts`, hub timeouts and headers, name filters, `A2AtomicExecutor` strings, the `AtomicInvokable.description` setter, `Agent` `records_window` and `record_enabled`, `Conversation` `records` and `context`, and `ToolUsageRecord` and `ToolUsageReport` counts. An empty or out-of-range value still raises `ValueError`.
+- breaking: a reserved parameter name and a parameter whose `index` does not match its position raise `ValueError` instead of `TypeError`, and a duplicate parameter name in `AtomicInvokable(parameters=...)` raises `ValueError` (it was `TypeError`) with the message of `_validate_parameter_order`.
+- Redundant guards are removed where an earlier layer already guaranteed the check: the second input-shape checks in `AtomicInvokable._dict_to_args_kwargs`, the return-type checks in `LLMEngine.extract` (`LLMResult` validates them), the positional-argument guards on MCP and A2A tools, the unreachable schema-parser branches, and several others. `AtomicInvokable.__init__` and `Agent.__init__` share the `_validate_parameter_order` and setter checks instead of repeating them.
+
+### Fixed
+
+- A failed A2A task's remote message reaches the caller; `send_parts` used to drop it.
+- `A2AtomicExecutor` reports a result it cannot convert as a failed task instead of raising out of `execute`.
+
+### Removed
+
+- breaking: `LLMEngineError`, `ToolError`, `ToolDefinitionError`, `ToolInvocationError`, `AgentError`, `AgentInvocationError`, `ToolAgentError`, `ToolRegistrationError`, `BlackboardParseError`, `DependencyFailedError`, `SchemaError`, `RemoteInvocationError`, `MCPError`, `MCPConnectionError`, `MCPToolError` and `A2AProxyError`, with no alias. `exceptions` keeps `LLMCallBudgetError`, `RegenerationBudgetError`, `ReplanningBudgetError`, `RewriteBudgetError`, `TraversalLimitError` and `ScriptTimeoutError`.
+
 ## [2.0.0a39.post1] - 2026-12-17
 
 Binding, naming and grammar rework, landed before the error-boundary and serialization work so those stages see the final constructor shapes. `PlanActAgent` and `ReActAgent` now end a run with `__result__ = <expr>` instead of `return`; every agent takes one mutable `context_map` in place of `inputs_to_context` and `response_to_context`, and `use_runtime_context` is gone; `ParamSpec` becomes `Param` with a separate `OptionalParam`, and `NO_VAL` is removed; `Graph` and `Pipeline` take their bindings through a `state_maps` argument, with new `Graph` mutators; and the A2A and MCP proxies are fixed, including an `A2ASendResult` from `send_parts`. This release is breaking for agent constructors, scripts the model writes, parameter declarations and composite construction.

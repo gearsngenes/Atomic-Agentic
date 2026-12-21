@@ -15,7 +15,7 @@ Public surface
   compatibility over lists of ``Param`` lists (``extract_io(f)[0]`` or
   ``invokable.parameters``).
 - ``is_valid_parameter_order`` — bool predicate: ``True`` if the list satisfies
-  Python-compatible ordering rules, ``False`` on ``SchemaError``, propagates
+  Python-compatible ordering rules, ``False`` on ``ValueError``, propagates
   ``TypeError``.
 - ``semantically_compatible``, ``semantically_identical`` — same-name
   compatibility/identity checks between two ``Param`` instances.
@@ -83,7 +83,6 @@ from typing import (
 )
 
 from ..constants.parameters import KIND_PRIORITY as _KIND_PRIORITY
-from ..exceptions import SchemaError
 from ..models.parameters import OptionalParam, ParameterReport, Param
 from .core import normalize_name_key, validate_name
 
@@ -230,15 +229,7 @@ def _unwrap_annotated(ann: Any) -> tuple[Any, str | None]:
 
 def _validate_schema_name(name: str) -> str:
     """Validate and normalize one parameter name from a string schema."""
-    if not isinstance(name, str):
-        raise SchemaError(
-            f"Schema parameter names must be strings, got {type(name)!r}"
-        )
-
-    try:
-        return validate_name(name, "Schema parameter name")
-    except (TypeError, ValueError) as exc:
-        raise SchemaError(str(exc)) from exc
+    return validate_name(name, "Schema parameter name")
 
 
 def _param_list_from_strings(items: list[str]) -> list[Param]:
@@ -260,7 +251,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
     keyword_only_mode = False
     saw_bare_star = False
     saw_varargs = False
-    saw_varkwargs = False
     saw_keyword_only_name_after_bare_star = False
 
     for raw_index, raw_item in enumerate(items):
@@ -268,19 +258,13 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
 
         if item == "/":
             if saw_slash:
-                raise SchemaError("String schema may contain '/' at most once")
-            if keyword_only_mode or saw_varargs or saw_bare_star or saw_varkwargs:
-                raise SchemaError(
+                raise ValueError("String schema may contain '/' at most once")
+            if keyword_only_mode or saw_varargs or saw_bare_star:
+                raise ValueError(
                     "'/' marker must appear before keyword-only or variadic markers"
                 )
             if not normalized:
-                raise SchemaError("'/' marker requires at least one preceding parameter")
-
-            for spec in normalized:
-                if spec.kind != Param.POSITIONAL_OR_KEYWORD:
-                    raise SchemaError(
-                        "'/' marker can only convert prior positional-or-keyword parameters"
-                    )
+                raise ValueError("'/' marker requires at least one preceding parameter")
 
             normalized = [
                 replace(
@@ -296,22 +280,16 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
 
         if item == "*":
             if saw_bare_star or saw_varargs:
-                raise SchemaError(
+                raise ValueError(
                     "String schema may contain only one '*' or '*args' marker"
                 )
-            if saw_varkwargs:
-                raise SchemaError("'*' marker cannot appear after '**kwargs'")
             saw_bare_star = True
             keyword_only_mode = True
             continue
 
         if item.startswith("**"):
-            if saw_varkwargs:
-                raise SchemaError(
-                    "String schema may contain only one '**kwargs' parameter"
-                )
             if raw_index != len(items) - 1:
-                raise SchemaError(
+                raise ValueError(
                     "'**kwargs' style parameter must be the final schema item"
                 )
 
@@ -324,17 +302,12 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                     type="Any",
                 )
             )
-            saw_varkwargs = True
             continue
 
         if item.startswith("*"):
             if saw_bare_star or saw_varargs:
-                raise SchemaError(
+                raise ValueError(
                     "String schema may contain only one '*' or '*args' marker"
-                )
-            if saw_varkwargs:
-                raise SchemaError(
-                    "'*args' style parameter cannot appear after '**kwargs'"
                 )
 
             name = _validate_schema_name(item[1:])
@@ -349,9 +322,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
             saw_varargs = True
             keyword_only_mode = True
             continue
-
-        if saw_varkwargs:
-            raise SchemaError("No schema items may appear after '**kwargs'")
 
         name = _validate_schema_name(item)
         kind = (
@@ -373,7 +343,7 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
         )
 
     if saw_bare_star and not saw_keyword_only_name_after_bare_star:
-        raise SchemaError(
+        raise ValueError(
             "Bare '*' marker must be followed by at least one keyword-only parameter"
         )
 
@@ -397,15 +367,15 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
 
     1. Raise TypeError if ``parameters`` is not a list.
     2. Raise TypeError if any item is not a ``Param`` instance.
-    3. Collect duplicate names; raise ``SchemaError`` if any found.
-    4. Walk parameters in order; raise ``SchemaError`` if kind priority decreases
+    3. Collect duplicate names; raise ``ValueError`` if any found.
+    4. Walk parameters in order; raise ``ValueError`` if kind priority decreases
        (invalid ordering).
-    5. Raise ``SchemaError`` if VAR_POSITIONAL appears more than once.
-    6. Raise ``SchemaError`` if a VAR_POSITIONAL parameter has a default.
-    7. Raise ``SchemaError`` if VAR_KEYWORD appears more than once.
-    8. Raise ``SchemaError`` if a VAR_KEYWORD parameter has a default.
+    5. Raise ``ValueError`` if VAR_POSITIONAL appears more than once.
+    6. Raise ``ValueError`` if a VAR_POSITIONAL parameter has a default.
+    7. Raise ``ValueError`` if VAR_KEYWORD appears more than once.
+    8. Raise ``ValueError`` if a VAR_KEYWORD parameter has a default.
     9. Walk positional-capable parameters (POSITIONAL_ONLY, POSITIONAL_OR_KEYWORD);
-       raise ``SchemaError`` if a required parameter follows a defaulted one.
+       raise ``ValueError`` if a required parameter follows a defaulted one.
     10. Return None on success.
     """
     if not isinstance(parameters, list):
@@ -428,7 +398,7 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
         seen_names.add(spec.name)
 
     if duplicate_names:
-        raise SchemaError(f"Duplicate parameter names: {duplicate_names}")
+        raise ValueError(f"Duplicate parameter names: {duplicate_names}")
 
     # ------------------------------------------------------------------
     # Kind ordering
@@ -441,31 +411,28 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
     for index, spec in enumerate(parameters):
         kind = spec.kind
 
-        if kind not in _KIND_PRIORITY:
-            raise SchemaError(f"Unknown parameter kind: {kind!r} at index {index}")
-
         priority = _KIND_PRIORITY[kind]
         if priority < last_priority:
-            raise SchemaError(
+            raise ValueError(
                 f"Invalid parameter order at index {index}: "
                 f"{kind} comes after {last_kind}"
             )
 
         if kind == Param.VAR_POSITIONAL:
             if seen_varpos:
-                raise SchemaError("Only one VAR_POSITIONAL parameter is allowed")
+                raise ValueError("Only one VAR_POSITIONAL parameter is allowed")
             seen_varpos = True
             if spec.has_default:
-                raise SchemaError(
+                raise ValueError(
                     f"VAR_POSITIONAL parameter {spec.name!r} cannot have a default"
                 )
 
         elif kind == Param.VAR_KEYWORD:
             if seen_varkw:
-                raise SchemaError("Only one VAR_KEYWORD parameter is allowed")
+                raise ValueError("Only one VAR_KEYWORD parameter is allowed")
             seen_varkw = True
             if spec.has_default:
-                raise SchemaError(
+                raise ValueError(
                     f"VAR_KEYWORD parameter {spec.name!r} cannot have a default"
                 )
 
@@ -493,7 +460,7 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
             if has_default:
                 saw_default_in_positional_section = True
             elif saw_default_in_positional_section:
-                raise SchemaError(
+                raise ValueError(
                     f"Required parameter {spec.name!r} at index {index} cannot follow "
                     "a defaulted positional parameter"
                 )
@@ -664,16 +631,14 @@ def to_parameter_list(
 
     Raises
     ------
-    SchemaError
+    ValueError
         If the schema input is unsupported or invalid.
     """
     # ------------------------------------------------------------------
     # None -> empty schema
     # ------------------------------------------------------------------
     if schema is None:
-        normalized: list[Param] = []
-        _validate_parameter_order(normalized)
-        return normalized
+        return []
 
     # ------------------------------------------------------------------
     # TypedDict class -> use field annotations as Param.type
@@ -690,7 +655,6 @@ def to_parameter_list(
                 type=_format_annotation_tuple(base_ann),
                 description=description,
             ))
-        _validate_parameter_order(normalized)
         return normalized
 
     # ------------------------------------------------------------------
@@ -701,9 +665,7 @@ def to_parameter_list(
         items = list(schema)
 
         if not items:
-            normalized = []
-            _validate_parameter_order(normalized)
-            return normalized
+            return []
 
         if all(isinstance(item, str) for item in items):
             normalized = _param_list_from_strings(items)
@@ -718,7 +680,7 @@ def to_parameter_list(
             _validate_parameter_order(normalized)
             return normalized
 
-        raise SchemaError(
+        raise ValueError(
             "Schema sequences must be one of: list[str], tuple[str, ...], "
             "set[str], or list[Param]."
         )
@@ -726,7 +688,7 @@ def to_parameter_list(
     # ------------------------------------------------------------------
     # Unsupported input
     # ------------------------------------------------------------------
-    raise SchemaError(
+    raise ValueError(
         "Unsupported schema type. Expected one of: None, TypedDict class, "
         "list[str], tuple[str, ...], set[str], or list[Param]."
     )
@@ -769,14 +731,7 @@ def extract_io(
         - Return type as a sorted, deduplicated tuple of type strings
           (``Annotated`` unwrapped), the same shape as ``Param.type``.
 
-    Raises
-    ------
-    TypeError
-        If ``function`` is not callable.
     """
-    if not callable(function):
-        raise TypeError(f"extract_io expects a callable, got {type(function)!r}")
-
     sig = inspect.signature(function)
 
     # Prefer resolved hints; fall back to {} on unresolvable forward references.
@@ -835,18 +790,18 @@ def is_valid_parameter_order(parameters: list[Param]) -> bool:
     """Bool predicate for Python-compatible parameter ordering.
 
     Wraps ``_validate_parameter_order``: returns ``True`` on success,
-    ``False`` if a ``SchemaError`` is raised, and propagates ``TypeError``
+    ``False`` if a ``ValueError`` is raised, and propagates ``TypeError``
     to the caller unchanged.
 
     1. Call ``_validate_parameter_order(parameters)``.
-    2. If ``SchemaError`` is raised, return ``False``.
+    2. If ``ValueError`` is raised, return ``False``.
     3. If ``TypeError`` is raised, propagate to caller.
     4. Otherwise return ``True``.
     """
     try:
         _validate_parameter_order(parameters)
         return True
-    except SchemaError:
+    except ValueError:
         return False
 
 
@@ -1013,7 +968,7 @@ def insert_by_category(
     either input, even when ``items`` is empty. The result is validated via
     ``_validate_parameter_order`` before returning, so an ordering violation
     that should have been resolved upstream (e.g. a duplicate name) surfaces
-    as ``SchemaError`` here rather than silently producing an invalid schema.
+    as ``ValueError`` here rather than silently producing an invalid schema.
     """
     combined = sorted(composed + items, key=_insertion_category)
     result = [
@@ -1135,7 +1090,6 @@ def build_parameter_reports(
 def apply_parameter_reports(
     reports: Sequence[ParameterReport],
     source_labels: tuple[str, ...],
-    error_cls: type[Exception],
     stacklevel: int,
 ) -> list[Param]:
     """Apply N-way peer reconciliation reports: raise, construct, or warn.
@@ -1149,7 +1103,7 @@ def apply_parameter_reports(
     produced -- first-seen name order across sources):
 
     1. If ``report.witness_types`` is empty or ``report.kind_compatible``
-       is ``False``: raise ``error_cls`` immediately (first hit), naming
+       is ``False``: raise ``ValueError`` immediately (first hit), naming
        ``report.parameter_name`` and, for every non-``None`` entry in
        ``report.observations`` zipped positionally with ``source_labels``,
        that source's declared ``type``/``kind``.
@@ -1189,7 +1143,7 @@ def apply_parameter_reports(
                 for label, spec in zip(source_labels, report.observations)
                 if spec is not None
             )
-            raise error_cls(
+            raise ValueError(
                 f"Parameter {report.parameter_name!r} has no compatible "
                 f"reconciliation across its declaring sources: {conflicts}."
             )

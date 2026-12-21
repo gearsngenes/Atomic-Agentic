@@ -6,7 +6,6 @@ import pytest
 
 from atomic_agentic.agents.statement_gates import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
-from atomic_agentic.exceptions import BlackboardParseError, ToolRegistrationError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
@@ -75,7 +74,7 @@ class TestParseStatementAssignment:
         ],
     )
     def test_illegal_target_shapes_raise(self, statement: str) -> None:
-        with pytest.raises(BlackboardParseError):
+        with pytest.raises(ValueError):
             parse_statement(statement)
 
     @pytest.mark.parametrize(
@@ -84,21 +83,21 @@ class TestParseStatementAssignment:
          "__result__ = _SUB_1"],
     )
     def test_sub_name_anywhere_in_a_statement_raises(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="_SUB_"):
+        with pytest.raises(ValueError, match="_SUB_"):
             parse_statement(source)
 
     def test_sub_prefixed_attribute_name_is_not_a_name(self) -> None:
         # an attribute is not an ast.Name; the by-name sandbox preflight handles it
-        with pytest.raises(BlackboardParseError, match="sandbox|not"):
+        with pytest.raises(ValueError, match="sandbox|not"):
             parse_statement("y = x._SUB_0")
 
     def test_reserved_task_result_prefix_on_target_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="task_result_"):
+        with pytest.raises(ValueError, match="task_result_"):
             parse_statement("task_result_0 = 1")
 
     @pytest.mark.parametrize("target", ["__attr__", "py_builtin", "len", "open"])
     def test_reserved_name_on_target_raises(self, target: str) -> None:
-        with pytest.raises(BlackboardParseError, match="reserved"):
+        with pytest.raises(ValueError, match="reserved"):
             parse_statement(f"{target} = 1")
 
     @pytest.mark.parametrize("target", ["_x", "__random_name__"])
@@ -110,7 +109,7 @@ class TestParseStatementAssignment:
         ["y = __attr__('abc', 'upper')", "y = py_builtin('len', 'abc')", "__attr__(1, 'x')"],
     )
     def test_calling_a_sentinel_from_source_raises(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="reserved by the framework"):
+        with pytest.raises(ValueError, match="reserved by the framework"):
             parse_statement(source)
 
     @pytest.mark.parametrize("source", ["y = len('abc')", "y = 'abc'.upper()", "y = inner(1)"])
@@ -118,7 +117,7 @@ class TestParseStatementAssignment:
         assert parse_statement(source).target == "y"
 
     def test_constant_expression_that_fails_to_evaluate_raises(self) -> None:
-        with pytest.raises(BlackboardParseError) as exc_info:
+        with pytest.raises(ValueError) as exc_info:
             parse_statement("x = 1 / 0")
 
         assert isinstance(exc_info.value.__cause__, ZeroDivisionError)
@@ -171,18 +170,18 @@ class TestParseStatementCallShapes:
 
     @pytest.mark.parametrize("source", ["return", "return 1", "return add(1, 2)"])
     def test_return_is_rejected_with_the_result_hint(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="__result__ ="):
+        with pytest.raises(ValueError, match="__result__ ="):
             parse_statement(source)
 
     def test_generic_rejection_no_longer_mentions_return(self) -> None:
-        with pytest.raises(BlackboardParseError) as exc_info:
+        with pytest.raises(ValueError) as exc_info:
             parse_statement("x += 1")
 
         assert "return" not in str(exc_info.value)
 
     @pytest.mark.parametrize("source", ["__build_class__ = 1", "py_builtin = 1", "__attr__ = 1"])
     def test_other_framework_names_stay_rejected_as_targets(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="reserved"):
+        with pytest.raises(ValueError, match="reserved"):
             parse_statement(source)
 
     @pytest.mark.parametrize(
@@ -191,11 +190,11 @@ class TestParseStatementCallShapes:
          "__result__ = y = 1", "__result__ += 1"],
     )
     def test_result_name_stays_rejected_in_other_roles(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError):
+        with pytest.raises(ValueError):
             parse_statement(source)
 
     def test_result_assignment_of_constant_that_fails_to_evaluate_raises(self) -> None:
-        with pytest.raises(BlackboardParseError) as exc_info:
+        with pytest.raises(ValueError) as exc_info:
             parse_statement("__result__ = 1 / 0")
 
         assert isinstance(exc_info.value.__cause__, ZeroDivisionError)
@@ -282,27 +281,27 @@ class TestParseStatementAttributeCalls:
 
     @pytest.mark.parametrize("method", ["format", "format_map", "ljust", "encode", "no_such_method"])
     def test_method_in_no_permitted_class_raises_at_parse_time(self, method: str) -> None:
-        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement(f"y = obj.{method}(1)")
 
     def test_dunder_method_call_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="dunder"):
+        with pytest.raises(ValueError, match="dunder"):
             parse_statement("y = obj.__reduce__()")
 
     def test_bare_dunder_access_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="dunder"):
+        with pytest.raises(ValueError, match="dunder"):
             parse_statement("y = obj.__class__")
 
     def test_mid_chain_dunder_access_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="dunder"):
+        with pytest.raises(ValueError, match="dunder"):
             parse_statement("y = obj.__class__.attr")
 
     def test_unknown_attribute_read_is_rejected_at_parse_time(self) -> None:
-        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement("y = obj.nope")
 
     def test_constant_read_object_that_fails_to_evaluate_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="attribute read's object"):
+        with pytest.raises(ValueError, match="attribute read's object"):
             parse_statement("y = (1/0).upper")
 
 
@@ -355,7 +354,7 @@ class TestParseStatementAttributeReads:
         assert len(self._parse("y = x.upper()").steps) == 1
 
     def test_constant_object_expression_that_fails_to_evaluate_raises(self) -> None:
-        with pytest.raises(BlackboardParseError) as exc_info:
+        with pytest.raises(ValueError) as exc_info:
             parse_statement("y = (1/0).to_bytes(2, 'big')")
 
         assert isinstance(exc_info.value.__cause__, ZeroDivisionError)
@@ -383,34 +382,34 @@ class TestKeywordHoistOrder:
 
 class TestParseStatementRejectedForms:
     def test_ternary_call_in_body_branch_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expression"):
+        with pytest.raises(ValueError, match="conditional expression"):
             parse_statement("y = f() if flag else 2")
 
     def test_ternary_call_in_orelse_branch_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expression"):
+        with pytest.raises(ValueError, match="conditional expression"):
             parse_statement("y = 1 if flag else g()")
 
     def test_ternary_call_in_both_branches_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expression"):
+        with pytest.raises(ValueError, match="conditional expression"):
             parse_statement("y = f() if True else g()")
 
     def test_ternary_with_no_call_anywhere_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expressions are not supported"):
+        with pytest.raises(ValueError, match="conditional expressions are not supported"):
             parse_statement("y = 1 if flag else 2")
 
     def test_ternary_call_only_in_condition_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expression"):
+        with pytest.raises(ValueError, match="conditional expression"):
             parse_statement("y = 1 if cond() else 2")
 
     def test_and_or_still_parse(self) -> None:
         assert parse_statement("y = a and b or c").target == "y"
 
     def test_await_in_assignment_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="await"):
+        with pytest.raises(ValueError, match="await"):
             parse_statement("y = await f()")
 
     def test_bare_top_level_await_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="await"):
+        with pytest.raises(ValueError, match="await"):
             parse_statement("await f()")
 
     @pytest.mark.parametrize(
@@ -424,27 +423,27 @@ class TestParseStatementRejectedForms:
         ],
     )
     def test_comprehensions_and_lambdas_raise(self, statement: str) -> None:
-        with pytest.raises(BlackboardParseError):
+        with pytest.raises(ValueError):
             parse_statement(statement)
 
     def test_lambda_used_directly_as_a_calls_own_callee_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="lambda"):
+        with pytest.raises(ValueError, match="lambda"):
             parse_statement("y = (lambda x: x)(1)")
 
     def test_if_statement_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="expected an assignment"):
+        with pytest.raises(ValueError, match="expected an assignment"):
             parse_statement("if True:\n    pass")
 
     def test_for_statement_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="expected an assignment"):
+        with pytest.raises(ValueError, match="expected an assignment"):
             parse_statement("for i in range(3):\n    pass")
 
     def test_multiple_statements_raises(self) -> None:
-        with pytest.raises(BlackboardParseError, match="exactly one statement"):
+        with pytest.raises(ValueError, match="exactly one statement"):
             parse_statement("x = 1\ny = 2")
 
     def test_genuine_syntax_error_raises(self) -> None:
-        with pytest.raises(BlackboardParseError):
+        with pytest.raises(ValueError):
             parse_statement("x = 1 +")
 
 
@@ -465,7 +464,7 @@ class TestParseFirstStatement:
         assert statement.source == "x = add(1, 2)" and dropped == 0
 
     def test_only_notes_is_an_error(self) -> None:
-        with pytest.raises(BlackboardParseError, match="no statement"):
+        with pytest.raises(ValueError, match="no statement"):
             parse_first_statement('"just a note"')
 
     def test_boolop_hoists_every_call(self) -> None:
@@ -475,7 +474,7 @@ class TestParseFirstStatement:
 
     @pytest.mark.parametrize("source", ["x = 1 if a else 2", "x = 1 if a else g()"])
     def test_every_ternary_is_rejected(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional expression"):
+        with pytest.raises(ValueError, match="conditional expression"):
             parse_first_statement(source)
 
     def test_fence_is_stripped(self) -> None:
@@ -526,11 +525,11 @@ class TestParseGeneration:
     def test_if_statement_always_raises_with_prior_work(self) -> None:
         text = "x = add(1, 2)\nif x > 0:\n    y = add(1, 2)"
 
-        with pytest.raises(BlackboardParseError, match="conditional statements"):
+        with pytest.raises(ValueError, match="conditional statements"):
             parse_generation(text)
 
     def test_if_statement_always_raises_with_no_prior_work(self) -> None:
-        with pytest.raises(BlackboardParseError, match="conditional statements"):
+        with pytest.raises(ValueError, match="conditional statements"):
             parse_generation("if True:\n    y = 1")
 
     def test_falling_off_the_end_with_no_return_simply_means_plan_is_done(self) -> None:
@@ -557,7 +556,7 @@ class TestParseGeneration:
     def test_two_fenced_blocks_are_rejected_not_merged(self) -> None:
         text = "```python\nx = add(1, 2)\n```\nthen\n```python\n__result__ = x\n```"
 
-        with pytest.raises(BlackboardParseError):
+        with pytest.raises(ValueError):
             parse_generation(text)
 
     def test_backticks_inside_a_string_do_not_close_the_fence(self) -> None:
@@ -571,7 +570,7 @@ class TestParseGeneration:
     def test_all_statement_errors_collected_with_line_numbers(self) -> None:
         text = "x = add(1, 2)\nif x:\n    y = 1\nz += 1\nw = add(x, 1)"
 
-        with pytest.raises(BlackboardParseError) as excinfo:
+        with pytest.raises(ValueError) as excinfo:
             parse_generation(text)
 
         lines = str(excinfo.value).split("\n")
@@ -580,11 +579,11 @@ class TestParseGeneration:
         assert lines[1].startswith("line 4: ")
 
     def test_duplicate_keyword_rejected_by_compile_gate(self) -> None:
-        with pytest.raises(BlackboardParseError, match=r"line 1: .*keyword argument repeated"):
+        with pytest.raises(ValueError, match=r"line 1: .*keyword argument repeated"):
             parse_generation("x = add(a=1, a=2)")
 
     def test_debug_assignment_rejected_by_compile_gate(self) -> None:
-        with pytest.raises(BlackboardParseError, match=r"line 2: .*__debug__"):
+        with pytest.raises(ValueError, match=r"line 2: .*__debug__"):
             parse_generation("x = add(1, 2)\n__debug__ = 1")
 
     def test_error_after_result_assignment_is_not_reported(self) -> None:
@@ -593,7 +592,7 @@ class TestParseGeneration:
     def test_compile_gate_skipped_when_a_statement_error_exists(self) -> None:
         text = "await add(1, 2)\nx = add(a=1, a=2)"
 
-        with pytest.raises(BlackboardParseError) as excinfo:
+        with pytest.raises(ValueError) as excinfo:
             parse_generation(text)
 
         message = str(excinfo.value)
@@ -601,11 +600,11 @@ class TestParseGeneration:
         assert "keyword argument repeated" not in message
 
     def test_walrus_rejected(self) -> None:
-        with pytest.raises(BlackboardParseError, match="walrus assignment"):
+        with pytest.raises(ValueError, match="walrus assignment"):
             parse_generation("x = (y := 1)")
 
     def test_yield_rejected(self) -> None:
-        with pytest.raises(BlackboardParseError, match="yield expressions are not supported"):
+        with pytest.raises(ValueError, match="yield expressions are not supported"):
             parse_generation("x = yield 1")
 
 
@@ -634,12 +633,12 @@ class TestToolNameAndContextChecks:
 
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS])
     def test_framework_names_are_rejected_as_tool_names(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError, match="reserved for the framework"):
+        with pytest.raises(ValueError, match="reserved for the framework"):
             check_script_tool_name(name)
 
     @pytest.mark.parametrize("name", ["len", "open", "input", "ValueError", "__import__"])
     def test_real_builtins_are_rejected_as_tool_names(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError, match="real Python builtin"):
+        with pytest.raises(ValueError, match="real Python builtin"):
             check_script_tool_name(name)
 
     def test_context_clashes_name_only_tool_ids(self) -> None:
@@ -667,7 +666,7 @@ class TestToolNameAndContextChecks:
         assert is_script_reserved_name("_SUB_3")
 
     def test_a_sub_prefixed_tool_name_is_rejected(self) -> None:
-        with pytest.raises(ToolRegistrationError, match="_SUB_"):
+        with pytest.raises(ValueError, match="_SUB_"):
             check_script_tool_name("_SUB_x")
 
 
@@ -820,20 +819,20 @@ class TestParserReadsSandbox:
         box = _sandbox(unknown=["zfill"])
 
         assert _own(parse_statement("z = s.zfill(5)", box)).tool == ATTR_ALIAS
-        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement("z = s.zfill(5)")
 
     def test_a_method_in_the_unknown_box_passes_and_an_unlisted_one_does_not(self) -> None:
         box = _sandbox(unknown=["status"])
 
         assert _own(parse_statement("z = r.status()", box)).tool == ATTR_ALIAS
-        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement("z = r.other()", box)
 
     def test_an_attr_level_of_none_leaves_only_the_unknown_box(self) -> None:
         box = _sandbox(attr_level="none")
 
-        with pytest.raises(BlackboardParseError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement("z = s.upper()", box)
 
     def test_the_sandbox_reaches_a_nested_call(self) -> None:
@@ -852,13 +851,13 @@ class TestParserReadsSandbox:
 
         assert _own(first).tool == ATTR_ALIAS
         assert _own(statements[0]).tool == ATTR_ALIAS
-        with pytest.raises(BlackboardParseError, match="zfill"):
+        with pytest.raises(ValueError, match="zfill"):
             parse_generation("a = s.zfill(5)")
 
     def test_a_dunder_method_is_still_rejected(self) -> None:
         box = _sandbox(unknown=["status"])
 
-        with pytest.raises(BlackboardParseError, match="dunder"):
+        with pytest.raises(ValueError, match="dunder"):
             parse_statement("z = s.__len__()", box)
 
 
@@ -876,7 +875,7 @@ class TestAttrNamePossible:
         assert not attr_name_possible("definitely_not_a_method", Sandbox())
 
     def test_the_method_call_parse_message_is_unchanged(self) -> None:
-        with pytest.raises(BlackboardParseError, match="method 'nope' is not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="method 'nope' is not in the currently available sandbox"):
             _parse_statement("y = x.nope()", Sandbox())
 
 

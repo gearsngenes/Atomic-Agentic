@@ -7,7 +7,6 @@ import io
 
 import pytest
 
-from atomic_agentic.exceptions import BlackboardParseError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
@@ -66,11 +65,11 @@ class TestVetRejects:
         ],
     )
     def test_rejection(self, source: str, message: str) -> None:
-        with pytest.raises(BlackboardParseError, match=message):
+        with pytest.raises(ValueError, match=message):
             vet(source)
 
     def test_every_problem_is_reported_with_its_line(self) -> None:
-        with pytest.raises(BlackboardParseError) as caught:
+        with pytest.raises(ValueError) as caught:
             vet("import os\nx = nope\ny = open")
 
         lines = str(caught.value).splitlines()
@@ -88,14 +87,14 @@ class TestVetClassDunders:
 
     @pytest.mark.parametrize("name", ["__getattr__", "__setattr__", "__delattr__"])
     def test_attribute_hooks_are_refused_in_a_class(self, name: str) -> None:
-        with pytest.raises(BlackboardParseError, match=f"defining '{name}'"):
+        with pytest.raises(ValueError, match=f"defining '{name}'"):
             vet(f"class A:\n    def {name}(self, *a):\n        pass")
 
     def test_dunder_shaped_names_outside_a_class_body_are_not_checked(self) -> None:
         vet("__result__ = 1\ndef f():\n    __x__ = 1\nclass A:\n    def go(self):\n        __y__ = 1\n        return __y__")
 
     def test_a_class_nested_in_a_function_is_still_a_class(self) -> None:
-        with pytest.raises(BlackboardParseError, match="defining '__del__'"):
+        with pytest.raises(ValueError, match="defining '__del__'"):
             vet("def f():\n    class A:\n        def __del__(self):\n            pass")
 
     def test_the_node_list_names_exist_and_exclude_imports(self) -> None:
@@ -105,7 +104,7 @@ class TestVetClassDunders:
 
 class TestVetResultScope:
     def test_a_user_function_named_like_a_comprehension_scope_is_still_checked(self) -> None:
-        with pytest.raises(BlackboardParseError, match="never assign it at top level"):
+        with pytest.raises(ValueError, match="never assign it at top level"):
             vet("def genexpr():\n    __result__ = 1\ngenexpr()")
 
     @pytest.mark.parametrize(
@@ -118,11 +117,11 @@ class TestVetResultScope:
         ],
     )
     def test_a_local_result_assignment_is_rejected(self, source: str) -> None:
-        with pytest.raises(BlackboardParseError, match="never assign it at top level"):
+        with pytest.raises(ValueError, match="never assign it at top level"):
             vet(source)
 
     def test_the_message_names_the_line_of_the_scope(self) -> None:
-        with pytest.raises(BlackboardParseError, match="line 2: you define __result__ locally"):
+        with pytest.raises(ValueError, match="line 2: you define __result__ locally"):
             vet("x = 1\ndef main():\n    __result__ = x\nmain()")
 
     @pytest.mark.parametrize(

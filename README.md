@@ -168,7 +168,7 @@ mappings with string values. The role must be `system`, `user` or
 `assistant` (case-insensitive), at least one `user` message is required, and
 every message needs non-blank content, except that a `user` message may be
 blank while the engine has attachments. A system message is optional.
-Anything else raises `LLMEngineError`. A missing reply text is `""`; a
+Anything else raises `TypeError` or `ValueError`. A missing reply text is `""`; a
 structured call returns `None` only for a JSON `null`.
 
 **Runtime parameters.** Generation settings are the provider's own call
@@ -313,9 +313,8 @@ on the async path; the default is `1`).
 
 `ReActAgent` decides one statement per round and reacts to each result before
 choosing the next. It spends one round per statement (`statements_limit`,
-default 20, `None` for unbounded); when only one round is left, the statement it
-writes must be a `return`, so a run always ends with an answer or raises
-`ToolAgentError`.
+default 20, `None` for unbounded) and ends by assigning `__result__`; if it
+spends every round without one, the run ends with `None` and a warning is logged.
 
 ```python
 from atomic_agentic.agents import ReActAgent

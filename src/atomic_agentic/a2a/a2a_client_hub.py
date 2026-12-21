@@ -11,9 +11,8 @@ from urllib.parse import urlsplit
 import grpc
 import httpx
 from a2a.client import Client, ClientConfig, create_client
-from a2a.client.errors import A2AClientError, A2AClientTimeoutError, AgentCardResolutionError
 from a2a.extensions.common import find_extension_by_uri
-from a2a.helpers import get_data_parts, new_data_part
+from a2a.helpers import get_data_parts, get_text_parts, new_data_part
 from a2a.types import AgentCard, Message, Part, Role, SendMessageRequest, StreamResponse, TaskState
 from google.protobuf.json_format import MessageToDict
 
@@ -28,7 +27,6 @@ from ..constants.a2a_sdk import (
     VALID_TRANSPORT_MODES,
 )
 from ..constants.core import HeaderValue
-from ..exceptions import A2AProxyError
 from ..models.a2a_sdk import A2AtomicSkillMetadata, A2ASendResult
 from ..utils.core import (
     apply_name_filter,
@@ -144,7 +142,7 @@ class A2AClientHub:
            connect/resolve/close cycle resolves only the agent card.
         """
         if not isinstance(location, str):
-            raise ValueError("location must be a string.")
+            raise TypeError("location must be a string.")
         resolved_location = location.strip()
         if not resolved_location:
             raise ValueError("location must be a non-empty string.")
@@ -164,9 +162,9 @@ class A2AClientHub:
             timeout_seconds, "timeout_seconds"
         )
         self._client_kwargs: dict[str, Any] | None = self._normalize_client_kwargs(client_kwargs)
-        if relative_card_path is not None and (
-            not isinstance(relative_card_path, str) or not relative_card_path.strip()
-        ):
+        if relative_card_path is not None and not isinstance(relative_card_path, str):
+            raise TypeError("relative_card_path must be a string when provided.")
+        if relative_card_path is not None and not relative_card_path.strip():
             raise ValueError("relative_card_path must be a non-empty string when provided.")
         self._relative_card_path: str | None = relative_card_path
         self._location: str = resolved_location
@@ -330,7 +328,7 @@ class A2AClientHub:
         if value is None:
             return None
         if not isinstance(value, Mapping):
-            raise ValueError("client_kwargs must be a mapping when provided.")
+            raise TypeError("client_kwargs must be a mapping when provided.")
         for key in ("headers", "timeout"):
             if key in value:
                 raise ValueError(
@@ -372,18 +370,6 @@ class A2AClientHub:
                 client_config=config,
                 relative_card_path=self._relative_card_path,
             )
-        except (
-            A2AClientError,
-            A2AClientTimeoutError,
-            AgentCardResolutionError,
-            httpx.HTTPError,
-            ValueError,
-        ) as exc:
-            await httpx_client.aclose()
-            raise A2AProxyError(
-                f"{type(self).__name__}: failed to connect to {self._location!r} "
-                f"via {self._transport_mode}: {exc}"
-            ) from exc
         except BaseException:
             await httpx_client.aclose()
             raise
@@ -519,12 +505,12 @@ class A2AClientHub:
         return dict(self._atomic_skills)
 
     def get_skill(self, name: str) -> A2AtomicSkillMetadata:
-        """The stored metadata for one remote skill; raises A2AProxyError
+        """The stored metadata for one remote skill; raises KeyError
         naming the skill when it is not in the cached skills."""
         skills = self.list_skills()
         key = normalize_name_key(name)
         if key not in skills:
-            raise A2AProxyError(
+            raise KeyError(
                 f"A2AClientHub: skill {name!r} not found; available: {sorted(skills)!r}."
             )
         return skills[key]
@@ -559,12 +545,12 @@ class A2AClientHub:
     @staticmethod
     def _unwrap_atomic_result(parts: tuple[Part, ...]) -> Any:
         if len(parts) != 1 or not parts[0].HasField("data"):
-            raise A2AProxyError(
+            raise ValueError(
                 f"A2AClientHub: call_atomic_skill expected exactly one data Part back, got {parts!r}."
             )
         payload = get_data_parts(parts)[0]
         if not isinstance(payload, dict) or set(payload.keys()) != {ATOMIC_RESULT_KEY}:
-            raise A2AProxyError(
+            raise ValueError(
                 f"A2AClientHub: call_atomic_skill response missing/malformed {ATOMIC_RESULT_KEY!r} key: {payload!r}."
             )
         return payload[ATOMIC_RESULT_KEY]
@@ -776,10 +762,12 @@ class A2AClientHub:
         StreamResponse (streaming=False guarantees this). 5-7. Unwrap the
         response into an A2ASendResult: a completed or input-required task
         returns its status-message parts followed by every artifact's parts;
-        any other state raises A2AProxyError. 8. Close the connection if it
+        any other state raises RuntimeError. 8. Close the connection if it
         was opened just for this call.
         """
-        if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)) or not parts:
+        if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)):
+            raise TypeError("parts must be a sequence of a2a-sdk Part objects.")
+        if not parts:
             raise ValueError("parts must be a non-empty sequence of a2a-sdk Part objects.")
         if not all(isinstance(part, Part) for part in parts):
             raise TypeError("every item in parts must be an a2a-sdk Part instance.")
@@ -817,16 +805,13 @@ class A2AClientHub:
                 metadata=dict(metadata) if metadata is not None else None,
             )
 
-            try:
-                stream_response: StreamResponse | None = None
-                async for item in client.send_message(request):
-                    stream_response = item
-                    break  # streaming=False guarantees exactly one item.
-            except (A2AClientError, A2AClientTimeoutError, httpx.HTTPError, ValueError) as exc:
-                raise A2AProxyError(f"{type(self).__name__}: send_parts failed: {exc}") from exc
+            stream_response: StreamResponse | None = None
+            async for item in client.send_message(request):
+                stream_response = item
+                break  # streaming=False guarantees exactly one item.
 
             if stream_response is None:
-                raise A2AProxyError(f"{type(self).__name__}: send_parts received no response.")
+                raise RuntimeError(f"{type(self).__name__}: send_parts received no response.")
 
             if stream_response.HasField("message"):
                 reply = stream_response.message
@@ -848,16 +833,22 @@ class A2AClientHub:
                         state=TaskState.Name(state),
                     )
                 if state in TERMINAL_FAILURE_STATES:
-                    raise A2AProxyError(
-                        f"{type(self).__name__}: remote task ended in state {TaskState.Name(state)!r}"
+                    remote = (
+                        "\n".join(get_text_parts(task.status.message.parts))
+                        if task.status.HasField("message")
+                        else ""
                     )
-                raise A2AProxyError(
+                    raise RuntimeError(
+                        f"{type(self).__name__}: remote task ended in state {TaskState.Name(state)!r}"
+                        + (f": {remote}" if remote else "")
+                    )
+                raise RuntimeError(
                     f"{type(self).__name__}: remote task returned unsupported state "
                     f"{TaskState.Name(state)!r}; only completed and input-required are returned "
                     f"(submitted/working shouldn't occur under blocking config)"
                 )
 
-            raise A2AProxyError(f"{type(self).__name__}: response had neither task nor message")
+            raise ValueError(f"{type(self).__name__}: response had neither task nor message")
         finally:
             if owns_client:
                 await client.close()

@@ -12,7 +12,6 @@ import pytest
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.results import AtomicResult
 from atomic_agentic.models.parameters import OptionalParam, Param
-from atomic_agentic.exceptions import SchemaError
 
 
 class EchoInvokable(AtomicInvokable):
@@ -76,6 +75,10 @@ class TestAtomicInvokableConstruction:
         with pytest.raises(ValueError):
             make_invokable(description=bad_description)
 
+    def test_non_str_description_raises_type_error(self) -> None:
+        with pytest.raises(TypeError, match="description"):
+            make_invokable(description=5)  # type: ignore[arg-type]
+
     def test_non_list_parameters_raise(self) -> None:
         with pytest.raises(TypeError):
             EchoInvokable(
@@ -95,7 +98,7 @@ class TestAtomicInvokableConstruction:
             make_param("x", 1),
         ]
 
-        with pytest.raises(TypeError):
+        with pytest.raises(ValueError, match="Duplicate parameter names"):
             make_invokable(parameters=params)
 
     def test_invalid_parameter_name_is_rejected_by_param(self) -> None:
@@ -105,7 +108,7 @@ class TestAtomicInvokableConstruction:
     def test_mismatched_parameter_index_raises(self) -> None:
         params = [make_param("x", 1)]
 
-        with pytest.raises(TypeError):
+        with pytest.raises(ValueError, match="mismatched index"):
             make_invokable(parameters=params)
 
     def test_non_string_return_type_raises(self) -> None:
@@ -785,7 +788,7 @@ class TestAtomicInvokableDefaultMutators:
             make_param("b", 1),
         ])
 
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             invokable.set_defaults({"a": 1})
 
     def test_set_defaults_keyword_only_any_order(self) -> None:
@@ -830,10 +833,10 @@ class TestAtomicInvokableDefaultMutators:
 
         assert "unknown" not in str(excinfo.value)
 
-    def test_set_defaults_order_violation_raises_schema_error_naming_param(self) -> None:
+    def test_set_defaults_order_violation_raises_value_error_naming_param(self) -> None:
         invokable = _two_required()
 
-        with pytest.raises(SchemaError, match="'b'"):
+        with pytest.raises(ValueError, match="'b'"):
             invokable.set_defaults({"a": 1})
 
     def test_set_defaults_batch_judged_on_final_state(self) -> None:
@@ -895,14 +898,14 @@ class TestAtomicInvokableDefaultMutators:
 
         assert "have no default" not in str(excinfo.value)
 
-    def test_remove_defaults_order_violation_raises_schema_error(self) -> None:
+    def test_remove_defaults_order_violation_raises_value_error(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("a", 0, default=1),
             make_param("b", 1, default=2),
         ])
 
         # Removing only "b" would leave a required positional after a defaulted one.
-        with pytest.raises(SchemaError, match="'b'"):
+        with pytest.raises(ValueError, match="'b'"):
             invokable.remove_defaults(["b"])
 
         invokable.remove_defaults(["a", "b"])
@@ -923,7 +926,7 @@ class TestAtomicInvokableDefaultMutators:
         ])
         snapshot = invokable.parameters
 
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             invokable.remove_defaults(["b"])
 
         assert invokable.parameters == snapshot

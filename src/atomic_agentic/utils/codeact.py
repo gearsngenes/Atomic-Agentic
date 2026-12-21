@@ -30,7 +30,6 @@ from ..constants.prompts import (
     SANDBOX_REFUSAL,
 )
 from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
-from ..exceptions import BlackboardParseError
 from .script import attr_name_possible
 
 if TYPE_CHECKING:
@@ -144,7 +143,7 @@ def vet_script(
     context_names: Iterable[str],
 ) -> ast.Module:
     """
-    Return the parsed tree of ``source``, or raise ``BlackboardParseError``.
+    Return the parsed tree of ``source``, or raise ``ValueError``.
 
     A syntax or compile error is reported alone; every other problem is
     reported together, one ``line N: ...`` each. ``source`` has no code fence.
@@ -154,9 +153,9 @@ def vet_script(
         tree = ast.parse(source)
         compile(source, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
     except SyntaxError as e:
-        raise BlackboardParseError(f"line {e.lineno or 1}: {e.msg}") from e
+        raise ValueError(f"line {e.lineno or 1}: {e.msg}") from e
     if not tree.body:
-        raise BlackboardParseError("no code found in the reply; reply with one ```python block.")
+        raise ValueError("no code found in the reply; reply with one ```python block.")
 
     # 2. What the script defines, anywhere: a definition may sit below its use
     nodes = list(ast.walk(tree))
@@ -206,7 +205,7 @@ def vet_script(
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
 
     if problems:
-        raise BlackboardParseError("\n".join(f"line {line}: {text}" for line, text in sorted(problems)))
+        raise ValueError("\n".join(f"line {line}: {text}" for line, text in sorted(problems)))
     return tree
 
 

@@ -5,7 +5,6 @@ from .gemini_engine import GeminiEngine
 from .mistral_engine import MistralEngine
 from .anthropic_engine import AnthropicEngine
 from .litellm_engine import LiteLLMEngine
-from ..exceptions import LLMEngineError
 from ..utils.core import run_coro_sync
 
 __all__ = [
@@ -16,6 +15,5 @@ __all__ = [
     "LlamaCppEngine",
     "AnthropicEngine",
     "LiteLLMEngine",
-    "LLMEngineError",
     "run_coro_sync",
 ]

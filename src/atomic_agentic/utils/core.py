@@ -178,7 +178,9 @@ def normalize_name_key(name: str) -> str:
 
 def normalize_timeout_seconds(value: Any, param_name: str) -> float:
     """Return ``value`` as a float; it must be a real number (not a bool) above zero."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{param_name} must be a number.")
+    if not value > 0:
         raise ValueError(f"{param_name} must be a positive number.")
     return float(value)
 
@@ -251,9 +253,6 @@ def run_coro_sync(awaitable: Awaitable[T], loop: asyncio.AbstractEventLoop | Non
     if error_box:
         raise error_box[0]
 
-    if not result_box:
-        raise RuntimeError("Awaitable completed without producing a result.")
-
     return result_box[0]
 
 
@@ -287,7 +286,7 @@ def normalize_headers(
     Contract
     --------
     - ``None`` returns ``None``.
-    - Non-mapping inputs raise ``ValueError``.
+    - Non-mapping inputs raise ``TypeError``.
     - Header names must be strings.
     - Header names must be non-empty after stripping.
     - Header values may be strings, ints, floats, bools, bytes, or bytearrays.
@@ -307,7 +306,7 @@ def normalize_headers(
         return None
 
     if not isinstance(value, Mapping):
-        raise ValueError("headers must be a mapping.")
+        raise TypeError("headers must be a mapping.")
 
     normalized: dict[str, str] = {}
 
@@ -419,7 +418,7 @@ def _validate_name_list(
         return None
 
     if not isinstance(value, list):
-        raise ValueError(f"{param_name} must be a list of strings when provided.")
+        raise TypeError(f"{param_name} must be a list of strings when provided.")
 
     if len(value) == 0:
         raise ValueError(

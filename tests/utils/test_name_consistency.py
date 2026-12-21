@@ -133,7 +133,7 @@ class TestPromptTemplateNames:
         assert template.invoke({"x": "v"}).result == "v"
 
     def test_two_spellings_in_the_list_are_a_duplicate(self) -> None:
-        with pytest.raises(TypeError, match="duplicate parameter names"):
+        with pytest.raises(ValueError, match="Duplicate parameter names"):
             PromptTemplate("{x}", name="t", description=".", parameters=["x", "ｘ"])
 
     @pytest.mark.parametrize("template, rendered", [

@@ -11,7 +11,6 @@ import pytest
 
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.constants.a2a_sdk import GENERIC_SHAPE_GUIDANCE
-from atomic_agentic.exceptions import A2AProxyError
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AProxyToolResult
@@ -95,12 +94,12 @@ class TestNaming:
         assert named.remote_name is None
 
     def test_unknown_skill_raises(self) -> None:
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(KeyError):
             A2AProxyTool(_FakeHub(), "missing")
 
     def test_blank_name_raises(self) -> None:
         # No check of its own: a blank name is just an unknown skill.
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(KeyError):
             A2AProxyTool(_FakeHub(), "  ")
 
     def test_constructor_takes_only_hub_and_name(self) -> None:

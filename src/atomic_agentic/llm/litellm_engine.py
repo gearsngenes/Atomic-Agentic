@@ -12,7 +12,6 @@ except ImportError as _exc:
     _SDK_IMPORT_ERROR = _exc
 
 from .base import LLMEngine
-from ..exceptions import LLMEngineError
 from ..models.results.llm import LiteLLMTokenUsage, RemoteLLMModelData
 from ..utils.core import format_missing_dependency
 
@@ -107,27 +106,27 @@ class LiteLLMEngine(LLMEngine):
         """
         # 1. SDK presence check
         if litellm is None:
-            raise LLMEngineError(
+            raise ImportError(
                 "LiteLLMEngine "
                 + format_missing_dependency("litellm", "litellm", _SDK_IMPORT_ERROR)
             ) from _SDK_IMPORT_ERROR
 
         # 2. Client type
         if client is not None and not isinstance(client, litellm.Router):
-            raise LLMEngineError(
+            raise TypeError(
                 f"LiteLLMEngine: 'client' must be a litellm.Router, got {type(client).__name__}."
             )
 
         # 3. One connection source
         if client is not None and kwargs:
-            raise LLMEngineError(
+            raise ValueError(
                 "LiteLLMEngine: pass either 'client' or call kwargs, not both."
             )
 
         # Engine-owned keys (and unsupported streaming) cannot be call kwargs
         reserved = sorted(set(kwargs) & self._RESERVED_RUNTIME_KEYS)
         if reserved:
-            raise LLMEngineError(
+            raise ValueError(
                 f"LiteLLMEngine: {reserved} are managed by the engine and cannot be "
                 "passed as call kwargs (streaming is unsupported)."
             )
@@ -227,7 +226,7 @@ class LiteLLMEngine(LLMEngine):
                 return LiteLLMTokenUsage(
                     input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
                 )
-            raise LLMEngineError(
+            raise ValueError(
                 "LiteLLMEngine._extract_token_usage: provider response did "
                 "not include usage data"
             )

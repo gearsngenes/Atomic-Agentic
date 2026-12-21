@@ -5,8 +5,7 @@ ToolStatementAgent: the statement family's shared ancestor.
 statements that run against the sandbox. This class owns what is specific to
 that grammar and nothing else: ``_commit`` (file executed statements, bind
 their targets), ``_namespace`` (the context's current values, the snapshot a
-statement runs against), the failure text of an exhausted regeneration budget
-(``_exhaustion_detail``), and the statement fields of the result
+statement runs against), and the statement fields of the result
 (``usage_report``, ``failed_call_count``). Everything generic (the sandbox, the
 instructions, the context-name checks, ``_reject_draft``, the task frame) stays
 on ``ToolAgent``.
@@ -30,7 +29,7 @@ from ..models.agents.statement_models import Statement
 from ..models.agents.tasks import ToolStatementTask
 from ..models.results.agents import ToolStatementAgentResult
 from ..utils.agents import build_usage_report
-from ..utils.statements import check_statements, render_statements
+from ..utils.statements import check_statements
 
 
 class ToolStatementAgent(ToolAgent, ABC):
@@ -45,8 +44,6 @@ class ToolStatementAgent(ToolAgent, ABC):
     - ``_issues``: the shared vet check (names, bindings, readonly, budget).
     - ``_build_record_from_task``: the statement record (``_RECORD_CLS``, with
       ``_extra_record_fields`` for a family's own fields).
-    - ``_exhaustion_detail``: the round's failed statements for the
-      budget-exhausted error.
     - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
       on top of ``ToolAgent``'s payload.
     """
@@ -115,12 +112,6 @@ class ToolStatementAgent(ToolAgent, ABC):
             statements, self._sandbox, frozenset(task.context), readonly, remaining_budget,
         )
         return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues)) if issues else None
-
-    def _exhaustion_detail(self, task: ToolStatementTask) -> str:
-        """The failed round's statements for the budget-exhausted error."""
-        if not task.round_failures:
-            return ""
-        return f"Failures this round:\n{render_statements(task.round_failures)}"
 
     def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
         """``ToolAgent`` payload plus ``usage_report`` (``None`` when

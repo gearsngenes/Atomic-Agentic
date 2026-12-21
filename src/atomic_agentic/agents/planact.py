@@ -23,7 +23,7 @@ never the context.
 Failure: the batch finishes, nothing new launches, and the rest of the plan is
 dropped (it is neither shown to the model nor recorded). With the repair budget
 spent (``replanning_limit``, default ``0``) the failure is raised as a
-``ToolAgentError`` chained from the first failed step's error. Otherwise a repair
+``ReplanningBudgetError`` chained from the first failed step's error. Otherwise a repair
 round shows the model the work completed so far and this round's failures, and
 asks for a new plan for what is left. A plan with no ``__result__`` assignment, or an empty
 plan, finishes as ``None`` once it drains cleanly.
@@ -76,10 +76,10 @@ from ..models.agents.statement_models import Statement
 from ..models.agents.records import LLMRecord, PlanActAgentRecord
 from ..models.agents.tasks import PlanActTask
 from ..models.results.agents import PlanActAgentResult
-from ..exceptions import BlackboardParseError, ToolAgentError
+from ..exceptions import ReplanningBudgetError
+from ..utils.script import parse_generation
 from ..utils.statements import (
     async_run_statement,
-    compile_statements,
     plan_batches,
     render_statements,
     run_statement,
@@ -188,8 +188,16 @@ class PlanActAgent(ToolStatementAgent):
 
     @tool_calls_limit.setter
     def tool_calls_limit(self, value: Optional[int]) -> None:
-        if value is not None and (type(value) is not int or value < 0):
-            raise ToolAgentError("tool_calls_limit must be None or an int >= 0.")
+        if value is not None and type(value) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.{self.name}: tool_calls_limit must be "
+                f"None or an int; got {value!r}."
+            )
+        if value is not None and value < 0:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: tool_calls_limit must be "
+                f">= 0; got {value!r}."
+            )
         self._tool_calls_limit = value
 
     @property
@@ -206,10 +214,15 @@ class PlanActAgent(ToolStatementAgent):
 
     @replanning_limit.setter
     def replanning_limit(self, value: int) -> None:
-        if type(value) is not int or value < 0:
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: replanning_limit "
-                f"must be an int >= 0; got {value!r}."
+        if type(value) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.{self.name}: replanning_limit must be "
+                f"an int; got {value!r}."
+            )
+        if value < 0:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: replanning_limit must be "
+                f">= 0; got {value!r}."
             )
         self._replanning_limit = value
 
@@ -221,10 +234,15 @@ class PlanActAgent(ToolStatementAgent):
 
     @statement_concurrency_limit.setter
     def statement_concurrency_limit(self, value: Optional[int]) -> None:
-        if value is not None and (type(value) is not int or value < 1):
-            raise ToolAgentError(
+        if value is not None and type(value) is not int:
+            raise TypeError(
                 f"{type(self).__name__}.{self.name}: statement_concurrency_limit "
-                f"must be None or an int >= 1; got {value!r}."
+                f"must be None or an int; got {value!r}."
+            )
+        if value is not None and value < 1:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: statement_concurrency_limit "
+                f"must be >= 1; got {value!r}."
             )
         self._statement_concurrency_limit = value
 
@@ -343,11 +361,11 @@ class PlanActAgent(ToolStatementAgent):
         """Compile and check a plan: its statements, or numbered issue text on rejection."""
         # RULE: a parse error rejects the draft
         try:
-            statements, _ = compile_statements(
-                raw_text, self._sandbox, limit=None,
+            statements = parse_generation(
+                raw_text, self._sandbox,
                 start_ordinal=len(task.completed) + len(task.failed_statements),
             )
-        except BlackboardParseError as e:
+        except ValueError as e:
             return str(e)
 
         limit = self._tool_calls_limit
@@ -419,10 +437,10 @@ class PlanActAgent(ToolStatementAgent):
         # RULE: repairs spent -> raise, chained from the first failed step's error
         if task.repair_rounds_used >= self._replanning_limit:
             error = next(s for s in failed[0].steps if s.status == "failed").error
-            raise ToolAgentError(
-                f"{type(self).__name__}.{self.name}: statement failed and no "
-                f"repair is available (replanning_limit={self._replanning_limit}): "
-                f"{render_statements(failed)}"
+            raise ReplanningBudgetError(
+                f"{type(self).__name__}.{self.name}: failed after "
+                f"{self._replanning_limit} replan(s).",
+                limit=self._replanning_limit,
             ) from error
         task.repair_rounds_used += 1  # STATE; NEXT: think plans again
 

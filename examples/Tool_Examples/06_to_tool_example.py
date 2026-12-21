@@ -7,7 +7,6 @@ from dotenv import load_dotenv
 
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.agents import BasicAgent
-from atomic_agentic.exceptions import ToolInvocationError
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.llm import OpenAIEngine
 from atomic_agentic.mcp import MCPClientHub
@@ -107,9 +106,6 @@ def invoke_with_inputs(t: Tool, inputs: Mapping[str, Any] | None = None) -> None
         result = t.invoke(payload)
         print("Result:")
         print(f"  {_jsonable(result.result)!r}")
-    except ToolInvocationError as exc:
-        print("Invocation error:")
-        print(f"  {exc}")
     except Exception as exc:
         print("Error:")
         print(f"  {exc}")

@@ -12,7 +12,6 @@ from typing import Any, Awaitable, Callable
 
 import pytest
 
-from atomic_agentic.exceptions import MCPConnectionError, MCPToolError
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.utils.core import start_background_loop, stop_background_loop
 
@@ -168,12 +167,12 @@ class TestMCPClientHubConstruction:
             MCPClientHub("", mode)  # type: ignore[arg-type]
 
     def test_args_must_be_list_of_strings(self) -> None:
-        with pytest.raises(ValueError, match="args"):
+        with pytest.raises(TypeError, match="args"):
             MCPClientHub(
                 "python", "stdio", args=("server.py",)
             )  # type: ignore[arg-type]
 
-        with pytest.raises(ValueError, match="args"):
+        with pytest.raises(TypeError, match="args"):
             MCPClientHub(
                 "python", "stdio", args=["server.py", 1]
             )  # type: ignore[list-item]
@@ -211,7 +210,7 @@ class TestMCPClientHubConstructionExtras:
 
     @pytest.mark.parametrize("param_name", ["client_kwargs", "session_kwargs"])
     def test_non_mapping_kwargs_raise(self, param_name: str) -> None:
-        with pytest.raises(ValueError, match=f"{param_name} must be a mapping"):
+        with pytest.raises(TypeError, match=f"{param_name} must be a mapping"):
             MCPClientHub(
                 "python", "stdio", **{param_name: "bad"}
             )  # type: ignore[arg-type]
@@ -321,7 +320,6 @@ class TestMCPClientHubHeaders:
     @pytest.mark.parametrize(
         ("headers", "match"),
         [
-            ("bad", "headers must be a mapping"),
             ({1: "ok"}, "header names must be strings"),
             ({"bad": None}, "must not be None"),
             ({"bad": {"nested": "value"}}, "must not be a mapping"),
@@ -383,7 +381,7 @@ class TestMCPClientHubLocalHelpers:
     def test_unpack_transport_streams_rejects_bad_shape(self) -> None:
         hub = MCPClientHub("python", "stdio")
 
-        with pytest.raises(MCPConnectionError, match="Unexpected transport stream shape"):
+        with pytest.raises(RuntimeError, match="Unexpected transport stream shape"):
             hub._unpack_transport_streams(("only-one",))
 
 
@@ -433,20 +431,20 @@ class TestMCPClientHubOperationsWithoutRealServer:
             FakeSession(), "python", "stdio"
         )
 
-        with pytest.raises(ValueError, match="inputs"):
+        with pytest.raises(TypeError, match="inputs"):
             hub.call_tool("search", ["not", "mapping"])  # type: ignore[arg-type]
 
     @pytest.mark.live_catalog
-    def test_construction_wraps_list_failure_as_connection_error(self) -> None:
-        with pytest.raises(MCPConnectionError, match="Failed to list MCP tools"):
+    def test_construction_lets_a_list_failure_propagate(self) -> None:
+        with pytest.raises(ValueError, match="boom"):
             FakeHub(FailingListSession(), "python", "stdio")
 
-    def test_call_tool_wraps_session_failure_as_tool_error(self) -> None:
+    def test_call_tool_lets_a_session_failure_propagate(self) -> None:
         hub = FakeHub(
             FailingCallSession(), "python", "stdio"
         )
 
-        with pytest.raises(MCPToolError, match="Failed to call MCP tool 'search'"):
+        with pytest.raises(ValueError, match="boom"):
             hub.call_tool("search", {"query": "hello"})
 
 
@@ -568,7 +566,7 @@ class TestMCPClientHubRefresh:
     def test_refresh_header_validation_applies(self) -> None:
         hub = MCPClientHub("http://localhost:8000/sse", "sse")
 
-        with pytest.raises(ValueError, match="headers must be a mapping"):
+        with pytest.raises(TypeError, match="headers must be a mapping"):
             hub.refresh(headers="bad")  # type: ignore[arg-type]
 
     def test_refresh_client_kwargs_alone_updates_only_client_kwargs(self) -> None:
@@ -613,7 +611,7 @@ class TestMCPClientHubRefresh:
     def test_refresh_client_kwargs_validation_applies(self) -> None:
         hub = MCPClientHub("http://localhost:8000/sse", "sse")
 
-        with pytest.raises(ValueError, match="client_kwargs must be a mapping"):
+        with pytest.raises(TypeError, match="client_kwargs must be a mapping"):
             hub.refresh(client_kwargs="bad")  # type: ignore[arg-type]
 
     def test_refresh_revalidates_streamable_http_collision(self) -> None:
@@ -680,8 +678,7 @@ class TestDoOperationErrorWrapping:
     Exercises the *real* (non-`FakeHub`-overridden) `_do_operation` by
     monkeypatching `stdio_client`/`ClientSession` at module scope so setup
     trivially succeeds without a real subprocess/server. Proves the
-    double-wrap fix: exceptions already typed by `operation` pass through
-    unwrapped; anything else gets wrapped as `MCPConnectionError`.
+    that an exception raised by `operation` propagates unchanged.
     """
 
     def _make_hub(self, monkeypatch: pytest.MonkeyPatch) -> MCPClientHub:
@@ -695,19 +692,19 @@ class TestDoOperationErrorWrapping:
         )
         return MCPClientHub("python", "stdio")
 
-    def test_typed_exception_from_operation_passes_through_unwrapped(
+    def test_exception_from_operation_passes_through_unchanged(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         hub = self._make_hub(monkeypatch)
 
         async def op(session: Any) -> Any:
-            raise MCPToolError("Failed to call MCP tool 'x': boom")
+            raise RuntimeError("x: boom")
 
-        with pytest.raises(MCPToolError, match=r"^Failed to call MCP tool 'x': boom$"):
+        with pytest.raises(RuntimeError, match=r"^x: boom$"):
             asyncio.run(hub._do_operation(op))
 
-    def test_unexpected_exception_from_operation_is_wrapped(
+    def test_a_builtin_exception_from_operation_is_not_wrapped(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -716,7 +713,7 @@ class TestDoOperationErrorWrapping:
         async def op(session: Any) -> Any:
             raise ValueError("boom")
 
-        with pytest.raises(MCPConnectionError, match="Failed MCP operation"):
+        with pytest.raises(ValueError, match="boom"):
             asyncio.run(hub._do_operation(op))
 
 
@@ -831,7 +828,7 @@ class TestDoOperationKwargsForwarding:
         assert kwargs["read_timeout_seconds"] == 12.5
         assert kwargs["client_info"] is None
 
-    def test_foreign_client_kwargs_key_is_wrapped_as_connection_error(
+    def test_foreign_client_kwargs_key_surfaces_the_sdk_type_error(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -855,10 +852,8 @@ class TestDoOperationKwargsForwarding:
         )
 
         # This failure originates in connection setup (an unexpected kwarg
-        # rejected by sse_client), not in the operation call -- wrapped by
-        # _connect_session's own except clause, a distinct message from
-        # _do_operation's "Failed MCP operation" wrapping.
-        with pytest.raises(MCPConnectionError, match="Failed to establish MCP session"):
+        # rejected by sse_client): the SDK-level TypeError propagates as is.
+        with pytest.raises(TypeError, match="unexpected keyword argument"):
             asyncio.run(hub._do_operation(_identity_op))
 
 
@@ -949,7 +944,7 @@ class TestMCPClientHubPersistentConnect:
         monkeypatch.setattr(client_hub_module, "stdio_client", failing_stdio_client)
 
         before = threading.active_count()
-        with pytest.raises(MCPConnectionError):
+        with pytest.raises(RuntimeError, match="boom"):
             MCPClientHub("python", "stdio", persistent=True)
         after = threading.active_count()
 
@@ -1117,7 +1112,7 @@ class TestMCPClientHubPersistentRefresh:
 
         hub = MCPClientHub("python", "stdio", persistent=True)
         try:
-            with pytest.raises(MCPConnectionError):
+            with pytest.raises(RuntimeError, match="second connect fails"):
                 hub.refresh(client_kwargs={"cwd": "/tmp"})
 
             # Rolled back: config unchanged, hub still connected on the
@@ -1254,8 +1249,8 @@ class TestConstructionContract:
         assert MCPClientHub(" http://h/sse ", "sse").location == "http://h/sse"
 
     @pytest.mark.parametrize("bad", [None, 5, ["python"]])
-    def test_non_str_location_raises_value_error(self, bad: Any) -> None:
-        with pytest.raises(ValueError, match="location must be a string"):
+    def test_non_str_location_raises_type_error(self, bad: Any) -> None:
+        with pytest.raises(TypeError, match="location must be a string"):
             MCPClientHub(bad, "stdio")
 
     @pytest.mark.parametrize("mode", ["sse", "streamable_http"])
@@ -1544,7 +1539,7 @@ class TestSecondaryConstructors:
         assert dict(hub.client_kwargs) == {"env": {"B": "2"}}
 
     def test_stdio_non_mapping_client_kwargs_still_raises_init_error(self) -> None:
-        with pytest.raises(ValueError, match="client_kwargs must be a mapping"):
+        with pytest.raises(TypeError, match="client_kwargs must be a mapping"):
             MCPClientHub.stdio("python", env={"A": "1"}, client_kwargs=["x"])  # type: ignore[arg-type]
 
     def test_stdio_env_cwd_reach_stdio_server_parameters(
@@ -1746,11 +1741,11 @@ class TestCatalogAtConstruction:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def failing(self: MCPClientHub) -> Any:
-            raise MCPConnectionError("unreachable")
+            raise ConnectionError("unreachable")
 
         monkeypatch.setattr(MCPClientHub, "_fetch_tools", failing)
 
-        with pytest.raises(MCPConnectionError, match="unreachable"):
+        with pytest.raises(ConnectionError, match="unreachable"):
             MCPClientHub("python", "stdio")
 
     def test_failing_fetch_persistent_tears_down_and_raises_original(
@@ -1763,12 +1758,12 @@ class TestCatalogAtConstruction:
 
         def failing(self: MCPClientHub) -> Any:
             created.append(self)
-            raise MCPConnectionError("list boom")
+            raise ConnectionError("list boom")
 
         monkeypatch.setattr(MCPClientHub, "_fetch_tools", failing)
 
         before = threading.active_count()
-        with pytest.raises(MCPConnectionError, match="list boom"):
+        with pytest.raises(ConnectionError, match="list boom"):
             MCPClientHub("python", "stdio", persistent=True)
 
         hub = created[0]
@@ -1792,7 +1787,7 @@ class TestGetTool:
         monkeypatch.setattr(MCPClientHub, "_fetch_tools", _FetchRecorder())
         hub = MCPClientHub("python", "stdio")
 
-        with pytest.raises(MCPToolError, match="'nope'") as excinfo:
+        with pytest.raises(KeyError, match="'nope'") as excinfo:
             hub.get_tool("nope")
 
         assert "['delete', 'search']" in str(excinfo.value)
@@ -1838,7 +1833,7 @@ class TestRefreshRelists:
         catalog_before = hub.list_tools()
         factory.session_cls = _FailingListRealSession
 
-        with pytest.raises(MCPConnectionError, match="Failed to list MCP tools"):
+        with pytest.raises(ValueError, match="boom"):
             hub.refresh(client_kwargs={"cwd": "/new"})
 
         assert hub.client_kwargs == {"cwd": "/orig"}
@@ -1863,7 +1858,7 @@ class TestRefreshRelists:
             catalog_before = hub.list_tools()
             factory.session_cls = _FailingListRealSession
 
-            with pytest.raises(MCPConnectionError, match="Failed to list MCP tools"):
+            with pytest.raises(ValueError, match="boom"):
                 hub.refresh(client_kwargs={"cwd": "/new"})
 
             assert hub.client_kwargs == {"cwd": "/orig"}

@@ -5,7 +5,6 @@ from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..exceptions import ToolDefinitionError
 from ..models.parameters import Param
 from ..models.results import RouterResult
 from ..adapters import to_tool
@@ -47,9 +46,8 @@ class Router(AtomicInvokable):
       raw response (any type) is the result.
     - A selector value with no matching route raises ``ValueError`` and an
       unhashable value raises ``ValueError`` too: both surface as the graph's
-      own error for an invalid router target, because an exception raised inside
-      the routing closure would be wrapped by the tool layer. The message names
-      the router and the offending value.
+      own error for an invalid router target. The message names the router and
+      the offending value.
     - The reserved state keys ``__route__`` and ``__result__`` belong to the
       router; user input keys with those names are the caller's problem.
     """
@@ -81,11 +79,11 @@ class Router(AtomicInvokable):
 
         # 2. coerce the selector and the branches
         if selector is None:
-            raise ToolDefinitionError(
+            raise TypeError(
                 f"selector of router {name!r}: expected a non-empty `component`."
             )
         if any(entry is None for entry in routes.values()):
-            raise ToolDefinitionError(
+            raise TypeError(
                 f"route of router {name!r}: expected a non-empty `component`."
             )
         selector_invokable = selector if isinstance(selector, AtomicInvokable) else to_tool(

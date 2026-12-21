@@ -4,7 +4,6 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import LLMEngine
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.utils.core import run_coro_sync
@@ -97,31 +96,31 @@ class TestLLMEngineMessagesAndInvoke:
     def test_async_invoke_rejects_non_list_messages(self) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match=r"^FakeLLMEngine\.invoke: .*must be a list"):
+        with pytest.raises(TypeError, match=r"^FakeLLMEngine\.invoke: .*must be a list"):
             run_coro_sync(engine.async_invoke({"messages": "hello"}))
 
     def test_invoke_rejects_missing_messages(self) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="messages"):
+        with pytest.raises(TypeError, match="messages"):
             engine.invoke({})
 
     def test_invoke_rejects_non_list_messages(self) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="messages"):
+        with pytest.raises(TypeError, match="messages"):
             engine.invoke({"messages": "hello"})
 
     def test_invoke_rejects_empty_messages_list(self) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="must not be empty"):
+        with pytest.raises(ValueError, match="must not be empty"):
             engine.invoke({"messages": []})
 
     def test_normalize_messages_rejects_non_mapping_message(self) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="not a mapping"):
+        with pytest.raises(TypeError, match="not a mapping"):
             engine.invoke({"messages": ["bad"]})  # type: ignore[list-item]
 
     @pytest.mark.parametrize(
@@ -139,35 +138,35 @@ class TestLLMEngineMessagesAndInvoke:
     ) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="role.*content"):
+        with pytest.raises(TypeError, match="role.*content"):
             engine.invoke({"messages": [message]})  # type: ignore[list-item]
 
     def test_extract_result_rejects_unsupported_type(self) -> None:
         # A set is outside the JSON-shaped result types.
         engine = FakeLLMEngine(responses=[{1, 2, 3}])
 
-        with pytest.raises(LLMEngineError, match="must return str"):
+        with pytest.raises(TypeError, match="result must be a str"):
             engine.invoke({"messages": [{"role": "user", "content": "Hello"}]})
 
-    def test_unexpected_provider_error_is_wrapped_by_invoke(self) -> None:
+    def test_provider_error_surfaces_unwrapped_from_invoke(self) -> None:
         engine = FakeLLMEngine(responses=[ValueError("provider failed")])
 
-        with pytest.raises(LLMEngineError, match=r"^FakeLLMEngine\.invoke: provider failed$"):
+        with pytest.raises(ValueError, match=r"^provider failed$"):
             engine.invoke({"messages": [{"role": "user", "content": "Hello"}]})
 
     def test_error_prefix_is_uniform_across_sync_and_async(self) -> None:
         messages = {"messages": [{"role": "assistant", "content": "x"}]}
 
-        with pytest.raises(LLMEngineError, match=r"^FakeLLMEngine\.invoke: "):
+        with pytest.raises(ValueError, match=r"^FakeLLMEngine\.invoke: "):
             FakeLLMEngine().invoke(messages)
-        with pytest.raises(LLMEngineError, match=r"^FakeLLMEngine\.invoke: "):
+        with pytest.raises(ValueError, match=r"^FakeLLMEngine\.invoke: "):
             run_coro_sync(FakeLLMEngine().async_invoke(messages))
 
     @pytest.mark.parametrize("role", ["tool", "developer", "bogus"])
     def test_normalize_messages_rejects_unsupported_role(self, role: str) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match=f"unsupported role '{role}'"):
+        with pytest.raises(ValueError, match=f"unsupported role '{role}'"):
             engine.invoke({"messages": [
                 {"role": "user", "content": "hi"},
                 {"role": role, "content": "x"},
@@ -187,7 +186,7 @@ class TestLLMEngineMessagesAndInvoke:
     def test_normalize_messages_requires_a_user_message(self) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="at least one user message"):
+        with pytest.raises(ValueError, match="at least one user message"):
             engine.invoke({"messages": [
                 {"role": "system", "content": "s"},
                 {"role": "assistant", "content": "a"},
@@ -209,7 +208,7 @@ class TestLLMEngineNoRetry:
     def test_transient_error_is_not_retried(self, error: Exception) -> None:
         engine = FakeLLMEngine(responses=[error, " recovered "])
 
-        with pytest.raises(LLMEngineError, match="FakeLLMEngine.invoke: temporary"):
+        with pytest.raises(type(error), match="^temporary$"):
             engine.invoke({"messages": [{"role": "user", "content": "Hello"}]})
 
         assert engine.call_count == 1
@@ -218,16 +217,8 @@ class TestLLMEngineNoRetry:
     def test_transient_error_is_not_retried_async(self, error: Exception) -> None:
         engine = FakeLLMEngine(responses=[error, " recovered "])
 
-        with pytest.raises(LLMEngineError, match="FakeLLMEngine.invoke: temporary"):
+        with pytest.raises(type(error), match="^temporary$"):
             run_coro_sync(engine.async_invoke({"messages": [{"role": "user", "content": "Hello"}]}))
-
-        assert engine.call_count == 1
-
-    def test_llm_engine_error_passes_through_unwrapped(self) -> None:
-        engine = FakeLLMEngine(responses=[LLMEngineError("normalized")])
-
-        with pytest.raises(LLMEngineError, match="^normalized$"):
-            engine.invoke({"messages": [{"role": "user", "content": "Hello"}]})
 
         assert engine.call_count == 1
 
@@ -258,7 +249,7 @@ class TestLLMEngineBlankContent:
     def test_blank_user_without_attachments_is_rejected(self, blank: str) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match=r"^FakeLLMEngine\.invoke: message 0 \(user\) has blank content"):
+        with pytest.raises(ValueError, match=r"^FakeLLMEngine\.invoke: message 0 \(user\) has blank content"):
             engine.invoke({"messages": [{"role": "user", "content": blank}]})
         assert engine.call_count == 0
 
@@ -266,7 +257,7 @@ class TestLLMEngineBlankContent:
     def test_blank_system_is_rejected(self, blank: str) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match=r"message 0 \(system\) has blank content"):
+        with pytest.raises(ValueError, match=r"message 0 \(system\) has blank content"):
             engine.invoke({"messages": [
                 {"role": "system", "content": blank},
                 {"role": "user", "content": "hi"},
@@ -276,7 +267,7 @@ class TestLLMEngineBlankContent:
     def test_blank_assistant_is_rejected(self, blank: str) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match=r"message 1 \(assistant\) has blank content"):
+        with pytest.raises(ValueError, match=r"message 1 \(assistant\) has blank content"):
             engine.invoke({"messages": [
                 {"role": "user", "content": "hi"},
                 {"role": "assistant", "content": blank},
@@ -410,14 +401,14 @@ class TestLLMEngineRuntimeParameters:
     def test_reserved_key_raises(self) -> None:
         engine = _ReservedEngine()
 
-        with pytest.raises(LLMEngineError, match="model"):
+        with pytest.raises(ValueError, match="model"):
             engine.update_runtime_parameters(model="other")
 
     def test_reserved_key_in_a_mixed_call_applies_nothing(self) -> None:
         engine = _ReservedEngine()
         engine.update_runtime_parameters(temperature=0.2)
 
-        with pytest.raises(LLMEngineError):
+        with pytest.raises(ValueError):
             engine.update_runtime_parameters(temperature=0.9, messages=[])
 
         assert engine.runtime_parameters == {"temperature": 0.2}
@@ -509,7 +500,7 @@ class TestLLMEngineRequireUsage:
     def test_bad_type_raises(self, bad: Any) -> None:
         engine = FakeLLMEngine()
 
-        with pytest.raises(LLMEngineError, match="require_usage must be a bool"):
+        with pytest.raises(TypeError, match="require_usage must be a bool"):
             engine.require_usage = bad
 
         assert engine.require_usage is True

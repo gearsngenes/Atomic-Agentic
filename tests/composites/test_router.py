@@ -7,7 +7,6 @@ from typing import Any
 import pytest
 
 from atomic_agentic.composites import Graph, Pipeline, Router
-from atomic_agentic.exceptions import ToolDefinitionError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import RouterResult
@@ -100,9 +99,9 @@ class TestConstruction:
         assert isinstance(router.routes["c"], Tool)
 
     def test_bare_str_selector_or_route_is_rejected(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             build("{kind}", {"go": left})
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             build(pick_kind, {"go": "plain text"})
 
     def test_coerced_names(self) -> None:

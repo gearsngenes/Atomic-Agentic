@@ -36,7 +36,6 @@ from atomic_agentic.constants.prompts import (
     SELF_ASK_STOP_EARLY_SECTION,
     THINKING_INSTRUCTIONS_PRECEDENCE,
 )
-from atomic_agentic.exceptions import AgentError, AgentInvocationError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.thoughts import QAThought
 from atomic_agentic.models.parameters import Param
@@ -92,21 +91,21 @@ class TestConstruction:
 
     @pytest.mark.parametrize("bad", [-1, True, "2", 1.5, None])
     def test_invalid_thinking_rounds_raises(self, bad: Any) -> None:
-        with pytest.raises(AgentError, match="thinking_rounds"):
+        with pytest.raises(ValueError if isinstance(bad, int) and not isinstance(bad, bool) else TypeError, match="thinking_rounds"):
             make_selfask_agent(thinking_rounds=bad)
 
     @pytest.mark.parametrize("bad", [-1, True, "2", 1.5, None])
     def test_setting_invalid_thinking_rounds_raises_and_keeps_the_value(self, bad: Any) -> None:
         agent = make_selfask_agent(thinking_rounds=2)
 
-        with pytest.raises(AgentError, match="thinking_rounds"):
+        with pytest.raises(ValueError if isinstance(bad, int) and not isinstance(bad, bool) else TypeError, match="thinking_rounds"):
             agent.thinking_rounds = bad
 
         assert agent.thinking_rounds == 2
 
     @pytest.mark.parametrize("bad", [1, 0, "yes", None])
     def test_non_bool_stop_early_raises(self, bad: Any) -> None:
-        with pytest.raises(AgentError, match="stop_early"):
+        with pytest.raises(TypeError, match="stop_early"):
             make_selfask_agent(stop_early=bad)
 
     def test_zero_rounds_is_allowed(self) -> None:
@@ -423,16 +422,16 @@ class TestReplyErrors:
         {"response": 5, "followup": "Q?"},
         {"response": None},
     ])
-    def test_a_reply_without_a_str_response_raises_invocation_error(self, bad: Any) -> None:
+    def test_a_reply_without_a_str_response_raises_value_error(self, bad: Any) -> None:
         agent = make_selfask_agent([bad], thinking_rounds=2)
 
-        with pytest.raises(AgentInvocationError, match="response"):
+        with pytest.raises(ValueError, match="response"):
             agent.invoke({"prompt": "hi"})
 
     def test_a_reply_without_a_str_response_raises_on_the_async_path_too(self) -> None:
         agent = make_selfask_agent([{"followup": "Q?"}], thinking_rounds=2)
 
-        with pytest.raises(AgentInvocationError, match="response"):
+        with pytest.raises(ValueError, match="response"):
             asyncio.run(agent.async_invoke({"prompt": "hi"}))
 
     @pytest.mark.parametrize("reply", [
@@ -445,10 +444,10 @@ class TestReplyErrors:
     def test_without_stop_early_a_missing_blank_or_bad_followup_raises(self, reply: Any) -> None:
         agent = make_selfask_agent([reply], thinking_rounds=2)
 
-        with pytest.raises(AgentInvocationError, match="followup"):
+        with pytest.raises(ValueError, match="followup"):
             agent.invoke({"prompt": "hi"})
         agent = make_selfask_agent([reply], thinking_rounds=2)
-        with pytest.raises(AgentInvocationError, match="followup"):
+        with pytest.raises(ValueError, match="followup"):
             asyncio.run(agent.async_invoke({"prompt": "hi"}))
 
     @pytest.mark.parametrize("reply", [
@@ -458,13 +457,13 @@ class TestReplyErrors:
     def test_under_stop_early_a_non_str_non_null_followup_raises(self, reply: Any) -> None:
         agent = make_selfask_agent([reply], thinking_rounds=2, stop_early=True)
 
-        with pytest.raises(AgentInvocationError, match="followup"):
+        with pytest.raises(ValueError, match="followup"):
             agent.invoke({"prompt": "hi"})
 
     def test_a_bad_reply_leaves_the_task_unchanged(self) -> None:
         agent = spy_selfask_agent([{"response": "a", "followup": ""}], thinking_rounds=2)
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(ValueError):
             agent.invoke({"prompt": "hi"})
 
         task = agent.tasks[-1]
@@ -482,7 +481,7 @@ class TestReplyErrors:
     def test_there_is_no_retry(self) -> None:
         agent = make_selfask_agent(["plain text", qa_step("a1", "Q2?")], thinking_rounds=2)
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(ValueError):
             agent.invoke({"prompt": "hi"})
 
         assert agent._llm_engine.call_count == 1
@@ -608,7 +607,7 @@ class TestSystemMessage:
         def opener(persona: int) -> str:
             return "Open?"
 
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_selfask_agent(instructions=role, opening_question=opener)
 
 

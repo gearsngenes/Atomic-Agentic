@@ -11,7 +11,6 @@ from typing import (
     Optional,
 )
 
-from ..exceptions import ToolDefinitionError, ToolInvocationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
 from ..utils.core import run_coro_sync
@@ -99,7 +98,7 @@ class Tool(AtomicInvokable):
         name:
             Optional Tool name override. If omitted, an ``AtomicInvokable``
             source supplies its own ``name`` and a plain callable its
-            ``__name__``; if neither resolves, ``ToolDefinitionError`` is
+            ``__name__``; if neither resolves, ``ValueError`` is
             raised.
 
         description:
@@ -109,7 +108,7 @@ class Tool(AtomicInvokable):
             ``"No description available."``.
         """
         if not callable(function):
-            raise ToolDefinitionError(f"Tool function must be callable, got {type(function)!r}")
+            raise TypeError(f"Tool function must be callable, got {type(function)!r}")
 
         # Underlying callable or AtomicInvokable execution target and identity.
         self._function: AtomicInvokable | Callable[..., Any] = function
@@ -135,7 +134,7 @@ class Tool(AtomicInvokable):
             source_name if isinstance(source_name, str) and source_name.strip() else None
         )
         if inferred_name is None:
-            raise ToolDefinitionError(
+            raise ValueError(
                 f"Tool: cannot infer a name for {type(function).__name__}; pass name=..."
             )
 
@@ -251,17 +250,12 @@ class Tool(AtomicInvokable):
         as by making a remote MCP call or invoking a transport client.
 
         If the target returns an awaitable, the sync path runs it to completion
-        using the shared sync-over-async bridge.
+        using the shared sync-over-async bridge. The target's own exception
+        propagates unchanged.
         """
-        try:
-            result = self._function(*args, **kwargs)
-            if inspect.isawaitable(result):
-                result = run_coro_sync(result)
-
-        except ToolInvocationError:
-            raise
-        except Exception as e:  # pragma: no cover - thin wrapper
-            raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
+        result = self._function(*args, **kwargs)
+        if inspect.isawaitable(result):
+            result = run_coro_sync(result)
 
         return {"result": result}
 
@@ -279,21 +273,15 @@ class Tool(AtomicInvokable):
         - Sync callables are offloaded to a worker thread.
         - Awaitable results are awaited before returning.
         """
-        try:
-            if isinstance(self._function, AtomicInvokable):
-                result = await self._function.async_call(*args, **kwargs)
-            elif inspect.iscoroutinefunction(self._function):
-                result = await self._function(*args, **kwargs)
-            else:
-                result = await asyncio.to_thread(self._function, *args, **kwargs)
+        if isinstance(self._function, AtomicInvokable):
+            result = await self._function.async_call(*args, **kwargs)
+        elif inspect.iscoroutinefunction(self._function):
+            result = await self._function(*args, **kwargs)
+        else:
+            result = await asyncio.to_thread(self._function, *args, **kwargs)
 
-            if inspect.isawaitable(result):
-                result = await result
-
-        except ToolInvocationError:
-            raise
-        except Exception as e:  # pragma: no cover - thin wrapper
-            raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
+        if inspect.isawaitable(result):
+            result = await result
 
         return {"result": result}
 

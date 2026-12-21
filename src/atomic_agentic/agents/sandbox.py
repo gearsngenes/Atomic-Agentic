@@ -50,7 +50,6 @@ from ..constants.sandbox import (
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
-from ..exceptions import ToolDefinitionError, ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
 from ..models.agents.sandbox import TypeMembers
@@ -142,7 +141,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             converted = tool
         else:
             if tool is None:
-                raise ToolDefinitionError("to_tool: expected a non-empty `component`.")
+                raise TypeError("to_tool: expected a non-empty `component`.")
             converted = to_tool(tool, name, description)
         return self.register_tools([converted], name_collision_policy=name_collision_policy)
 
@@ -172,7 +171,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         """
         policy = name_collision_policy.lower().strip()
         if policy not in ("raise", "skip", "replace"):
-            raise ToolRegistrationError(
+            raise ValueError(
                 "name_collision_policy must be one of: 'raise', 'skip', 'replace'."
             )
 
@@ -181,14 +180,14 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             for invokable in [item] if isinstance(item, AtomicInvokable) else to_tools([item]):
                 check_script_tool_name(invokable.name)
                 if invokable.name in incoming:
-                    raise ToolRegistrationError(
+                    raise ValueError(
                         f"Sandbox: duplicate tool name in incoming batch: {invokable.name!r}."
                     )
                 incoming[invokable.name] = invokable
 
         clashes = [name for name in incoming if name in self._tools]
         if clashes and policy == "raise":
-            raise ToolRegistrationError(f"Sandbox: tool already registered: {clashes[0]!r}.")
+            raise ValueError(f"Sandbox: tool already registered: {clashes[0]!r}.")
         if policy == "skip":
             for name in clashes:
                 del incoming[name]

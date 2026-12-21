@@ -8,7 +8,6 @@ import pytest
 
 mistral_module = importlib.import_module("atomic_agentic.llm.mistral_engine")
 
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.llm import MistralEngine
 from atomic_agentic.models.results import MistralTokenUsage
 from atomic_agentic.utils.core import run_coro_sync
@@ -66,7 +65,7 @@ class TestMistralValidatingProperties:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="strict"):
+        with pytest.raises(TypeError, match="strict"):
             engine.strict = "not-a-bool"  # type: ignore[assignment]
 
     def test_strict_defaults_true_and_stays_out_of_the_runtime_dict(
@@ -83,7 +82,7 @@ class TestMistralValidatingProperties:
 class TestMistralEngine:
     def test_missing_mistral_sdk_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(mistral_module, "Mistral", None)
-        with pytest.raises(LLMEngineError, match="mistralai"):
+        with pytest.raises(ImportError, match="mistralai"):
             MistralEngine(model="mistral_test")
 
     def test_constructor_builds_client_from_kwargs_unchanged(
@@ -107,7 +106,7 @@ class TestMistralEngine:
     ) -> None:
         monkeypatch.setattr(mistral_module, "Mistral", FakeMistralClient)
 
-        with pytest.raises(LLMEngineError, match="either 'client' or client kwargs"):
+        with pytest.raises(ValueError, match="either 'client' or client kwargs"):
             MistralEngine(
                 model="mistral-small-latest", client=FakeMistralClient(), api_key="secret"
             )
@@ -118,7 +117,7 @@ class TestMistralEngine:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=key):
+        with pytest.raises(ValueError, match=key):
             engine.update_runtime_parameters(**{key: "x"})
 
     def test_constructor_client_injection_skips_construction(
@@ -200,12 +199,12 @@ class TestMistralEngine:
         assert messages[2]["content"] == [{"type": "text", "text": "hello"}]
         assert messages[0]["content"] == "first"
 
-    def test_prepare_attachment_failure_names_the_cause(
+    def test_prepare_attachment_failure_surfaces_the_os_error(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=r"_prepare_attachment failed for .*: .*gone\.txt"):
+        with pytest.raises(OSError, match=r"gone\.txt"):
             engine._prepare_attachment(str(tmp_path / "gone.txt"))
 
     def test_mistral_payload_and_extract_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,7 +368,7 @@ class TestMistralEngine:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match=r"^MistralEngine\.invoke: .*blank content"):
+        with pytest.raises(ValueError, match=r"^MistralEngine\.invoke: .*blank content"):
             engine.invoke({"messages": [{"role": "user", "content": ""}]})
 
     def test_engine_owned_fields_win_over_runtime_parameters(
@@ -436,7 +435,7 @@ class TestMistralAttachments:
         path = tmp_path / "payload.zip"
         path.write_bytes(b"data")
 
-        with pytest.raises(LLMEngineError, match="not permitted"):
+        with pytest.raises(ValueError, match="not permitted"):
             engine._validate_attachment_path(str(path))
 
     def test_validate_attachment_path_passes_for_txt(
@@ -474,10 +473,9 @@ class TestMistralAttachments:
         path = tmp_path / "report.pdf"
         path.write_bytes(b"%PDF data")
 
-        with pytest.raises(LLMEngineError) as exc:
+        with pytest.raises(RuntimeError, match="sign failed"):
             engine._prepare_attachment(str(path))
 
-        assert "sign failed" in str(exc.value) or "sign failed" in str(exc.value.__cause__)
         assert fake.deleted_files == ["mistral_file"]
 
     def test_prepare_attachment_sign_failure_ignores_delete_errors(
@@ -497,11 +495,10 @@ class TestMistralAttachments:
         path = tmp_path / "report.pdf"
         path.write_bytes(b"%PDF data")
 
-        with pytest.raises(LLMEngineError) as exc:
+        with pytest.raises(RuntimeError, match="sign failed") as exc:
             engine._prepare_attachment(str(path))
 
         assert "delete failed" not in str(exc.value)
-        assert "sign failed" in str(exc.value) or "sign failed" in str(exc.value.__cause__)
 
     def test_prepare_attachment_image_uploads_and_signs(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
@@ -559,9 +556,9 @@ class TestMistralAttachments:
     ) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(ValueError, match="must not be empty"):
             engine.attach("")
-        with pytest.raises(LLMEngineError, match="non-empty string"):
+        with pytest.raises(TypeError, match="must be a str"):
             engine.attach(123)  # type: ignore[arg-type]
 
     def test_attach_stores_metadata_and_caches_the_same_path(
@@ -690,7 +687,7 @@ class TestMistralTokenUsage:
 
     def test_usage_none_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="usage"):
+        with pytest.raises(ValueError, match="usage"):
             engine._extract_token_usage(SimpleNamespace(usage=None))
 
     def test_usage_none_returns_zeros_when_not_required(
@@ -708,7 +705,7 @@ class TestMistralTokenUsage:
     def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
 
-        with pytest.raises(LLMEngineError, match="require_usage"):
+        with pytest.raises(TypeError, match="require_usage"):
             engine.require_usage = "no"  # type: ignore[assignment]
 
     def test_partial_usage_still_raises_when_not_required(
@@ -718,26 +715,26 @@ class TestMistralTokenUsage:
         engine.require_usage = False
         usage = SimpleNamespace(prompt_tokens=None, completion_tokens=1, total_tokens=1)
 
-        with pytest.raises(LLMEngineError, match="prompt_tokens"):
+        with pytest.raises(ValueError, match="prompt_tokens"):
             engine._extract_token_usage(SimpleNamespace(usage=usage))
 
     def test_missing_prompt_tokens_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="prompt_tokens"):
+        with pytest.raises(ValueError, match="prompt_tokens"):
             engine._extract_token_usage(
                 SimpleNamespace(usage=self._make_usage(prompt_tokens=None))
             )
 
     def test_missing_completion_tokens_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="completion_tokens"):
+        with pytest.raises(ValueError, match="completion_tokens"):
             engine._extract_token_usage(
                 SimpleNamespace(usage=self._make_usage(completion_tokens=None))
             )
 
     def test_missing_total_tokens_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(LLMEngineError, match="total_tokens"):
+        with pytest.raises(ValueError, match="total_tokens"):
             engine._extract_token_usage(
                 SimpleNamespace(usage=self._make_usage(total_tokens=None))
             )

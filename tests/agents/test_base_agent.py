@@ -15,7 +15,6 @@ from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.results import AgentResult
-from atomic_agentic.exceptions import AgentError, AgentInvocationError, ToolDefinitionError, ToolInvocationError
 from atomic_agentic.models.agents.records import AgentRecord, LLMRecord
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.agents.context import ContextVariable
@@ -126,7 +125,7 @@ class _EchoAgent(Agent):
         engine_result = self._llm_engine.invoke({"messages": messages})
         text = engine_result.result
         if not isinstance(text, str):
-            raise AgentInvocationError(
+            raise ValueError(
                 f"LLM engine returned non-string result (type={type(text).__name__})."
             )
         llm_record = LLMRecord(messages=(messages[-1],), llm_result=engine_result)
@@ -144,7 +143,7 @@ class _EchoAgent(Agent):
         engine_result = await self._llm_engine.async_invoke({"messages": messages})
         text = engine_result.result
         if not isinstance(text, str):
-            raise AgentInvocationError(
+            raise ValueError(
                 f"LLM engine returned non-string result (type={type(text).__name__})."
             )
         llm_record = LLMRecord(messages=(messages[-1],), llm_result=engine_result)
@@ -487,7 +486,7 @@ class TestAgentSchemaComposition:
         # "tone" overlaps pre_invoke's own "tone: str" param but is declared
         # "int" here -- an incompatible collision, caught by the N-way
         # peer-report traversal (empty witness_types for "tone").
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_agent(post_invoke=post_with_type_mismatch)
 
     def test_truly_post_only_param_with_any_type_routes_correctly(self) -> None:
@@ -781,13 +780,13 @@ class TestConversationManagement:
     def test_switch_conversation_unknown_key_raises(self) -> None:
         agent = make_agent()
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(KeyError):
             agent.switch_conversation("nope")
 
     def test_get_conversation_unknown_key_raises(self) -> None:
         agent = make_agent()
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(KeyError):
             agent.get_conversation("nope").records
 
     def test_get_conversation_returns_tagged_snapshot(self) -> None:
@@ -868,7 +867,7 @@ class TestConversationManagement:
     def test_remove_conversation_unknown_key_raises(self) -> None:
         agent = make_agent()
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(KeyError):
             agent.remove_conversation("nope")
 
     def test_remove_conversation_refuses_active_conversation(self) -> None:
@@ -876,7 +875,7 @@ class TestConversationManagement:
         agent.import_conversation(Conversation(), name="scratch")
         agent.switch_conversation("scratch")
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(ValueError):
             agent.remove_conversation("scratch")
         assert "scratch" in agent.conversation_names
 
@@ -1213,10 +1212,18 @@ class TestAgentValidation:
 
         assert result.result == "ECHO: Write about pytest in a strict tone.!"
 
+    def test_constructor_validates_records_window_and_record_enabled_via_setters(self) -> None:
+        with pytest.raises(TypeError, match="records_window"):
+            make_agent(records_window="3")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="records_window"):
+            make_agent(records_window=-1)
+        with pytest.raises(TypeError, match="record_enabled"):
+            make_agent(record_enabled="yes")  # type: ignore[arg-type]
+
     def test_record_enabled_setter_rejects_non_bool(self) -> None:
         agent = make_agent()
 
-        with pytest.raises(ValueError, match="record_enabled"):
+        with pytest.raises(TypeError, match="record_enabled"):
             agent.record_enabled = "yes"  # type: ignore[assignment]
 
     def test_records_window_setter_rejects_negative_values(self) -> None:
@@ -1345,10 +1352,10 @@ class TestAgentAsyncInvoke:
         with pytest.raises(TypeError, match=r"writer_agent_pre_invoke.*dict"):
             asyncio.run(agent.async_invoke({"topic": "pytest"}))
 
-    def test_async_engine_non_string_response_raises_agent_invocation_error(self) -> None:
+    def test_async_engine_non_string_response_raises_value_error(self) -> None:
         agent = make_agent(engine=NonStringAsyncLLMEngine())
 
-        with pytest.raises(AgentInvocationError, match="engine returned non-string"):
+        with pytest.raises(ValueError, match="engine returned non-string"):
             asyncio.run(agent.async_invoke({"topic": "pytest", "tone": "strict"}))
 
     def test_async_invoke_routes_auto_grafted_param_to_post_invoke(self) -> None:
@@ -1573,7 +1580,7 @@ class TestPeerOverlapReconciliation:
         def post_with_var_keyword(result: str, **extra: Any) -> str:
             return result
 
-        with pytest.raises(AgentError, match="extra"):
+        with pytest.raises(ValueError, match="extra"):
             _MinimalAgent(
                 name="a",
                 description="d",
@@ -1595,7 +1602,7 @@ class TestBindResponseToSharedNames:
         def post(x: str = "d") -> str:
             return x
 
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_agent(pre_invoke=pre, post_invoke=post, response_to_post="x")
 
     def test_explicit_binding_to_non_first_parameter_accepted(self) -> None:
@@ -1603,7 +1610,7 @@ class TestBindResponseToSharedNames:
         assert agent._response_to_post == "suffix"
 
     def test_binding_to_a_name_no_post_parameter_declares_raises(self) -> None:
-        with pytest.raises(AgentError, match="not post_invoke parameters"):
+        with pytest.raises(ValueError, match="not post_invoke parameters"):
             make_agent(post_invoke=post_with_custom_key, response_to_post="nope")
 
     def test_collision_with_pre_invoke_name_is_allowed(self) -> None:
@@ -1639,7 +1646,7 @@ class TestPreVsPostReconciliation:
         def post_with_int_topic(result: str, topic: int) -> str:
             return result
 
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_agent(post_invoke=post_with_int_topic)
 
     def test_compatible_but_not_identical_overlap_warns(self) -> None:
@@ -1689,7 +1696,7 @@ class TestCombinedVsExtraReconciliation:
     not a distinct second fold stage."""
 
     def test_incompatible_overlap_raises(self) -> None:
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             _MinimalAgent(
                 name="a",
                 description="d",
@@ -1832,7 +1839,7 @@ class TestNWayWitnessOrderIndependence:
         def post_int_or_str_shared(result: str, shared: int | str) -> str:
             return result
 
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             _MinimalAgent(
                 name="a",
                 description="d",
@@ -2765,7 +2772,7 @@ class TestContextMapGrammar:
 
     @pytest.mark.parametrize("value", ["name", b"abc", 5, 1.5, object()])
     def test_bad_type_raises(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="context_map"):
+        with pytest.raises(TypeError, match="context_map"):
             make_agent(context_map=value)
 
     @pytest.mark.parametrize(
@@ -2773,22 +2780,22 @@ class TestContextMapGrammar:
         [[" a ", "b"], {0: " x "}, ["my key"], [""], [1], {"k": 1}, {"k": "not valid"}, {"k": ""}],
     )
     def test_non_identifier_name_raises(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="context_map"):
+        with pytest.raises((TypeError, ValueError), match="context_map"):
             make_agent(context_map=value)
 
     @pytest.mark.parametrize(
         "value", [["task_result_x"], {"k": "task_result_z"}, {"k": "__result__"}, ["__result__"]]
     )
     def test_reserved_destination_raises(self, value: Any) -> None:
-        with pytest.raises(AgentError, match="reserved"):
+        with pytest.raises(ValueError, match="reserved"):
             make_agent(context_map=value)
 
     def test_python_keyword_destination_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="Python keyword"):
+        with pytest.raises(ValueError, match="Python keyword"):
             make_agent(context_map=["class"])
 
     def test_duplicate_sources_raise_but_duplicate_destinations_do_not(self) -> None:
-        with pytest.raises(AgentError, match="duplicate source"):
+        with pytest.raises(ValueError, match="duplicate source"):
             make_agent(context_map={COMP: "a", DEC: "b"})
         assert make_agent(context_map={"a": "x", 0: "x"}).context_map == {"a": "x", 0: "x"}
 
@@ -2823,7 +2830,7 @@ class TestContextMapGrammar:
         assert agent.context_map == {"b": "c"}
         agent.context_map = None
         assert agent.context_map == {}
-        with pytest.raises(AgentError, match="reserved"):
+        with pytest.raises(ValueError, match="reserved"):
             agent.context_map = ["task_result_1"]
         assert agent.context_map == {}
 
@@ -2842,7 +2849,7 @@ class TestBindingConstruction:
         def pre_kwargs(prompt: str, **rest: Any) -> str:
             return prompt
 
-        with pytest.raises(AgentError, match=r"post_invoke.*pre_invoke.*at most one"):
+        with pytest.raises(ValueError, match=r"post_invoke.*pre_invoke.*at most one"):
             make_agent(pre_invoke=pre_kwargs, post_invoke=post_with_kwargs, response_to_post="items")
 
     def test_kwargs_in_post_invoke_alone_is_accepted(self) -> None:
@@ -2854,7 +2861,7 @@ class TestBindingConstruction:
         def pre_args(*parts: Any) -> str:
             return "".join(str(p) for p in parts)
 
-        with pytest.raises(AgentError, match=r"\*args.*at most one"):
+        with pytest.raises(ValueError, match=r"\*args.*at most one"):
             make_agent(pre_invoke=pre_args, post_invoke=post_with_args, response_to_post="items")
 
     def test_post_result_key_is_removed(self) -> None:
@@ -2965,7 +2972,7 @@ class TestPostStageBinding:
         def post(topic: int) -> int:
             return topic
 
-        with pytest.raises(AgentError, match="(?i)compatible"):
+        with pytest.raises(ValueError, match="(?i)compatible"):
             make_value_agent(
                 {"topic": 1}, pre_invoke=build_prompt, post_invoke=post, response_to_post=["topic"]
             )
@@ -3006,11 +3013,11 @@ class TestPostStageBinding:
         def post(resp: str = "dflt") -> str:
             return resp
 
-        with pytest.raises(AgentError, match="not post_invoke parameters"):
+        with pytest.raises(ValueError, match="not post_invoke parameters"):
             make_value_agent("response", post_invoke=post, response_to_post="ghost")
 
     def test_response_to_post_without_a_post_stage_raises(self) -> None:
-        with pytest.raises(AgentError, match="not post_invoke parameters"):
+        with pytest.raises(ValueError, match="not post_invoke parameters"):
             make_value_agent("response", post_invoke=None, response_to_post="resp")
 
     def test_post_receives_the_inputs_with_the_bound_response_pieces(self) -> None:
@@ -3090,7 +3097,7 @@ class TestPostStageBinding:
 
         agent = make_value_agent(response, post_invoke=post, response_to_post={0: "first"})
 
-        with pytest.raises(AgentInvocationError, match="str/bytes"):
+        with pytest.raises(TypeError, match="str/bytes"):
             agent.invoke({"prompt": "x"})
 
     def test_str_response_with_str_binding_is_fine(self) -> None:
@@ -3135,7 +3142,7 @@ class TestPostStageBinding:
             "r", post_invoke=post, response_to_post="resp", record_enabled=True
         )
 
-        with pytest.raises(ToolInvocationError, match="boom"):
+        with pytest.raises(RuntimeError, match="boom"):
             agent.invoke({"prompt": "x"})
 
         assert agent.get_conversation().records == []
@@ -3168,7 +3175,7 @@ class TestPostStageBinding:
 
         agent = make_value_agent("text", post_invoke=post, response_to_post={0: "f"})
 
-        with pytest.raises(AgentInvocationError, match="str/bytes"):
+        with pytest.raises(TypeError, match="str/bytes"):
             asyncio.run(agent.async_invoke({"prompt": "x"}))
 
 
@@ -3243,7 +3250,7 @@ class TestPreInvokeStage:
         def post(prompt: int, resp: Any) -> Any:
             return resp
 
-        with pytest.raises(AgentError, match="(?i)compatible"):
+        with pytest.raises(ValueError, match="(?i)compatible"):
             make_value_agent("r", pre_invoke=pre, post_invoke=post, response_to_post="resp")
 
     def test_custom_pre_invoke_with_its_own_prompt_parameter_still_works(self) -> None:
@@ -3257,8 +3264,8 @@ class TestPreInvokeStage:
         assert agent.invoke({"prompt": "go"}).result == "r"
 
     @pytest.mark.parametrize("bad", [None, 5, {"a": 1}])
-    def test_wrong_pre_types_raise_tool_definition_error(self, bad: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+    def test_wrong_pre_types_raise_type_error(self, bad: Any) -> None:
+        with pytest.raises(TypeError):
             make_value_agent("r", pre_invoke=bad)
 
     @pytest.mark.parametrize("bad", ["", "   "])
@@ -3338,8 +3345,8 @@ class TestPostInvokeStage:
         assert asyncio.run(agent.async_invoke({"prompt": "q"})).result == "post-reply"
 
     @pytest.mark.parametrize("bad", [5, {"a": 1}])
-    def test_wrong_post_types_raise_tool_definition_error(self, bad: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+    def test_wrong_post_types_raise_type_error(self, bad: Any) -> None:
+        with pytest.raises(TypeError):
             make_value_agent("r", post_invoke=bad)
 
 
@@ -3755,7 +3762,7 @@ class TestVarKeyword:
 
         source = param_source("extras", [Param(name="more", index=0, kind=Param.VAR_KEYWORD, type="Any")])
 
-        with pytest.raises(AgentError, match="at most one"):
+        with pytest.raises(ValueError, match="at most one"):
             make_value_agent("r", pre_invoke=pre, sources=[source])
 
     def test_a_var_keyword_named_like_an_ordinary_parameter_of_another_source_raises(self) -> None:
@@ -3765,7 +3772,7 @@ class TestVarKeyword:
         def post(resp: Any, tone: str = "x") -> Any:
             return resp
 
-        with pytest.raises(AgentError, match="tone"):
+        with pytest.raises(ValueError, match="tone"):
             make_value_agent("r", pre_invoke=pre, post_invoke=post, response_to_post="resp")
 
     def test_parameter_named_runtime_context_is_an_ordinary_name(self) -> None:
@@ -3898,9 +3905,9 @@ class TestInvokeHook:
     def test_failure_before_record_leaves_no_record(self) -> None:
         agent = make_agent(record_enabled=True, post_invoke=_boom_post)
 
-        with pytest.raises(ToolInvocationError, match="post failed"):
+        with pytest.raises(RuntimeError, match="post failed"):
             agent.invoke(_INPUTS)
-        with pytest.raises(ToolInvocationError, match="post failed"):
+        with pytest.raises(RuntimeError, match="post failed"):
             asyncio.run(agent.async_invoke(_INPUTS))
 
         assert agent.get_conversation().records == []
@@ -4016,7 +4023,7 @@ class TestConstructorRule:
             assert self._bare().to_dict()[knob] == {}
 
     def test_none_response_to_post_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="response_to_post must not be None"):
+        with pytest.raises(TypeError, match="response_to_post must not be None"):
             self._bare(response_to_post=None)
 
     def test_the_old_context_knobs_are_gone(self) -> None:

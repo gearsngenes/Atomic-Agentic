@@ -23,7 +23,6 @@ from ..constants.llm import (
     ILLEGAL_ATTACHMENT_EXTS,
     ENGINE_ILLEGAL_MIME_PREFIXES,
 )
-from ..exceptions import LLMEngineError
 from ..models.results.llm import (
     TokenUsage,
     GeminiTokenUsage,
@@ -135,14 +134,14 @@ class GeminiEngine(LLMEngine):
         """
         # 1. SDK presence check.
         if genai is None:
-            raise LLMEngineError(
+            raise ImportError(
                 "GeminiEngine "
                 + format_missing_dependency("google-genai", "gemini", _SDK_IMPORT_ERROR)
             ) from _SDK_IMPORT_ERROR
 
         # 2. Exactly one client source.
         if client is not None and client_kwargs:
-            raise LLMEngineError(
+            raise ValueError(
                 "GeminiEngine: pass either 'client' or client kwargs, not both."
             )
 
@@ -164,7 +163,7 @@ class GeminiEngine(LLMEngine):
         valid = set(genai.types.GenerateContentConfig.model_fields)
         unknown = set(keys) - valid
         if unknown:
-            raise LLMEngineError(
+            raise ValueError(
                 f"GeminiEngine.update_runtime_parameters: unknown keys {sorted(unknown)}; "
                 f"valid keys: {sorted(valid - self._RESERVED_RUNTIME_KEYS)}"
             )
@@ -186,8 +185,12 @@ class GeminiEngine(LLMEngine):
         2. Return the stored metadata when ``path`` is already attached.
         3. Validate the path, prepare the provider metadata, store it.
         """
-        if not isinstance(path, str) or not path:
-            raise LLMEngineError("GeminiEngine.attach: path must be a non-empty string")
+        if not isinstance(path, str):
+            raise TypeError(
+                f"GeminiEngine.attach: path must be a str, got {type(path).__name__}."
+            )
+        if not path:
+            raise ValueError("GeminiEngine.attach: path must not be empty")
         if path in self._attachments:
             return dict(self._attachments[path])
 
@@ -226,18 +229,14 @@ class GeminiEngine(LLMEngine):
         Validate ``path`` against the shared illegal-ext set and MIME-prefix rules.
 
         Gemini uses a blacklist-only policy (no positive allow-list). Delegates
-        to ``validate_attachment_path``; converts ``ValueError`` to
-        ``LLMEngineError``.
+        to ``validate_attachment_path``; its ``ValueError`` propagates.
         """
-        try:
-            validate_attachment_path(
-                path,
-                illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
-                allowed_exts=None,
-                illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
-            )
-        except ValueError as exc:
-            raise LLMEngineError(str(exc)) from exc
+        validate_attachment_path(
+            path,
+            illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
+            allowed_exts=None,
+            illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
+        )
 
     def _prepare_attachment(self, path: str) -> Mapping[str, Any]:
         """
@@ -261,30 +260,21 @@ class GeminiEngine(LLMEngine):
 
         The metadata shape is only interpreted by this class.
         """
-        try:
-            mime, _ = mimetypes.guess_type(path)
-            mime = mime or ""
-            ext = os.path.splitext(path)[1].lower()
+        mime, _ = mimetypes.guess_type(path)
+        mime = mime or ""
+        ext = os.path.splitext(path)[1].lower()
 
-            file_obj = self._upload_path(path)
-            resource_name = getattr(file_obj, "name", None)
+        file_obj = self._upload_path(path)
+        resource_name = getattr(file_obj, "name", None)
 
-            return {
-                "kind": "file",
-                "mime": mime,
-                "ext": ext,
-                "uploaded": True,
-                "file_obj": file_obj,
-                "resource_name": resource_name,
-            }
-        except LLMEngineError:
-            raise
-        except Exception as exc:
-            # Normalize unexpected errors into LLMEngineError so callers see a
-            # consistent engine-level error type.
-            raise LLMEngineError(
-                f"GeminiEngine._prepare_attachment failed for {path!r}: {exc}"
-            ) from exc
+        return {
+            "kind": "file",
+            "mime": mime,
+            "ext": ext,
+            "uploaded": True,
+            "file_obj": file_obj,
+            "resource_name": resource_name,
+        }
 
     # ------------------------------------------------------------------ #
     # Template hooks for invocation
@@ -425,19 +415,19 @@ class GeminiEngine(LLMEngine):
                 return GeminiTokenUsage(
                     input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
                 )
-            raise LLMEngineError("Gemini response did not include usage_metadata.")
+            raise ValueError("Gemini response did not include usage_metadata.")
 
         input_tokens = usage.prompt_token_count
         total_tokens = usage.total_token_count
 
         if input_tokens is None:
-            raise LLMEngineError("Gemini usage_metadata missing prompt_token_count.")
+            raise ValueError("Gemini usage_metadata missing prompt_token_count.")
         if total_tokens is None:
-            raise LLMEngineError("Gemini usage_metadata missing total_token_count.")
+            raise ValueError("Gemini usage_metadata missing total_token_count.")
 
         generated_tokens = total_tokens - input_tokens
         if generated_tokens < 0:
-            raise LLMEngineError(
+            raise ValueError(
                 "Gemini usage_metadata total_token_count is less than "
                 "prompt_token_count."
             )

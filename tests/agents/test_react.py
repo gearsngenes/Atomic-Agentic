@@ -4,8 +4,8 @@ Scripted replies are plain Python text; ``FakeLLMEngine`` returns them as the
 engine result. The tools come from ``conftest.register_math_tools``:
 ``add(x, y)``, ``multiply(x, y)``, ``join_text(prefix, value)`` and
 ``fail_tool()``. ``make_react_agent`` uses ``statements_limit=20`` unless a
-test overrides it; the last available statement must assign ``__result__``, so a
-test with a small limit ends its script with one.
+test overrides it; the last statement is a soft hint, so a run that spends its
+last round without ``__result__`` ends with ``None``.
 """
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ import pytest
 
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
-from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
+from atomic_agentic.constants.prompts import LAST_STATEMENT_NOTICE
+from atomic_agentic.exceptions import RegenerationBudgetError
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
@@ -75,9 +76,12 @@ class TestReActConstruction:
     def test_statements_limit_accepts_none_and_positive_int(self, value: int | None) -> None:
         assert make_react_agent([], statements_limit=value).statements_limit == value
 
-    @pytest.mark.parametrize("value", [0, -1, "2", True, 1.5])
-    def test_statements_limit_rejects_everything_else(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="statements_limit must be None or an int >= 1"):
+    @pytest.mark.parametrize(
+        ("value", "error"),
+        [(0, ValueError), (-1, ValueError), ("2", TypeError), (True, TypeError), (1.5, TypeError)],
+    )
+    def test_statements_limit_rejects_everything_else(self, value: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="statements_limit"):
             make_react_agent([], statements_limit=value)
 
     def test_statements_limit_setter_validates_after_construction(self) -> None:
@@ -86,7 +90,7 @@ class TestReActConstruction:
         assert agent.statements_limit == 7
         agent.statements_limit = None
         assert agent.statements_limit is None
-        with pytest.raises(ToolAgentError, match="statements_limit"):
+        with pytest.raises(ValueError, match="statements_limit"):
             agent.statements_limit = 0
 
     def test_limits_forwarded(self) -> None:
@@ -299,8 +303,9 @@ class TestReActGenerationRetry:
 
     def test_budget_exhausted_raises(self) -> None:
         agent = make_react_agent(["__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 0 regeneration") as caught:
             agent.invoke({"prompt": "run"})
+        assert caught.value.limit == 0
 
     def test_regeneration_feedback_reaches_the_next_prompt(self) -> None:
         agent = make_react_agent(["__result__ = missing", "__result__ = 1"], regeneration_limit=1)
@@ -352,31 +357,33 @@ class TestReActGenerationRetry:
 
     def test_async_retry_loop_budget_exhausted_raises(self) -> None:
         agent = make_react_agent(["__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 0 regeneration"):
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
 
 # --------------------------------------------------------------------------- #
-# The last available statement must assign __result__
+# The last statement is a soft hint, not a rule
 # --------------------------------------------------------------------------- #
 class TestReActLastRound:
-    def test_a_non_result_on_the_last_round_is_regenerated(self) -> None:
-        agent = make_react_agent(
-            ["x = add(1, 2)", "__result__ = 5"], statements_limit=1, regeneration_limit=1, record_enabled=True,
-        )
+    def test_a_non_result_on_the_last_round_ends_the_run_with_none_and_a_warning(self, caplog) -> None:
+        agent = make_react_agent(["x = add(1, 2)"], statements_limit=1, record_enabled=True)
 
-        assert agent.invoke({"prompt": "run"}).result == 5
-        record = agent.get_conversation().records[-1]
-        assert record.regenerations_used == 1
-        assert record.statements[0].source == "__result__ = 5" and record.failed_statements == ()
-        assert "this is your last statement: assign `__result__`" in agent._llm_engine.calls[1][-1]["content"]
+        with caplog.at_level("WARNING"):
+            result = agent.invoke({"prompt": "run"})
 
-    def test_a_non_result_on_the_last_round_raises_at_the_regeneration_limit(self) -> None:
-        agent = make_react_agent(["x = add(1, 2)"] * 3, statements_limit=1, regeneration_limit=2)
+        assert result.result is None
+        assert agent._llm_engine.call_count == 1
+        assert [s.source for s in agent.get_conversation().records[-1].statements] == ["x = add(1, 2)"]
+        assert "statements_limit=1" in caplog.text
 
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted after 3 attempt"):
-            agent.invoke({"prompt": "run"})
-        assert agent._llm_engine.call_count == 3
+    def test_a_result_before_the_cap_stops_early_and_does_not_warn(self, caplog) -> None:
+        agent = make_react_agent(["a = add(1, 2)", "__result__ = a"], statements_limit=5)
+
+        with caplog.at_level("WARNING"):
+            assert agent.invoke({"prompt": "run"}).result == 3
+
+        assert agent._llm_engine.call_count == 2
+        assert "statements_limit" not in caplog.text
 
     def test_a_return_reply_is_a_repairable_parse_error(self) -> None:
         agent = make_react_agent(["return 1", "__result__ = 1"], regeneration_limit=1)
@@ -393,10 +400,6 @@ class TestReActLastRound:
         assert task.complete and task.generated_response == 3
         assert "__result__" not in task.context
 
-    def test_a_bare_call_on_the_last_round_is_rejected_too(self) -> None:
-        agent = make_react_agent(["add(1, 2)", "__result__ = 0"], statements_limit=1, regeneration_limit=1)
-        assert agent.invoke({"prompt": "run"}).result == 0
-
     def test_the_last_return_may_contain_calls(self) -> None:
         agent = make_react_agent(["__result__ = add(1, 2)"], statements_limit=1)
         assert agent.invoke({"prompt": "run"}).result == 3
@@ -405,7 +408,7 @@ class TestReActLastRound:
         agent = make_react_agent(["__result__ = None"], statements_limit=1)
         assert agent.invoke({"prompt": "run"}).result is None
 
-    def test_the_rule_applies_after_earlier_rounds(self) -> None:
+    def test_earlier_rounds_are_unconstrained(self) -> None:
         agent = make_react_agent(
             ["a = add(1, 2)", "b = add(a, 1)", "__result__ = b"], statements_limit=3, regeneration_limit=1,
         )
@@ -414,23 +417,23 @@ class TestReActLastRound:
         # rounds one and two have statements left after them, so no rejection
         assert agent._llm_engine.call_count == 3
 
-    def test_the_round_before_the_last_is_free_and_the_last_is_forced(self) -> None:
+    def test_the_last_round_gets_the_hint(self) -> None:
         agent = make_react_agent(
             ["a = add(1, 2)", "b = add(a, 1)", "__result__ = a"], statements_limit=2, regeneration_limit=1,
         )
 
-        assert agent.invoke({"prompt": "run"}).result == 3
-        assert agent._llm_engine.call_count == 3
-        assert "this is your last statement" in agent._llm_engine.calls[2][-1]["content"]
+        assert agent.invoke({"prompt": "run"}).result is None
+        assert agent._llm_engine.call_count == 2
+        assert LAST_STATEMENT_NOTICE.strip() in agent._llm_engine.calls[1][-1]["content"]
 
     def test_the_directive_announces_the_last_statement(self) -> None:
         agent = make_react_agent(["a = add(1, 2)", "__result__ = a"], statements_limit=2)
         agent.invoke({"prompt": "run"})
 
         assert "Statements remaining: 2 of 2." in agent._llm_engine.calls[0][-1]["content"]
-        assert "must assign `__result__`" not in agent._llm_engine.calls[0][-1]["content"]
+        assert LAST_STATEMENT_NOTICE.strip() not in agent._llm_engine.calls[0][-1]["content"]
         assert agent._llm_engine.calls[1][-1]["content"].endswith(
-            "Statements remaining: 1 of 2. This is your last statement: it must assign `__result__`."
+            "Statements remaining: 1 of 2." + LAST_STATEMENT_NOTICE
         )
 
     def test_a_failed_statement_spends_the_round_that_makes_the_next_one_last(self) -> None:
@@ -454,6 +457,14 @@ class TestReActLastRound:
 
 
 class TestReActVetAndBudget:
+    def test_a_value_error_from_the_parser_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make_react_agent([])
+        monkeypatch.setattr("atomic_agentic.agents.react.parse_first_statement", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
+        assert agent._vet("anything", new_task(agent)) == "rejected"
+        monkeypatch.setattr("atomic_agentic.agents.react.parse_first_statement", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        with pytest.raises(TypeError, match="bug"):
+            agent._vet("anything", new_task(agent))
+
     def test_statements_remaining(self) -> None:
         agent = make_react_agent([], statements_limit=3)
         task = new_task(agent)
@@ -481,12 +492,11 @@ class TestReActVetAndBudget:
         statement = agent._vet("a = add(1, 2)\nb = nonexistent(1)", new_task(agent))
         assert isinstance(statement, Statement) and statement.source == "a = add(1, 2)"
 
-    def test_vet_rejects_a_non_result_on_the_last_round_with_text(self) -> None:
+    def test_vet_accepts_a_non_result_on_the_last_round(self) -> None:
         agent = make_react_agent([], statements_limit=1)
         task = new_task(agent)
 
-        outcome = agent._vet("x = add(1, 2)", task)
-        assert isinstance(outcome, str) and "last statement" in outcome
+        assert isinstance(agent._vet("x = add(1, 2)", task), Statement)
         assert isinstance(agent._vet("__result__ = add(1, 2)", task), Statement)
 
     def test_vet_numbers_the_issues(self) -> None:
@@ -554,17 +564,6 @@ class TestReActExecutionFailure:
         assert "YOUR LAST STATEMENT FAILED" in prompt_text(agent, 1)
         assert "YOUR LAST STATEMENT FAILED" in prompt_text(agent, 2)
 
-    def test_exhausted_regeneration_after_a_failure_shows_the_failure(self) -> None:
-        agent = make_react_agent(["fail_tool()", "__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError, match="Failures this round:\\nfail_tool\\(\\)  # FAILED"):
-            agent.invoke({"prompt": "run"})
-
-    def test_exhausted_regeneration_without_a_failure_has_no_failure_section(self) -> None:
-        agent = make_react_agent(["__result__ = missing"], regeneration_limit=0)
-        with pytest.raises(ToolAgentError) as excinfo:
-            agent.invoke({"prompt": "run"})
-        assert "Failures this round" not in str(excinfo.value)
-
     def test_a_failed_statement_does_not_bind_its_target(self) -> None:
         agent = make_react_agent(["x = fail_tool()", "__result__ = 1"])
         task = run_round(agent, new_task(agent))
@@ -574,41 +573,32 @@ class TestReActExecutionFailure:
         agent = make_react_agent(["__result__ = fail_tool()", "__result__ = 1"], statements_limit=None)
         assert agent.invoke({"prompt": "run"}).result == 1
 
-    def test_a_failed_return_on_the_last_round_raises_chained_from_the_step_error(self) -> None:
-        agent = make_react_agent(["a = add(1, 1)", "__result__ = fail_tool()"], statements_limit=2)
+    def test_a_failed_return_on_the_last_round_ends_with_none_and_records_the_failure(self, caplog) -> None:
+        agent = make_react_agent(
+            ["a = add(1, 1)", "__result__ = fail_tool()"], statements_limit=2, record_enabled=True,
+        )
 
-        with pytest.raises(ToolAgentError) as info:
-            agent.invoke({"prompt": "run"})
-        assert "no statements remain (statements_limit=2)" in str(info.value)
-        assert "__result__ = fail_tool()" in str(info.value)
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        with caplog.at_level("WARNING"):
+            result = agent.invoke({"prompt": "run"})
+
+        assert result.result is None
+        assert result.failed_call_count == 1
+        assert "statements_limit=2" in caplog.text
 
     def test_failure_with_no_rounds_left_keeps_the_state_for_inspection(self) -> None:
         agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1)
-        task = new_task(agent)
+        task = run_round(agent, new_task(agent))
 
-        with pytest.raises(ToolAgentError):
-            run_round(agent, task)
+        assert task.complete is True and task.generated_response is None
         assert [s.source for s in task.failed_statements] == ["__result__ = fail_tool()"]
         assert task.round_failures == task.failed_statements
-        assert task.statement is None and task.complete is False
+        assert task.statement is None
+        assert isinstance(task.failed_statements[0].steps[-1].error, RuntimeError)
 
     def test_a_failure_with_a_round_left_does_not_raise(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], statements_limit=2)
         task = run_round(agent, new_task(agent))
         assert task.complete is False and agent._statements_remaining(task) == 1
-
-    def test_the_error_is_never_a_bare_tool_invocation_error(self) -> None:
-        agent = make_react_agent(["__result__ = missing_value + 1"], statements_limit=1)
-        agent.get_conversation().remember("missing_value", 1)
-        task = new_task(agent)
-        task = agent.think(task)
-        del task.context["missing_value"]
-
-        with pytest.raises(ToolAgentError) as info:
-            agent.act(task)
-        assert type(info.value) is ToolAgentError
-        assert info.value.__cause__ is not None
 
     def test_async_failure_is_tolerated_with_rounds_left(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], record_enabled=True)
@@ -617,11 +607,11 @@ class TestReActExecutionFailure:
         assert result.result == 1
         assert result.failed_call_count == 1
 
-    def test_async_failure_with_no_rounds_left_raises(self) -> None:
-        agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1)
-        with pytest.raises(ToolAgentError) as info:
-            asyncio.run(agent.async_invoke({"prompt": "run"}))
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+    def test_async_failure_with_no_rounds_left_ends_with_none(self) -> None:
+        agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1, record_enabled=True)
+        result = asyncio.run(agent.async_invoke({"prompt": "run"}))
+
+        assert result.result is None and result.failed_call_count == 1
 
     def test_failed_statement_does_not_update_a_writable_variable(self) -> None:
         agent = make_react_agent(["total = fail_tool()", "__result__ = total"], record_enabled=True)
@@ -686,27 +676,23 @@ class TestReActSyncAsyncParity:
         assert sync_agent._llm_engine.calls == async_agent._llm_engine.calls
 
     def test_same_failure_with_no_rounds_left(self) -> None:
-        sync_agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1)
-        async_agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1)
+        sync_agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1, record_enabled=True)
+        async_agent = make_react_agent(["__result__ = fail_tool()"], statements_limit=1, record_enabled=True)
 
-        with pytest.raises(ToolAgentError) as sync_info:
-            sync_agent.invoke({"prompt": "run"})
-        with pytest.raises(ToolAgentError) as async_info:
-            asyncio.run(async_agent.async_invoke({"prompt": "run"}))
+        sync_result = sync_agent.invoke({"prompt": "run"})
+        async_result = asyncio.run(async_agent.async_invoke({"prompt": "run"}))
 
-        assert str(sync_info.value) == str(async_info.value)
-        assert type(sync_info.value.__cause__) is type(async_info.value.__cause__)
+        assert sync_result.result is None and async_result.result is None
+        assert sync_result.failed_call_count == async_result.failed_call_count == 1
+        assert sync_agent._llm_engine.calls == async_agent._llm_engine.calls
 
-    def test_same_last_round_rejection(self) -> None:
-        sync_agent = make_react_agent(["x = add(1, 2)"] * 2, statements_limit=1, regeneration_limit=1)
-        async_agent = make_react_agent(["x = add(1, 2)"] * 2, statements_limit=1, regeneration_limit=1)
+    def test_same_cap_without_a_result(self) -> None:
+        sync_agent = make_react_agent(["x = add(1, 2)"], statements_limit=1)
+        async_agent = make_react_agent(["x = add(1, 2)"], statements_limit=1)
 
-        with pytest.raises(ToolAgentError) as sync_info:
-            sync_agent.invoke({"prompt": "run"})
-        with pytest.raises(ToolAgentError) as async_info:
-            asyncio.run(async_agent.async_invoke({"prompt": "run"}))
-
-        assert str(sync_info.value) == str(async_info.value)
+        assert sync_agent.invoke({"prompt": "run"}).result is None
+        assert asyncio.run(async_agent.async_invoke({"prompt": "run"})).result is None
+        assert sync_agent._llm_engine.calls == async_agent._llm_engine.calls
 
     def test_sync_act_runs_the_tool_on_the_callers_thread(self) -> None:
         seen: list[int] = []

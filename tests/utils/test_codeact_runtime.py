@@ -331,9 +331,7 @@ class TestAttackReview:
         ],
     )
     def test_refused_when_vetted(self, source: str) -> None:
-        from atomic_agentic.exceptions import BlackboardParseError
-
-        with pytest.raises(BlackboardParseError):
+        with pytest.raises(ValueError):
             Run(source, tools={"add": Tool(add, name="add")})
 
     @pytest.mark.parametrize(

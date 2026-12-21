@@ -4,8 +4,8 @@ Mirrors ``utils/mcp.py``'s role: protocol value-conversion helpers live here,
 not inlined on the Tool class (``tools/a2a_sdk.py :: A2AProxyTool``). Both
 functions raise plain ``ValueError``/``TypeError`` on malformed input --
 matching how ``A2AClientHub.send_parts`` itself already raises plain
-``ValueError``/``TypeError`` for malformed input -- and leave wrapping into
-``ToolInvocationError`` to the Tool layer.
+``ValueError``/``TypeError`` for malformed input -- and the Tool layer lets
+them propagate (the generic tool re-raises a bad ``parts`` item as ``ValueError``).
 """
 
 from __future__ import annotations
@@ -104,9 +104,6 @@ def _part_to_dict(part: Part) -> dict[str, Any]:
     unset ones as None. raw content always comes back as a base64 str, never
     bare bytes, so the output stays uniformly JSON-safe.
     """
-    if not isinstance(part, Part):
-        raise TypeError(f"_part_to_dict: expected a Part, got {type(part)!r}")
-
     present = [
         key for key, field in (
             (PART_TEXT_KEY, "text"),

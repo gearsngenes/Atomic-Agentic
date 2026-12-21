@@ -22,7 +22,6 @@ from atomic_agentic.constants.prompts import (
     SANDBOX_TYPES,
     SANDBOX_TYPES_READ_ONLY,
     SANDBOX_USER_TYPES,
-    LAST_STATEMENT_ISSUE,
     LAST_STATEMENT_NOTICE,
     STATEMENT_DIRECTIVE,
     STATEMENT_RETRY_DIRECTIVE,
@@ -43,7 +42,6 @@ from atomic_agentic.constants.prompts import (
 from dataclasses import replace
 
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.exceptions import ToolInvocationError
 from atomic_agentic.utils.rendering import elide_markers
 from atomic_agentic.utils.script import parse_statement
 from atomic_agentic.utils.statements import render_statement_failure
@@ -59,7 +57,6 @@ ROUND_MESSAGE_NAMES = (
     "STATEMENT_RETRY_DIRECTIVE",
     "STATEMENTS_REMAINING_LINE",
     "LAST_STATEMENT_NOTICE",
-    "LAST_STATEMENT_ISSUE",
     "PLAN_COMPLETED_HEADING",
     "PLAN_ROUND_HEADING",
     "STATEMENT_COMPLETED_HEADING",
@@ -205,7 +202,7 @@ class TestFamilyPromptsSurviveFraming:
 def _failed_statement(source: str, message: str):
     statement = parse_statement(source, Sandbox())
     steps = list(statement.steps)
-    steps[-1] = replace(steps[-1], error=ToolInvocationError(message), status="failed")
+    steps[-1] = replace(steps[-1], error=ValueError(message), status="failed")
     return replace(statement, steps=tuple(steps))
 
 
@@ -241,10 +238,10 @@ class TestFamilyPromptContent:
         assert not re.search(r"^\s*return\b", prompt, re.MULTILINE)
 
     def test_fixed_directives_say_result_not_return(self) -> None:
-        constants = (STATEMENT_DIRECTIVE, STATEMENT_RETRY_DIRECTIVE, LAST_STATEMENT_NOTICE, LAST_STATEMENT_ISSUE)
+        constants = (STATEMENT_DIRECTIVE, STATEMENT_RETRY_DIRECTIVE, LAST_STATEMENT_NOTICE)
         for text in constants:
             assert "return" not in text
-        for text in (STATEMENT_DIRECTIVE, LAST_STATEMENT_NOTICE, LAST_STATEMENT_ISSUE):
+        for text in (STATEMENT_DIRECTIVE, LAST_STATEMENT_NOTICE):
             assert "__result__" in text
 
     def test_reactor_teaches_rounds_budget_and_last_result(self) -> None:
@@ -271,7 +268,7 @@ class TestFamilyPromptContent:
     def test_quoted_failure_note_equals_the_renderer_output(self, prompt: str) -> None:
         note = render_statement_failure(_failed_statement(
             "cake = bake_cake(batter=batter, minutes=250)",
-            "Tool.bake_cake: invocation failed: minutes out of range",
+            "minutes out of range",
         ))
         assert note in prompt
 

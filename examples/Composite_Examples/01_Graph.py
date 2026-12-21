@@ -19,6 +19,7 @@ Run from the repo root:
 from __future__ import annotations
 
 from atomic_agentic.composites import Graph
+from atomic_agentic.exceptions import TraversalLimitError
 
 MAX_REVISIONS = 3
 
@@ -139,8 +140,8 @@ def main() -> None:
     )
     try:
         ping_pong.invoke({})
-    except RuntimeError as exc:
-        print("RuntimeError:", exc)
+    except TraversalLimitError as exc:
+        print("TraversalLimitError:", exc, "| limit:", exc.limit, "| pending:", exc.pending)
 
 
 if __name__ == "__main__":

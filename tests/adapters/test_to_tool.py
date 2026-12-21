@@ -6,7 +6,6 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
-from atomic_agentic.exceptions import A2AProxyError, MCPToolError, ToolDefinitionError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import OptionalParam, Param
@@ -271,15 +270,15 @@ class TestToToolCallable:
         assert tool.description == "No description available."
 
     def test_to_tool_callable_rejects_non_string_description(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="description"):
+        with pytest.raises(TypeError, match="description"):
             to_tool(add, description=123)  # type: ignore[arg-type]
 
     def test_to_tool_callable_requires_name_when_name_cannot_be_inferred(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="name"):
+        with pytest.raises(ValueError, match="name"):
             to_tool(CallableWithoutName())
 
     def test_to_tool_callable_rejects_empty_resolved_name(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="name"):
+        with pytest.raises(ValueError, match="name"):
             to_tool(CallableWithEmptyName())
 
     def test_to_tool_rejects_remote_name_keyword(self) -> None:
@@ -467,7 +466,7 @@ class TestToToolAtomicInvokableWrapping:
 
 class TestToToolMCPClientHub:
     def test_mcp_client_hub_without_name_raises_hub_not_found(self) -> None:
-        with pytest.raises(MCPToolError, match="not found"):
+        with pytest.raises(KeyError, match="not found"):
             to_tool(FakeMCPClientHub())
 
     def test_mcp_client_hub_becomes_mcp_proxy_tool(self) -> None:
@@ -494,15 +493,15 @@ class TestToToolMCPClientHub:
         assert tool.description == "Local search."
 
     def test_unknown_name_raises(self) -> None:
-        with pytest.raises(MCPToolError):
+        with pytest.raises(KeyError):
             to_tool(FakeMCPClientHub(), name="nonexistent")
 
     def test_untrimmed_name_raises_showing_what_was_typed(self) -> None:
-        with pytest.raises(MCPToolError, match=r"' search '"):
+        with pytest.raises(KeyError, match=r"' search '"):
             to_tool(FakeMCPClientHub(), name=" search ")
 
     def test_blank_name_raises(self) -> None:
-        with pytest.raises(MCPToolError):
+        with pytest.raises(KeyError):
             to_tool(FakeMCPClientHub(), name="")
 
     def test_mcp_proxy_tool_invokes_fake_hub(self) -> None:
@@ -539,18 +538,18 @@ class TestToToolA2AClientHub:
         assert tool.name == "send_parts"
 
     @pytest.mark.parametrize("blank", ["", "   "])
-    def test_name_blank_raises_a2a_proxy_error(self, blank: str) -> None:
-        with pytest.raises(A2AProxyError):
+    def test_name_blank_raises_key_error(self, blank: str) -> None:
+        with pytest.raises(KeyError):
             to_tool(FakeA2AClientHub(), name=blank)
 
     def test_name_is_not_stripped(self) -> None:
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(KeyError):
             to_tool(FakeA2AClientHub(), name=" add ")
 
-    def test_unknown_skill_raises_a2a_proxy_error(self) -> None:
+    def test_unknown_skill_raises_key_error(self) -> None:
         hub = FakeA2AClientHub()
 
-        with pytest.raises(A2AProxyError, match="not found"):
+        with pytest.raises(KeyError, match="not found"):
             to_tool(hub, name="does_not_exist")
 
     def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
@@ -633,15 +632,15 @@ class TestToToolDecoratorForm:
         assert asyncio.run(decorated.async_invoke({"a": 2, "b": 3})).result == 5
 
     def test_nameless_callable_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="cannot infer a name"):
+        with pytest.raises(ValueError, match="cannot infer a name"):
             to_tool()(CallableWithoutName())
 
     def test_positional_string_raises_keyword_hint(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="keyword arguments only"):
+        with pytest.raises(TypeError, match="keyword arguments only"):
             to_tool("name")  # type: ignore[arg-type]
 
     def test_non_callable_raises_unsupported_type(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="unsupported `component` type"):
+        with pytest.raises(TypeError, match="unsupported `component` type"):
             to_tool(42)  # type: ignore[arg-type]
 
     def test_explicit_none_is_the_decorator_form(self) -> None:
@@ -661,7 +660,7 @@ class TestToToolInvalidInputs:
         assert callable(to_tool(None))
 
     def test_to_tool_unsupported_component_type_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="unsupported"):
+        with pytest.raises(TypeError, match="unsupported"):
             to_tool(object())  # type: ignore[arg-type]
 
 
@@ -745,7 +744,7 @@ class TestToToolsRemoteExpansion:
         assert [tool.remote_name for tool in tools] == ["search", "summarize"]
         assert single.description == "Local search."
 
-    def test_to_tool_on_real_hub_unknown_name_raises_mcp_tool_error(
+    def test_to_tool_on_real_hub_unknown_name_raises_key_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
@@ -753,7 +752,7 @@ class TestToToolsRemoteExpansion:
         )
         hub = MCPClientHub("python", "stdio")
 
-        with pytest.raises(MCPToolError, match="nonexistent"):
+        with pytest.raises(KeyError, match="nonexistent"):
             to_tool(hub, "nonexistent")
 
     def test_to_tools_mixed_sources_preserves_expanded_order(self) -> None:

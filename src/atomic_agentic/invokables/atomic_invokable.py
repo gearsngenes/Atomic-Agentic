@@ -76,8 +76,8 @@ class AtomicInvokable(ABC):
       - Validating required parameters are present
       - Handling default values
       - Converting the dict to appropriate execution arguments or provider payloads
-      - Raising clear, typed exceptions on invalid inputs (use
-        ``ToolInvocationError``, ``AgentInvocationError``, etc.)
+      - Raising clear, typed exceptions on invalid inputs (``TypeError`` or
+        ``ValueError``; a failing callable's own exception propagates)
       - Returning an ``AtomicResult``-family object whose ``.result`` field contains
         the caller-facing payload
 
@@ -120,25 +120,12 @@ class AtomicInvokable(ABC):
         self.__name__ = self._name
         self.description = description
 
-        # Validate parameters
-        if not isinstance(parameters, list):
-            raise TypeError(
-                f"{type(self).__name__}: parameters must be a list[Param], got {type(parameters)!r}"
-            )
-        if not all(isinstance(p, Param) for p in parameters):
-            raise TypeError(
-                f"{type(self).__name__}: all parameters must be Param instances"
-            )
+        # Validate parameters: list of Param, unique names, Python-compatible order
+        _validate_parameter_order(parameters)
 
-        # Validate parameter names are unique and valid
-        param_names = [p.name for p in parameters]
-        if len(param_names) != len(set(param_names)):
-            raise TypeError(
-                f"{type(self).__name__}: duplicate parameter names detected: {param_names}"
-            )
         for p in parameters:
             if p.name == "return_atomic_result_object":
-                raise TypeError(
+                raise ValueError(
                     f"{type(self).__name__}: parameter name 'return_atomic_result_object' is "
                     "reserved for the __call__/async_call convenience API and cannot be used "
                     "as a declared parameter name."
@@ -147,12 +134,9 @@ class AtomicInvokable(ABC):
         # Validate indices are consistent with list position
         for i, p in enumerate(parameters):
             if p.index != i:
-                raise TypeError(
+                raise ValueError(
                     f"{type(self).__name__}: parameter at position {i} has mismatched index {p.index}"
                 )
-
-        # Validate parameter ordering (will raise SchemaError if invalid)
-        _validate_parameter_order(parameters)
 
         self._parameters: list[Param] = list(parameters)
         self._return_type: tuple[str, ...] = normalize_type_tuple(
@@ -199,7 +183,9 @@ class AtomicInvokable(ABC):
 
     @description.setter
     def description(self, value: str) -> None:
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str):
+            raise TypeError("description must be a string")
+        if not value.strip():
             raise ValueError("description must be a non-empty string")
         self._description = value.strip()
         self.__doc__ = self._description
@@ -286,7 +272,7 @@ class AtomicInvokable(ABC):
         a ``None`` value sets a real ``None`` default.
 
         Raises ``TypeError`` for a non-mapping, ``ValueError`` for unknown or
-        variadic names, and ``SchemaError`` if the result breaks parameter ordering.
+        variadic names, and ``ValueError`` if the result breaks parameter ordering.
         """
         if not isinstance(defaults, Mapping):
             raise TypeError(
@@ -316,7 +302,7 @@ class AtomicInvokable(ABC):
             spec.with_default(defaults[spec.name]) if spec.name in defaults else spec
             for spec in self._parameters
         ]
-        _validate_parameter_order(updated)  # SchemaError propagates; self unchanged
+        _validate_parameter_order(updated)  # ValueError propagates; self unchanged
         self._parameters = updated  # the only mutation, one rebind
 
     def remove_defaults(self, names: Iterable[str]) -> None:
@@ -371,7 +357,7 @@ class AtomicInvokable(ABC):
             spec.without_default() if spec.name in names else spec
             for spec in self._parameters
         ]
-        _validate_parameter_order(updated)  # SchemaError propagates; self unchanged
+        _validate_parameter_order(updated)  # ValueError propagates; self unchanged
         self._parameters = updated  # the only mutation, one rebind
 
     # ---------------------------------------------------------------- #
@@ -802,12 +788,6 @@ class AtomicInvokable(ABC):
         - VAR_POSITIONAL and VAR_KEYWORD parameters do not receive defaults; absence
         means no additional positional or keyword arguments.
         """
-        if not isinstance(inputs, Mapping):
-            raise TypeError(
-                f"{type(self).__name__}._dict_to_args_kwargs: inputs must be a mapping, "
-                f"got {type(inputs)!r}"
-            )
-
         data = self.filter_inputs(inputs)
         parameters = self.parameters
 
@@ -852,14 +832,7 @@ class AtomicInvokable(ABC):
                 if param.name not in data:
                     continue
 
-                value = data[param.name]
-                if not isinstance(value, (list, tuple)):
-                    raise TypeError(
-                        f"{self.full_name}: VAR_POSITIONAL input {param.name!r} "
-                        f"must be a list or tuple, got {type(value)!r}"
-                    )
-
-                args.extend(value)
+                args.extend(data[param.name])
                 continue
 
             if param.kind == Param.KEYWORD_ONLY:
@@ -876,12 +849,6 @@ class AtomicInvokable(ABC):
                     continue
 
                 value = data[param.name]
-                if not isinstance(value, Mapping):
-                    raise TypeError(
-                        f"{self.full_name}: VAR_KEYWORD input {param.name!r} "
-                        f"must be a mapping, got {type(value)!r}"
-                    )
-
                 overlapping_keys = set(kwargs).intersection(value)
                 if overlapping_keys:
                     raise TypeError(
@@ -892,11 +859,6 @@ class AtomicInvokable(ABC):
 
                 kwargs.update(value)
                 continue
-
-            raise TypeError(
-                f"{self.full_name}: unsupported parameter kind {param.kind!r} "
-                f"for parameter {param.name!r}"
-            )
 
         if missing:
             raise TypeError(

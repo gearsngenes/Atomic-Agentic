@@ -25,7 +25,6 @@ from dotenv import load_dotenv
 
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.llm import AnthropicEngine, OpenAIEngine, GeminiEngine, MistralEngine
-from atomic_agentic.exceptions import LLMEngineError
 
 load_dotenv()
 
@@ -85,7 +84,7 @@ def main() -> None:
     )
     try:
         openai_agent.invoke({"prompt": "How many continents are there?"})
-    except LLMEngineError as e:
+    except Exception as e:
         print("FAILED as expected:", type(e).__name__, "-", str(e)[:200])
 
 

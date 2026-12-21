@@ -18,12 +18,16 @@ import pytest
 
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT, SANDBOX_REFUSAL
-from atomic_agentic.exceptions import ToolAgentError, ToolInvocationError
+from atomic_agentic.exceptions import (
+    RegenerationBudgetError,
+    ReplanningBudgetError,
+)
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
-from atomic_agentic.utils.statements import compile_statements, run_statement
+from atomic_agentic.utils.script import parse_generation
+from atomic_agentic.utils.statements import run_statement
 
 from .conftest import FakeLLMEngine, make_planact_agent
 
@@ -51,7 +55,7 @@ def sources(batches: list[list[Statement]]) -> list[list[str]]:
 
 
 def run(agent: PlanActAgent, source: str) -> list[Statement]:
-    statements, _ = compile_statements(source, Sandbox(), limit=None)
+    statements = parse_generation(source, Sandbox())
     return [run_statement(s, {}, agent.sandbox.dispatch_tools) for s in statements]
 
 
@@ -78,9 +82,12 @@ class TestPlanActConstruction:
     def test_tool_calls_limit_accepts_none_and_non_negative_int(self, value: int | None) -> None:
         assert make_planact_agent([], tool_calls_limit=value).tool_calls_limit == value
 
-    @pytest.mark.parametrize("value", [-1, "1", 1.5, True])
-    def test_tool_calls_limit_rejects_negative_or_non_int(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="tool_calls_limit"):
+    @pytest.mark.parametrize(
+        ("value", "error"),
+        [(-1, ValueError), ("1", TypeError), (1.5, TypeError), (True, TypeError)],
+    )
+    def test_tool_calls_limit_rejects_negative_or_non_int(self, value: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="tool_calls_limit"):
             make_planact_agent([], tool_calls_limit=value)
 
     def test_tool_calls_limit_setter_validates_after_construction(self) -> None:
@@ -89,7 +96,7 @@ class TestPlanActConstruction:
         assert agent.tool_calls_limit == 4
         agent.tool_calls_limit = None
         assert agent.tool_calls_limit is None
-        with pytest.raises(ToolAgentError, match="tool_calls_limit"):
+        with pytest.raises(ValueError, match="tool_calls_limit"):
             agent.tool_calls_limit = -1
 
     def test_limits_forwarded(self) -> None:
@@ -101,9 +108,12 @@ class TestPlanActConstruction:
         agent = make_planact_agent([], instructions="Be terse.")
         assert agent.instructions.template == "Be terse."
 
-    @pytest.mark.parametrize("bad", [-1, None, "2", True, 1.5])
-    def test_replanning_limit_validation(self, bad: Any) -> None:
-        with pytest.raises(ToolAgentError, match="replanning_limit"):
+    @pytest.mark.parametrize(
+        ("bad", "error"),
+        [(-1, ValueError), (None, TypeError), ("2", TypeError), (True, TypeError), (1.5, TypeError)],
+    )
+    def test_replanning_limit_validation(self, bad: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="replanning_limit"):
             make_planact_agent([], replanning_limit=bad)
 
     def test_replanning_limit_zero_is_legal_and_settable(self) -> None:
@@ -112,9 +122,12 @@ class TestPlanActConstruction:
         agent.replanning_limit = 4
         assert agent.replanning_limit == 4
 
-    @pytest.mark.parametrize("bad", [0, -1, "2", True, 1.5])
-    def test_statement_concurrency_limit_validation(self, bad: Any) -> None:
-        with pytest.raises(ToolAgentError, match="statement_concurrency_limit"):
+    @pytest.mark.parametrize(
+        ("bad", "error"),
+        [(0, ValueError), (-1, ValueError), ("2", TypeError), (True, TypeError), (1.5, TypeError)],
+    )
+    def test_statement_concurrency_limit_validation(self, bad: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="statement_concurrency_limit"):
             make_planact_agent([], statement_concurrency_limit=bad)
 
     def test_statement_concurrency_limit_accepts_none_and_ints(self) -> None:
@@ -493,22 +506,9 @@ class TestPlanActGenerationRetry:
 
     def test_regeneration_budget_exhausted_raises(self) -> None:
         agent = make_planact_agent(["x = nope(1)"] * 3, regeneration_limit=1)
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 1 regeneration") as caught:
             agent.invoke({"prompt": "run"})
-
-    def test_exhausted_error_shows_the_failures_of_a_repair_round(self) -> None:
-        agent = make_planact_agent(
-            ["a = fail_tool()", "x = nope(1)", "x = nope(2)"],
-            replanning_limit=1, regeneration_limit=1,
-        )
-        with pytest.raises(ToolAgentError, match="Failures this round:\\na = fail_tool\\(\\)  # FAILED"):
-            agent.invoke({"prompt": "run"})
-
-    def test_exhausted_error_in_round_one_has_no_failure_section(self) -> None:
-        agent = make_planact_agent(["x = nope(1)"] * 3, regeneration_limit=1)
-        with pytest.raises(ToolAgentError) as excinfo:
-            agent.invoke({"prompt": "run"})
-        assert "Failures this round" not in str(excinfo.value)
+        assert caught.value.limit == 1
 
     def test_async_regeneration(self) -> None:
         agent = make_planact_agent(["x = nope(1)", "__result__ = 3"])
@@ -516,7 +516,7 @@ class TestPlanActGenerationRetry:
 
     def test_async_regeneration_budget_exhausted_raises(self) -> None:
         agent = make_planact_agent(["x = nope(1)"] * 3, regeneration_limit=1)
-        with pytest.raises(ToolAgentError, match="regeneration budget exhausted"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 1 regeneration"):
             asyncio.run(agent.async_invoke({"prompt": "run"}))
 
     def test_regenerations_are_counted_on_the_task(self) -> None:
@@ -648,47 +648,46 @@ class TestPlanActFailureAndRepair:
         assert task.failed_statements[0].steps[0].status == "failed"
         assert task.tool_calls_used == 2
 
-    def test_default_budget_raises_a_tool_agent_error_chained_from_the_tool_failure(self) -> None:
+    def test_default_budget_raises_a_replanning_budget_error_chained_from_the_tool_failure(self) -> None:
         agent = make_planact_agent(["x = fail_tool()"])
         task = agent.think(new_task(agent))
-        with pytest.raises(ToolAgentError, match="no repair is available") as info:
+        with pytest.raises(ReplanningBudgetError, match=r"failed after 0 replan\(s\)") as info:
             agent.act(task)
-        assert isinstance(info.value.__cause__, ToolInvocationError)
-        assert "x = fail_tool()" in str(info.value)
+        assert isinstance(info.value.__cause__, RuntimeError)
+        assert info.value.limit == 0
         assert len(task.failed_statements) == 1
 
-    def test_a_non_tool_error_is_wrapped_with_the_replanning_limit_in_the_note(self) -> None:
+    def test_a_non_tool_error_is_the_cause_of_the_replanning_budget_error(self) -> None:
         agent = make_planact_agent(["x = add(a['k'], 1)", "__result__ = 1"])
         agent.get_conversation().remember("a", 1)
         task = agent.think(new_task(agent))
-        with pytest.raises(ToolAgentError, match=r"replanning_limit=0") as info:
+        with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as info:
             agent.act(task)
-        assert not isinstance(info.value, ToolInvocationError)
         assert info.value.__cause__ is not None
-        assert "x = add(a['k'], 1)" in str(info.value)
 
-    def test_two_failures_in_one_batch_raise_one_tool_agent_error(self) -> None:
+    def test_two_failures_in_one_batch_raise_one_replanning_budget_error(self) -> None:
         agent = make_planact_agent(
             ["a = fail_tool()\nb = fail_tool()"], statement_concurrency_limit=2,
         )
         task = agent.think(new_task(agent))
-        with pytest.raises(ToolAgentError, match="no repair is available") as info:
+        with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as info:
             agent.act(task)
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert len(task.failed_statements) == 2
 
     def test_repair_budget_exhausted_raises(self) -> None:
         agent = make_planact_agent(["a = fail_tool()", "b = fail_tool()"], replanning_limit=1)
-        with pytest.raises(ToolAgentError, match="replanning_limit=1") as info:
+        with pytest.raises(ReplanningBudgetError, match="failed after 1 replan") as info:
             agent.invoke({"prompt": "run"})
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert info.value.limit == 1
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert agent._llm_engine.call_count == 2
 
     def test_replanning_limit_zero_raises_on_the_first_failure(self) -> None:
         agent = make_planact_agent(["a = fail_tool()"], replanning_limit=0)
-        with pytest.raises(ToolAgentError, match="replanning_limit=0") as info:
+        with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as info:
             agent.invoke({"prompt": "run"})
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert agent._llm_engine.call_count == 1
 
     def test_repair_rounds_are_counted_in_the_record_and_result(self) -> None:
@@ -718,9 +717,9 @@ class TestPlanActFailureAndRepair:
 
     def test_async_failure_raises(self) -> None:
         agent = make_planact_agent(["a = fail_tool()"])
-        with pytest.raises(ToolAgentError) as info:
+        with pytest.raises(ReplanningBudgetError) as info:
             asyncio.run(agent.async_invoke({"prompt": "run"}))
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
 
     def test_sync_and_async_act_reach_the_same_outcome(self) -> None:
         plan = "a = add(1, 1)\nb = add(a, 1)\n__result__ = b"
@@ -846,9 +845,9 @@ class TestPlanActFailureAndRepair:
 
     def test_sync_failure_raises_chained_without_wrapping_the_loop(self) -> None:
         agent = make_planact_agent(["a = fail_tool()"])
-        with pytest.raises(ToolAgentError) as info:
+        with pytest.raises(ReplanningBudgetError) as info:
             agent.invoke({"prompt": "run"})
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
 
     def test_act_returns_the_task_it_was_given(self) -> None:
         agent = make_planact_agent(["__result__ = 1"])
@@ -1056,6 +1055,14 @@ class TestPlanActPostInvokeRouting:
 # Lifecycle steps: _vet / _commit / _recover / _conclude
 # --------------------------------------------------------------------------- #
 class TestPlanActVet:
+    def test_a_value_error_from_the_parser_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make_planact_agent([])
+        monkeypatch.setattr("atomic_agentic.agents.planact.parse_generation", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
+        assert agent._vet("anything", new_task(agent)) == "rejected"
+        monkeypatch.setattr("atomic_agentic.agents.planact.parse_generation", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        with pytest.raises(TypeError, match="bug"):
+            agent._vet("anything", new_task(agent))
+
     def test_parse_error_returns_the_error_text(self) -> None:
         agent = make_planact_agent([])
         outcome = agent._vet("x = (", new_task(agent))
@@ -1141,29 +1148,28 @@ class TestPlanActCommit:
 
 
 class TestPlanActRecover:
-    def test_a_lone_tool_failure_raises_a_tool_agent_error_chained_from_it(self) -> None:
+    def test_a_lone_tool_failure_raises_a_replanning_budget_error_chained_from_it(self) -> None:
         agent = make_planact_agent([])
         task = new_task(agent)
         failed = agent._commit(task, run(agent, "b = fail_tool()"))
         error = failed[0].steps[0].error
         task.pending = [[failed[0]]]
 
-        with pytest.raises(ToolAgentError, match="replanning_limit=0") as raised:
+        with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as raised:
             agent._recover(task, failed)
 
-        assert raised.value.__cause__ is error and isinstance(error, ToolInvocationError)
-        assert "b = fail_tool()" in str(raised.value)
+        assert raised.value.__cause__ is error and isinstance(error, RuntimeError)
         assert task.round_failures == failed
         assert task.pending == []
 
-    def test_several_failures_raise_one_error_with_every_note(self) -> None:
+    def test_several_failures_raise_one_error_chained_from_the_first(self) -> None:
         agent = make_planact_agent([])
         task = new_task(agent)
         failed = agent._commit(task, run(agent, "a = fail_tool()\nb = fail_tool()"))
-        with pytest.raises(ToolAgentError, match="no repair is available") as raised:
+        with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as raised:
             agent._recover(task, failed)
-        assert "a = fail_tool()" in str(raised.value) and "b = fail_tool()" in str(raised.value)
-        assert isinstance(raised.value.__cause__, ToolInvocationError)
+        assert raised.value.limit == 0
+        assert isinstance(raised.value.__cause__, RuntimeError)
 
     def test_a_repair_is_granted_while_the_budget_lasts(self) -> None:
         agent = make_planact_agent([], replanning_limit=1)
@@ -1180,8 +1186,9 @@ class TestPlanActRecover:
         task = new_task(agent)
         task.repair_rounds_used = 2
         failed = agent._commit(task, run(agent, "b = fail_tool()"))
-        with pytest.raises(ToolAgentError, match="replanning_limit=2"):
+        with pytest.raises(ReplanningBudgetError, match="failed after 2 replan") as raised:
             agent._recover(task, failed)
+        assert raised.value.limit == 2
 
 
 class TestPlanActConclude:
@@ -1293,7 +1300,7 @@ class TestMutationAndSafety:
         )
         agent = make_planact_agent([script], regeneration_limit=0)
 
-        with pytest.raises(ToolAgentError, match="not in the currently available sandbox"):
+        with pytest.raises(RegenerationBudgetError, match="not in the currently available sandbox"):
             agent.invoke({"prompt": "go"})
 
     @pytest.mark.parametrize(
@@ -1317,5 +1324,5 @@ class TestMutationAndSafety:
         agent.get_conversation().remember("x", 1)
         agent.get_conversation().remember("items", [1])
 
-        with pytest.raises(ToolAgentError, match=expected):
+        with pytest.raises(RegenerationBudgetError, match=expected):
             agent.invoke({"prompt": "go"})

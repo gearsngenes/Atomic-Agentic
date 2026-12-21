@@ -6,7 +6,6 @@ from typing import Any, Callable
 import pytest
 
 from atomic_agentic.composites import Graph
-from atomic_agentic.exceptions import ToolDefinitionError
 from atomic_agentic.tools.base import Tool
 
 GRAPH_LOGGER = "atomic_agentic.composites.graph"
@@ -99,7 +98,7 @@ class TestAddNodes:
         graph = abc_graph()
         with pytest.raises(TypeError):
             graph.add_nodes({1: echo})  # type: ignore[dict-item]
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             graph.add_nodes({"x": 42})
         with pytest.raises(TypeError, match="state_maps"):
             graph.add_nodes({"x": (echo, "k")})  # type: ignore[dict-item]
@@ -155,7 +154,7 @@ class TestReplaceNode:
 
     def test_bad_entry_and_state_map_raise(self) -> None:
         graph = abc_graph()
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             graph.replace_node("a", 42)
         with pytest.raises(TypeError):
             graph.replace_node("a", echo, 5)  # type: ignore[arg-type]
@@ -275,9 +274,9 @@ class TestAddEdges:
     def test_unsupported_target_raises_without_burning_a_router_name(self) -> None:
         graph = abc_graph()
         for bad in (None, 5):
-            with pytest.raises(ToolDefinitionError):
+            with pytest.raises(TypeError):
                 graph.add_edges([("a", bad)])  # type: ignore[list-item]
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             graph.add_edges([("a", router_returning(None)), ("a", None)])  # type: ignore[list-item]
         graph.add_edges([("a", router_returning(None))])
         assert graph.nodes["a"].routers[0].name == "g_router_0"
@@ -449,7 +448,7 @@ class TestAtomicity:
     def test_failed_call_leaves_graph_unchanged(self, call: Callable[[Graph], Any]) -> None:
         graph = abc_graph(collision_handling_order=["c"])
         before = snapshot(graph)
-        with pytest.raises((TypeError, ValueError, ToolDefinitionError)):
+        with pytest.raises((TypeError, ValueError)):
             call(graph)
         assert snapshot(graph) == before
 

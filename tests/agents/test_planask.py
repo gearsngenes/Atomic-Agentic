@@ -30,7 +30,6 @@ from atomic_agentic.constants.prompts import (
     REPLY_DIRECTIVE,
     THINKING_INSTRUCTIONS_PRECEDENCE,
 )
-from atomic_agentic.exceptions import AgentError, ToolDefinitionError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.thoughts import QAThought
 from atomic_agentic.models.parameters import OptionalParam, Param
@@ -103,7 +102,7 @@ class TestConstruction:
             agent.thinking_instructions = agent.thinking_instructions  # type: ignore[misc]
 
     def test_a_bad_thinking_instructions_type_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_planask_agent(thinking_instructions=123)
 
     def test_parameter_sources_are_instructions_then_thinking_then_supplier(self) -> None:
@@ -365,7 +364,7 @@ class TestSupplier:
                 name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str",
             )],
         )
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_planask_agent(instructions=strict_role, questions=colliding)
 
 

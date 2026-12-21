@@ -17,7 +17,6 @@ import json
 import sys
 from atomic_agentic.tools import MCPProxyTool
 from atomic_agentic.mcp import MCPClientHub
-from atomic_agentic.exceptions import ToolInvocationError
 
 
 TRANSPORT_MODE: Literal["stdio", "sse", "streamable_http"] = "streamable_http"
@@ -80,7 +79,7 @@ def _invoke(proxy: MCPProxyTool, inputs: Mapping[str, Any]) -> None:
     try:
         result = proxy.invoke(dict(inputs))
         print("result:", result.result, type(result))
-    except ToolInvocationError as e:
+    except Exception as e:
         print("invoke error:", e)
 
 def main() -> None:

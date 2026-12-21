@@ -8,7 +8,6 @@ import pytest
 
 import atomic_agentic.llm.litellm_engine as engine_module
 from atomic_agentic.llm.litellm_engine import LiteLLMEngine
-from atomic_agentic.exceptions import LLMEngineError
 from atomic_agentic.models.results.llm import LiteLLMTokenUsage, RemoteLLMModelData
 from atomic_agentic.utils.core import run_coro_sync
 
@@ -118,7 +117,7 @@ class TestLiteLLMEngine:
 
     def test_missing_sdk_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", None)
-        with pytest.raises(LLMEngineError, match="litellm"):
+        with pytest.raises(ImportError, match="litellm"):
             LiteLLMEngine(model="gpt-4o-mini")
 
     # ── Constructor ─────────────────────────────────────────────────────────
@@ -140,12 +139,12 @@ class TestLiteLLMEngine:
 
     def test_wrong_client_type_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        with pytest.raises(LLMEngineError, match="must be a litellm.Router"):
+        with pytest.raises(TypeError, match="must be a litellm.Router"):
             LiteLLMEngine(model="grp", client=object())
 
     def test_router_with_kwargs_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        with pytest.raises(LLMEngineError, match="either 'client' or call kwargs"):
+        with pytest.raises(ValueError, match="either 'client' or call kwargs"):
             LiteLLMEngine(model="grp", client=FakeRouter(), api_key="k")
 
     # ── Call routing ────────────────────────────────────────────────────────
@@ -309,7 +308,7 @@ class TestLiteLLMEngine:
     ) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
         engine = LiteLLMEngine(model="gpt-4o-mini")
-        with pytest.raises(LLMEngineError, match="managed by the engine"):
+        with pytest.raises(ValueError, match="managed by the engine"):
             engine.update_runtime_parameters(**{key: 1})
 
     def test_unknown_runtime_keys_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,7 +418,7 @@ class TestLiteLLMEngine:
         engine = LiteLLMEngine(model="gpt-4o-mini")
         response = SimpleNamespace(choices=[])  # no usage attribute at all
 
-        with pytest.raises(LLMEngineError, match="usage"):
+        with pytest.raises(ValueError, match="usage"):
             engine._extract_token_usage(response)
 
     def test_extract_token_usage_missing_usage_returns_zeros_when_not_required(
@@ -441,7 +440,7 @@ class TestLiteLLMEngine:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
         engine = LiteLLMEngine(model="gpt-4o-mini")
 
-        with pytest.raises(LLMEngineError, match="require_usage"):
+        with pytest.raises(TypeError, match="require_usage"):
             engine.require_usage = None  # type: ignore[assignment]
 
     def test_extract_token_usage_cache_creation_tokens_deleted_attribute(
@@ -561,7 +560,7 @@ class TestLiteLLMEngine:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        with pytest.raises(LLMEngineError, match="stream"):
+        with pytest.raises(ValueError, match="stream"):
             LiteLLMEngine(model="gpt-4o-mini", stream=True)
 
     @pytest.mark.parametrize("key", ["messages", "response_format"])
@@ -569,7 +568,7 @@ class TestLiteLLMEngine:
         self, monkeypatch: pytest.MonkeyPatch, key: str
     ) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        with pytest.raises(LLMEngineError, match="managed by the engine"):
+        with pytest.raises(ValueError, match="managed by the engine"):
             LiteLLMEngine("gpt-4o-mini", **{key: 1})
 
     # ── to_dict ──────────────────────────────────────────────────────────────

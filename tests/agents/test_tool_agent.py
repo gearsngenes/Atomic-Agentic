@@ -13,13 +13,7 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
-from atomic_agentic.exceptions import (
-    AgentError,
-    BlackboardParseError,
-    ToolAgentError,
-    ToolDefinitionError,
-    ToolRegistrationError,
-)
+from atomic_agentic.exceptions import RegenerationBudgetError
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
@@ -30,7 +24,8 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
-from atomic_agentic.utils.statements import check_statements, compile_statements, run_statement
+from atomic_agentic.utils.script import parse_first_statement
+from atomic_agentic.utils.statements import check_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, make_stub_tool_agent, multiply
@@ -143,9 +138,9 @@ class TestToolAgentConstruction:
     def test_regeneration_limit_defaults_to_five(self) -> None:
         assert make_stub_tool_agent().regeneration_limit == 5
 
-    @pytest.mark.parametrize("value", [-1, "1", 1.5])
-    def test_regeneration_limit_rejects_negative_or_non_int(self, value: Any) -> None:
-        with pytest.raises(ToolAgentError, match="regeneration_limit"):
+    @pytest.mark.parametrize(("value", "error"), [(-1, ValueError), ("1", TypeError), (1.5, TypeError), (True, TypeError)])
+    def test_regeneration_limit_rejects_negative_or_non_int(self, value: Any, error: type[Exception]) -> None:
+        with pytest.raises(error, match="regeneration_limit"):
             make_stub_tool_agent(regeneration_limit=value)
 
     def test_regeneration_limit_is_read_only(self) -> None:
@@ -215,7 +210,7 @@ class TestToolAgentConstruction:
         assert agent._extra_parameter_sources() == [agent.instructions]
 
     def test_instructions_invalid_type_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_stub_tool_agent(instructions=123)  # type: ignore[arg-type]
 
     def test_instructions_has_no_setter(self) -> None:
@@ -364,7 +359,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
-        with pytest.raises(ToolRegistrationError, match="already registered"):
+        with pytest.raises(ValueError, match="already registered"):
             agent.sandbox.register_tool(add)
 
     def test_register_duplicate_skip_returns_false_and_keeps_original(self) -> None:
@@ -394,12 +389,12 @@ class TestToolRegistration:
     def test_register_invalid_collision_policy_raises(self) -> None:
         agent = make_stub_tool_agent()
 
-        with pytest.raises(ToolRegistrationError, match="name_collision_policy"):
+        with pytest.raises(ValueError, match="name_collision_policy"):
             agent.sandbox.register_tool(add, name_collision_policy="bogus")  # type: ignore[arg-type]
 
     def test_register_unsupported_type_raises_naturally(self) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolDefinitionError, match="unsupported"):
+        with pytest.raises(TypeError, match="unsupported"):
             agent.sandbox.register_tool(42)  # type: ignore[arg-type]
 
     def test_register_tool_name_and_description_rename_through_a_wrapper(self) -> None:
@@ -422,7 +417,7 @@ class TestToolRegistration:
     def test_register_tools_conversion_failure_is_unwrapped_and_leavessandbox_alone(self) -> None:
         agent = make_stub_tool_agent()
         before = set(agent.sandbox)
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             agent.sandbox.register_tools([add, 42])  # type: ignore[list-item]
         assert set(agent.sandbox) == before
 
@@ -447,7 +442,7 @@ class TestToolRegistration:
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
     def test_names_a_statement_could_never_reach_are_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolRegistrationError):
+        with pytest.raises(ValueError):
             agent.sandbox.register_tool(Tool(function=add, name=name, description="Adds."))
         assert name not in agent.sandbox
 
@@ -470,7 +465,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent(sandbox=[add, multiply])
         assert list(agent.sandbox) == ["add", "multiply"]
 
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             make_stub_tool_agent(sandbox=[add, add])
 
     def test_sandbox_property_is_the_agents_registry(self) -> None:
@@ -521,7 +516,7 @@ class TestToolRegistration:
 
     def test_register_tools_intra_batch_duplicate_raises(self) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             agent.sandbox.register_tools([add, add])
 
     @pytest.mark.parametrize("policy", ["raise", "skip", "replace"])
@@ -529,7 +524,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent()
         hubs = [FakeA2AClientHub(), FakeA2AClientHub()]
 
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             agent.sandbox.register_tools(hubs, name_collision_policy=policy)  # type: ignore[arg-type]
 
     def test_register_tools_skip_mode_excludes_existing_from_outcome(self) -> None:
@@ -566,7 +561,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
-        with pytest.raises(ToolRegistrationError, match="already registered"):
+        with pytest.raises(ValueError, match="already registered"):
             agent.sandbox.register_tools([add])
 
 
@@ -1036,7 +1031,7 @@ class TestTaskResultEntries:
         assert "secret-value" not in block
 
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="Python keyword"):
+        with pytest.raises(ValueError, match="Python keyword"):
             make_stub_tool_agent(context_map={"prompt": "class"})
 
     def test_the_context_frame_opens_with_the_tool_agent_preamble(self) -> None:
@@ -1095,8 +1090,8 @@ class TestContextNamesAcrossDoors:
         assert list(task.context) == [COMP]
         assert task.context[COMP].value == "from-input"
 
-        statements, _ = compile_statements(f"answer = {DEC}", Sandbox(), limit=1)
-        issues = check_statements(statements, agent.sandbox, frozenset(task.context), frozenset())
+        statement, _ = parse_first_statement(f"answer = {DEC}", Sandbox())
+        issues = check_statements([statement], agent.sandbox, frozenset(task.context), frozenset())
         assert issues == []
 
     def test_input_alone_lands_on_the_stored_variable(self) -> None:
@@ -1266,12 +1261,12 @@ class TestSandboxArgument:
         first.sandbox.allow(None, accessors=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
-        statement = compile_statements(source, first.sandbox, limit=1)[0][0]
+        statement = parse_first_statement(source, first.sandbox)[0]
         failed = run_statement(statement, {}, first.sandbox.dispatch_tools)
         # 'ab' is a str, which has its own table entry: zfill is refused at run time either way
         assert failed.steps[-1].error is not None
-        with pytest.raises(BlackboardParseError):
-            compile_statements(source, second.sandbox, limit=1)
+        with pytest.raises(ValueError):
+            parse_first_statement(source, second.sandbox)
 
 
 class TestRejectDraft:
@@ -1300,26 +1295,27 @@ class TestRejectDraft:
         task = _new_task(agent)
 
         agent._reject_draft(task, "d", "issue", 1)  # still within the budget
-        with pytest.raises(ToolAgentError, match=r"regeneration budget exhausted after 3 attempt\(s\).*issue"):
+        with pytest.raises(RegenerationBudgetError, match=r"failed after 2 regeneration\(s\).*issue") as caught:
             agent._reject_draft(task, "d", "issue", 2)
 
+        assert caught.value.limit == 2
         assert task.regenerations_used == 1
 
     def test_zero_limit_raises_on_the_first_rejection(self) -> None:
         agent = make_stub_tool_agent(regeneration_limit=0)
 
-        with pytest.raises(ToolAgentError, match="exhausted after 1 attempt"):
+        with pytest.raises(RegenerationBudgetError, match="failed after 0 regeneration") as caught:
             agent._reject_draft(_new_task(agent), "d", "issue", 0)
 
-    def test_the_default_exhaustion_detail_is_empty(self) -> None:
+        assert caught.value.limit == 0
+
+    def test_the_message_is_the_headline_and_the_feedback(self) -> None:
         agent = make_stub_tool_agent(regeneration_limit=0)
 
-        assert agent._exhaustion_detail(_new_task(agent)) == ""
-        with pytest.raises(ToolAgentError) as caught:
+        with pytest.raises(RegenerationBudgetError) as caught:
             agent._reject_draft(_new_task(agent), "d", "issue", 0)
 
-        assert str(caught.value).endswith("Last feedback: issue")
-        assert "Failures this round" not in str(caught.value)
+        assert str(caught.value).endswith("failed after 0 regeneration(s). Last feedback: issue")
 
 
 class _RecordingStub(StubToolAgent):

@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..a2a import A2AClientHub
-from ..exceptions import ToolDefinitionError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
 from ..tools.a2a_sdk import A2AProxyTool
@@ -41,10 +40,10 @@ def to_tool(
 
     3) If ``component`` is an ``MCPClientHub`` or ``A2AClientHub``:
        - MCP: ``name`` selects the remote tool from the hub's stored catalog;
-         a missing, blank or unknown name raises the hub's ``MCPToolError``
+         a missing, blank or unknown name raises the hub's ``KeyError``
          showing what was given;
        - A2A: a given ``name`` selects skill mode (bound to that skill; an
-         unknown or blank one raises the hub's ``A2AProxyError``); only
+         unknown or blank one raises the hub's ``KeyError``); only
          ``None`` selects generic mode;
        - construct and return the proxy; ``description``, when given,
          replaces the remote description through the proxy's setter.
@@ -68,9 +67,9 @@ def to_tool(
 
     Raises
     ------
-    ToolDefinitionError
-        For invalid routing combinations, missing required metadata, or
-        unsupported component types.
+    TypeError
+        For an unsupported component type, a positional string in the decorator
+        form, or a wrongly typed ``name`` or ``description``.
     """
     # 5) Decorator form: configure now, build when the function arrives.
     if component is None:
@@ -81,7 +80,7 @@ def to_tool(
 
     # A positional string is almost certainly @to_tool("name").
     if isinstance(component, str) and name is None and description is None:
-        raise ToolDefinitionError(
+        raise TypeError(
             "to_tool: keyword arguments only for the decorator form; use "
             "@to_tool(name=...), not a positional value."
         )
@@ -125,12 +124,12 @@ def to_tool(
     # 4) Raw callable -> Tool.
     if callable(component):
         if name is not None and not isinstance(name, str):
-            raise ToolDefinitionError(
+            raise TypeError(
                 "to_tool: `name` must be a string when provided for callables."
             )
 
         if description is not None and not isinstance(description, str):
-            raise ToolDefinitionError(
+            raise TypeError(
                 "to_tool: `description` must be a string when provided for callables."
             )
 
@@ -138,7 +137,7 @@ def to_tool(
         # belong to the Tool constructor.
         return Tool(component, name, description)
 
-    raise ToolDefinitionError(
+    raise TypeError(
         "to_tool: unsupported `component` type. Expected Tool | AtomicInvokable | "
         "Callable | MCPClientHub | A2AClientHub."
     )

@@ -242,7 +242,7 @@ def math_case() -> None:
         name="MathOrchestrator",
         description="Solves multi-step arithmetic with math tools.",
         llm_engine=llm_engine,
-        statements_limit=15,  # the last statement must be a return
+        statements_limit=15,  # the run ends here with None if no __result__ was assigned
         record_enabled=True,
     )
     for tools in (BASIC_MATH_TOOLS, EXPONENT_TOOLS):

@@ -11,7 +11,6 @@ from ..constants.a2a_sdk import (
     GENERIC_SHAPE_GUIDANCE,
     GENERIC_TASK_ID_DESCRIPTION,
 )
-from ..exceptions import ToolInvocationError
 from ..models.a2a_sdk import A2ASendResult
 from ..models.parameters import OptionalParam, Param
 from ..models.results.tools import A2AProxyToolResult
@@ -48,7 +47,7 @@ class A2AProxyTool(Tool):
     catalog, but an existing proxy keeps the signature it was built with, so
     rebuild proxies (via ``to_tool``/``to_tools``) after a refresh. Skill
     metadata is read from the hub's cached skills
-    via ``client_hub.get_skill(name)``, which raises ``A2AProxyError`` for an
+    via ``client_hub.get_skill(name)``, which raises ``KeyError`` for an
     unknown name; the proxy adds no checks of its own.
     """
 
@@ -179,42 +178,29 @@ class A2AProxyTool(Tool):
 
     def _normalize_parts_input(self, kwargs: Dict[str, Any]) -> list:
         parts_input = kwargs.get("parts")
-        if not isinstance(parts_input, (list, tuple)) or not parts_input:
-            raise ToolInvocationError(
-                f"{self.full_name}: 'parts' is required and must be a non-empty "
-                f"list of strings or dicts; got {parts_input!r}."
+        if not isinstance(parts_input, (list, tuple)):
+            raise TypeError(
+                f"{self.full_name}: 'parts' is required and must be a list "
+                f"of strings or dicts; got {parts_input!r}."
             )
+        if not parts_input:
+            raise ValueError(f"{self.full_name}: 'parts' must not be empty.")
         try:
             return [_dict_to_part(item) for item in parts_input]
         except (ValueError, TypeError) as e:
-            raise ToolInvocationError(f"{self.full_name}: malformed parts item: {e}") from e
+            raise ValueError(f"{self.full_name}: malformed parts item: {e}") from e
 
     def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        if args:
-            raise ToolInvocationError(
-                f"{self.full_name}: A2A tools do not accept positional arguments; got {args!r}."
-            )
-
         if self._remote_name is not None:
-            try:
-                result = self._function(inputs=kwargs)
-            except ToolInvocationError:
-                raise
-            except Exception as e:
-                raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
+            result = self._function(inputs=kwargs)
         else:
             parts = self._normalize_parts_input(kwargs)
-            try:
-                sent = self._function(
-                    parts,
-                    metadata=kwargs.get("metadata"),
-                    task_id=kwargs.get("task_id"),
-                    context_id=kwargs.get("context_id"),
-                )
-            except ToolInvocationError:
-                raise
-            except Exception as e:
-                raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
+            sent = self._function(
+                parts,
+                metadata=kwargs.get("metadata"),
+                task_id=kwargs.get("task_id"),
+                context_id=kwargs.get("context_id"),
+            )
             result = self._send_result_dict(sent)
 
         return self._payload(result)
@@ -243,31 +229,16 @@ class A2AProxyTool(Tool):
         args: tuple[Any, ...],
         kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        if args:
-            raise ToolInvocationError(
-                f"{self.full_name}: A2A tools do not accept positional arguments; got {args!r}."
-            )
-
         if self._remote_name is not None:
-            try:
-                result = await self.client_hub.async_call_atomic_skill(self._remote_name, kwargs)
-            except ToolInvocationError:
-                raise
-            except Exception as e:
-                raise ToolInvocationError(f"{self.full_name}: async invocation failed: {e}") from e
+            result = await self.client_hub.async_call_atomic_skill(self._remote_name, kwargs)
         else:
             parts = self._normalize_parts_input(kwargs)
-            try:
-                sent = await self.client_hub.async_send_parts(
-                    parts,
-                    metadata=kwargs.get("metadata"),
-                    task_id=kwargs.get("task_id"),
-                    context_id=kwargs.get("context_id"),
-                )
-            except ToolInvocationError:
-                raise
-            except Exception as e:
-                raise ToolInvocationError(f"{self.full_name}: async invocation failed: {e}") from e
+            sent = await self.client_hub.async_send_parts(
+                parts,
+                metadata=kwargs.get("metadata"),
+                task_id=kwargs.get("task_id"),
+                context_id=kwargs.get("context_id"),
+            )
             result = self._send_result_dict(sent)
 
         return self._payload(result)

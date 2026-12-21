@@ -160,8 +160,7 @@ STATEMENT_RETRY_DIRECTIVE = (
     "Adjust your approach. {directive}"
 )
 STATEMENTS_REMAINING_LINE = "Statements remaining: {remaining} of {limit}."
-LAST_STATEMENT_NOTICE = " This is your last statement: it must assign `__result__`."
-LAST_STATEMENT_ISSUE = "this is your last statement: assign `__result__` with your answer."
+LAST_STATEMENT_NOTICE = " This is your last statement: assign `__result__` now, or the run ends with no answer."
 
 # STEPS block headings
 PLAN_COMPLETED_HEADING = "# WORK COMPLETED SO FAR:"
@@ -540,7 +539,7 @@ If a statement fails when run, you get the work so far, which reads:
 batter = make_batter()
 
 # THIS ROUND:
-cake = bake_cake(batter=batter, minutes=250)  # FAILED: ToolInvocationError('Tool.bake_cake: invocation failed: minutes out of range')
+cake = bake_cake(batter=batter, minutes=250)  # FAILED: ValueError('minutes out of range')
 ```
 Completed work is done and its names are bound in RUNTIME CONTEXT. THIS ROUND
 may hold several failed statements (independent ones can fail together). A
@@ -569,9 +568,10 @@ Never write a failure note or another round yourself.
 # Teaches ReActAgent's grammar (utils/script.py parse_first_statement): one
 # statement per round (only the first is used), calls composable anywhere in
 # an expression, a bare call's value discarded, an ``__result__`` assignment
-# ending the run. Budget (statements_limit):
-# rounds; a failed statement still spends one, a rejected draft is free, and
-# the last remaining statement must assign ``__result__``. Also teaches the per-round
+# ending the run early. Budget (statements_limit):
+# rounds; a failed statement still spends one, a rejected draft is free, the
+# last remaining statement gets a hint to assign ``__result__``, and a run
+# that spends its last round without one ends with no answer. Also teaches the per-round
 # inputs (RUNTIME CONTEXT and its write rule, STEPS, the statements-remaining
 # line), how to choose the next statement, the assignment rules shared with
 # PlanAct, and the failure notes. The per-round state is rendered by
@@ -652,11 +652,12 @@ Your budget is rounds. One statement is one round, however many calls it
 holds; the calls themselves cost nothing. A statement that fails still spends
 its round; a rejected draft is free. Nesting calls saves rounds. Each round's
 `Statements remaining: R of L.` shows how many are left. On the last one it
-adds "This is your last statement: it must assign `__result__`."; the last
-remaining statement must assign `__result__` (calls inside it are fine), and
-any other statement there is rejected. If the task cannot be finished by then,
-assign the best answer you hold to `__result__`. With no limit set there is no
-`Statements remaining` line and no forced `__result__`.
+adds "This is your last statement: assign `__result__` now, or the run ends with no answer."
+When the last statement has run, the run ends whether or not `__result__` was
+assigned, and a run without one returns no answer. If the task cannot be
+finished by then, assign the best answer you hold to `__result__`. With no
+limit set there is no `Statements remaining` line, and the run continues
+until you assign `__result__`.
 
 # NOT AVAILABLE
 - `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
@@ -687,8 +688,7 @@ __result__ = f"{locker}, waiting {today - parcel['arrived_day']} days"
 
 # ON FAILURE
 A rejected reply (invalid statement, unknown name or tool, arguments that do
-not fit, something NOT AVAILABLE, a last statement that does not assign `__result__`)
-comes back with a message "Your statement could not be used: <reasons>".
+not fit, something NOT AVAILABLE) comes back with a message "Your statement could not be used: <reasons>".
 
 A statement that ran and failed appears in STEPS; it still spent its round,
 and when no round is left the run ends. Its target is NOT bound. STEPS reads:
@@ -697,7 +697,7 @@ and when no round is left the run ends. Its target is NOT bound. STEPS reads:
 batter = make_batter()
 
 # YOUR LAST STATEMENT FAILED:
-cake = bake_cake(batter=batter, minutes=250)  # FAILED: ToolInvocationError('Tool.bake_cake: invocation failed: minutes out of range')
+cake = bake_cake(batter=batter, minutes=250)  # FAILED: ValueError('minutes out of range')
 ```
 When the statement held several calls, the note names the sub-step that
 failed and lists the sub-steps that already ran, with their values.
@@ -738,7 +738,6 @@ __all__ = [
     "STATEMENT_RETRY_DIRECTIVE",
     "STATEMENTS_REMAINING_LINE",
     "LAST_STATEMENT_NOTICE",
-    "LAST_STATEMENT_ISSUE",
     "PLAN_COMPLETED_HEADING",
     "PLAN_ROUND_HEADING",
     "STATEMENT_COMPLETED_HEADING",

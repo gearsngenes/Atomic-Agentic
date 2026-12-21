@@ -17,7 +17,6 @@ from typing import (
 # ~~~Local Imports~~~
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import OptionalParam, Param
-from ..exceptions import LLMEngineError
 from ..models.results import (
     LLMModelData,
     LLMResult,
@@ -80,16 +79,16 @@ class LLMEngine(AtomicInvokable, ABC):
        ``_invoke_impl`` returns.
     2. ``_invoke_impl`` / ``_async_invoke_impl``: receive the input dict and
        return ``{"result", "token_usage", "model_data"}``. They guard
-       ``messages`` (must be a list), run layers 3 to 6, and wrap any
-       non-``LLMEngineError`` exception as ``LLMEngineError``
-       (``"<Class>.invoke: ..."``).
+       ``messages`` (must be a list) and run layers 3 to 6; provider and SDK
+       exceptions propagate unchanged.
     3. ``_normalize_messages``: receives the raw list and returns
        ``[{"role", "content"}]`` with lowercased roles. The messages contract:
        a non-empty list of mappings with string ``role`` and ``content``; the
        role must be ``system``, ``user`` or ``assistant``; at least one
        ``user`` message is required; every message needs non-blank content
        (not empty, not whitespace-only). A system message is
-       optional. Anything else raises ``LLMEngineError``. Content must be a
+       optional. A non-mapping message or a non-string role or content raises
+       ``TypeError``; any other violation raises ``ValueError``. Content must be a
        plain ``str``, so a structured ``LLMResult.result`` cannot be fed back
        unmodified.
     4. ``_build_provider_payload(messages, output_structure)``: receives the
@@ -98,8 +97,8 @@ class LLMEngine(AtomicInvokable, ABC):
        ``dict(self._runtime_parameters)`` and ``update`` the engine-owned
        fields over it so they always win. The schema is forwarded
        unmodified: the base prunes and validates nothing, and a keyword the
-       provider rejects fails as that provider's own error, wrapped in
-       ``LLMEngineError``. No engine gates on capability.
+       provider rejects fails as that provider's own error. No engine gates on
+       capability.
     5. ``_call_provider(payload)`` / ``_call_provider_async(payload)``:
        receive the payload and return the raw SDK response. The async default
        runs the sync hook in a worker thread; engines with a native async
@@ -148,7 +147,7 @@ class LLMEngine(AtomicInvokable, ABC):
     every engine). OpenAI's ``text`` and Anthropic's ``output_config`` are not
     reserved: a structured call merges its format key into a copy of them.
     Other unknown keys are rejected by the provider at call time (surfacing as
-    ``LLMEngineError``), except on ``LlamaCppEngine`` and ``GeminiEngine``,
+    the provider's own error), except on ``LlamaCppEngine`` and ``GeminiEngine``,
     which check keys against the call signature or config model when they are
     set.
 
@@ -160,7 +159,7 @@ class LLMEngine(AtomicInvokable, ABC):
     -----------------
     A validated, settable ``bool`` (default ``True``). When a provider
     response carries no usage object at all, the engine raises
-    ``LLMEngineError``; with ``require_usage = False`` it returns an all-zero
+    ``ValueError``; with ``require_usage = False`` it returns an all-zero
     token-usage record instead. A partially malformed usage object still
     raises. ``AnthropicEngine`` always reports usage and ignores the flag.
     """
@@ -240,7 +239,7 @@ class LLMEngine(AtomicInvokable, ABC):
     @require_usage.setter
     def require_usage(self, value: bool) -> None:
         if not isinstance(value, bool):
-            raise LLMEngineError(
+            raise TypeError(
                 f"{type(self).__name__}.require_usage must be a bool, "
                 f"got {type(value).__name__}."
             )
@@ -279,7 +278,7 @@ class LLMEngine(AtomicInvokable, ABC):
         this to add their own key checks."""
         reserved = sorted(set(keys) & self._RESERVED_RUNTIME_KEYS)
         if reserved:
-            raise LLMEngineError(
+            raise ValueError(
                 f"{type(self).__name__}.update_runtime_parameters: {reserved} "
                 "are managed by the engine and cannot be set"
             )
@@ -291,48 +290,37 @@ class LLMEngine(AtomicInvokable, ABC):
         3. Extract result, token usage and model data from the response.
         4. Return ``{"result", "token_usage", "model_data"}``.
 
-        ``LLMEngineError`` propagates; any other exception is raised as
-        ``LLMEngineError`` chained from it.
+        Provider and SDK exceptions propagate unchanged.
         """
-        try:
-            messages = inputs.get("messages")
-            if not isinstance(messages, list):
-                raise LLMEngineError(
-                    f"{type(self).__name__}.invoke: 'messages' input must be a list"
-                )
-            output_structure = inputs.get("output_structure")
-            normalized = self._normalize_messages(messages)
-            payload = self._build_provider_payload(normalized, output_structure)
-            response = self._call_provider(payload)
-            text, token_usage, model_data = self.extract(
-                response, output_structure is not None
+        messages = inputs.get("messages")
+        if not isinstance(messages, list):
+            raise TypeError(
+                f"{type(self).__name__}.invoke: 'messages' input must be a list"
             )
-            return {"result": text, "token_usage": token_usage, "model_data": model_data}
-        except LLMEngineError:
-            raise
-        except Exception as exc:
-            raise LLMEngineError(f"{type(self).__name__}.invoke: {exc}") from exc
+        output_structure = inputs.get("output_structure")
+        normalized = self._normalize_messages(messages)
+        payload = self._build_provider_payload(normalized, output_structure)
+        response = self._call_provider(payload)
+        text, token_usage, model_data = self.extract(
+            response, output_structure is not None
+        )
+        return {"result": text, "token_usage": token_usage, "model_data": model_data}
 
     async def _async_invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Async twin of ``_invoke_impl`` (awaits ``_call_provider_async``)."""
-        try:
-            messages = inputs.get("messages")
-            if not isinstance(messages, list):
-                raise LLMEngineError(
-                    f"{type(self).__name__}.invoke: 'messages' input must be a list"
-                )
-            output_structure = inputs.get("output_structure")
-            normalized = self._normalize_messages(messages)
-            payload = self._build_provider_payload(normalized, output_structure)
-            response = await self._call_provider_async(payload)
-            text, token_usage, model_data = self.extract(
-                response, output_structure is not None
+        messages = inputs.get("messages")
+        if not isinstance(messages, list):
+            raise TypeError(
+                f"{type(self).__name__}.invoke: 'messages' input must be a list"
             )
-            return {"result": text, "token_usage": token_usage, "model_data": model_data}
-        except LLMEngineError:
-            raise
-        except Exception as exc:
-            raise LLMEngineError(f"{type(self).__name__}.invoke: {exc}") from exc
+        output_structure = inputs.get("output_structure")
+        normalized = self._normalize_messages(messages)
+        payload = self._build_provider_payload(normalized, output_structure)
+        response = await self._call_provider_async(payload)
+        text, token_usage, model_data = self.extract(
+            response, output_structure is not None
+        )
+        return {"result": text, "token_usage": token_usage, "model_data": model_data}
 
     # ------------------------------------------------------------------ #
     # Helpers
@@ -344,33 +332,17 @@ class LLMEngine(AtomicInvokable, ABC):
         Extract the result, token usage and model data from one provider
         response.
 
-        1. ``_extract_result(response, requested_structured)``; the value must
-           be a JSON-shaped type.
-        2. ``_extract_token_usage(response)``; must be a ``TokenUsage``.
-        3. ``_get_model_data()``; must be ``LLMModelData``.
+        1. ``_extract_result(response, requested_structured)``: a JSON-shaped
+           value.
+        2. ``_extract_token_usage(response)``: a ``TokenUsage``.
+        3. ``_get_model_data()``: an ``LLMModelData``.
         4. Return the three; a plain-call string result is stripped (a
-           structured result is returned as parsed).
+           structured result is returned as parsed). The hooks' return types
+           are their contract; ``LLMResult`` validates them on construction.
         """
         result = self._extract_result(response, requested_structured)
-        if not isinstance(result, (str, int, float, bool, list, dict, type(None))):
-            raise LLMEngineError(
-                f"{type(self).__name__}._extract_result must return str, int, "
-                f"float, bool, list, dict, or None; got {type(result)!r}"
-            )
-
         token_usage = self._extract_token_usage(response)
-        if not isinstance(token_usage, TokenUsage):
-            raise LLMEngineError(
-                f"{type(self).__name__}._extract_token_usage must return "
-                f"TokenUsage, got {type(token_usage)!r}."
-            )
-
         model_data = self._get_model_data()
-        if not isinstance(model_data, LLMModelData):
-            raise LLMEngineError(
-                f"{type(self).__name__}._get_model_data must return "
-                f"LLMModelData, got {type(model_data)!r}."
-            )
 
         if isinstance(result, str) and not requested_structured:
             result = result.strip()
@@ -392,33 +364,33 @@ class LLMEngine(AtomicInvokable, ABC):
         """
         prefix = f"{type(self).__name__}.invoke"
         if not messages:
-            raise LLMEngineError(f"{prefix}: messages must not be empty")
+            raise ValueError(f"{prefix}: messages must not be empty")
 
         normalized: List[Dict[str, str]] = []
         for idx, msg in enumerate(messages):
             if not isinstance(msg, Mapping):
-                raise LLMEngineError(
+                raise TypeError(
                     f"{prefix}: message {idx} is not a mapping (got {type(msg)!r})"
                 )
             role = msg.get("role")
             content = msg.get("content")
             if not isinstance(role, str) or not isinstance(content, str):
-                raise LLMEngineError(
+                raise TypeError(
                     f"{prefix}: each message must have 'role' and 'content' as strings"
                 )
             role = role.lower()
             if role not in _VALID_ROLES:
-                raise LLMEngineError(
+                raise ValueError(
                     f"{prefix}: message {idx} has unsupported role {role!r}; "
                     f"expected one of {sorted(_VALID_ROLES)}"
                 )
             if not content.strip():
-                raise LLMEngineError(
+                raise ValueError(
                     f"{prefix}: message {idx} ({role}) has blank content"
                 )
             normalized.append({"role": role, "content": content})
         if not any(m["role"] == "user" for m in normalized):
-            raise LLMEngineError(f"{prefix}: messages must include at least one user message")
+            raise ValueError(f"{prefix}: messages must include at least one user message")
         return normalized
 
     # --------------------------------------------------------------------- #
@@ -480,7 +452,7 @@ class LLMEngine(AtomicInvokable, ABC):
         """
         Receive a provider response; return a ``TokenUsage``-family record
         (never a raw provider usage object). When the response has no usage
-        object at all, raise ``LLMEngineError`` unless ``require_usage`` is
+        object at all, raise ``ValueError`` unless ``require_usage`` is
         ``False``, in which case return an all-zero record.
         """
         raise NotImplementedError

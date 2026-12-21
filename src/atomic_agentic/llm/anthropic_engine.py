@@ -22,7 +22,6 @@ from ..constants.llm import (
     ANTHROPIC_IMAGE_EXTS,
     ANTHROPIC_ALLOWED_EXTS,
 )
-from ..exceptions import LLMEngineError
 from ..models.results.llm import AnthropicTokenUsage, RemoteLLMModelData
 from ..utils.llm import (
     classify_path,
@@ -148,14 +147,14 @@ class AnthropicEngine(LLMEngine):
         """
         # 1. SDK presence check
         if Anthropic is None:
-            raise LLMEngineError(
+            raise ImportError(
                 "AnthropicEngine "
                 + format_missing_dependency("anthropic", "anthropic", _SDK_IMPORT_ERROR)
             ) from _SDK_IMPORT_ERROR
 
         # 2. Exactly one client source
         if client is not None and client_kwargs:
-            raise LLMEngineError(
+            raise ValueError(
                 "AnthropicEngine: pass either 'client' or client kwargs, not both."
             )
 
@@ -180,7 +179,7 @@ class AnthropicEngine(LLMEngine):
     @block_separator.setter
     def block_separator(self, value: str) -> None:
         if not isinstance(value, str):
-            raise LLMEngineError(
+            raise TypeError(
                 f"AnthropicEngine.block_separator must be a str, got {type(value).__name__}."
             )
         self._block_separator = value
@@ -202,8 +201,12 @@ class AnthropicEngine(LLMEngine):
         2. Return the stored metadata when ``path`` is already attached.
         3. Validate the path, build the metadata and content block, store both.
         """
-        if not isinstance(path, str) or not path:
-            raise LLMEngineError("AnthropicEngine.attach: path must be a non-empty string")
+        if not isinstance(path, str):
+            raise TypeError(
+                f"AnthropicEngine.attach: path must be a str, got {type(path).__name__}."
+            )
+        if not path:
+            raise ValueError("AnthropicEngine.attach: path must not be empty")
         if path in self._attachments:
             return dict(self._attachments[path])
 
@@ -354,16 +357,13 @@ class AnthropicEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _validate_attachment_path(self, path: str) -> None:
-        """Validate ``path`` against the Anthropic allow-list and shared blacklists; raises ``LLMEngineError`` on rejection."""
-        try:
-            validate_attachment_path(
-                path,
-                illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
-                allowed_exts=ANTHROPIC_ALLOWED_EXTS,
-                illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
-            )
-        except ValueError as exc:
-            raise LLMEngineError(str(exc)) from exc
+        """Validate ``path`` against the Anthropic allow-list and shared blacklists; a violation raises ``ValueError``."""
+        validate_attachment_path(
+            path,
+            illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
+            allowed_exts=ANTHROPIC_ALLOWED_EXTS,
+            illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
+        )
 
     def _prepare_attachment(self, path: str) -> tuple[Dict[str, Any], Dict[str, Any]]:
         """
@@ -374,31 +374,24 @@ class AnthropicEngine(LLMEngine):
         file, UTF-8 with replacement). The metadata is ``kind``
         (``"image"``/``"pdf"``/``"text"``), ``mime`` and ``ext``.
         """
-        try:
-            kind = classify_path(path, ANTHROPIC_IMAGE_EXTS)
-            mime, _ = mimetypes.guess_type(path)
-            ext = os.path.splitext(path)[1].lower()
-            meta = {"kind": kind, "mime": mime or "", "ext": ext}
+        kind = classify_path(path, ANTHROPIC_IMAGE_EXTS)
+        mime, _ = mimetypes.guess_type(path)
+        ext = os.path.splitext(path)[1].lower()
+        meta = {"kind": kind, "mime": mime or "", "ext": ext}
 
-            if kind in ("image", "pdf"):
-                with open(path, "rb") as fh:
-                    data = base64.b64encode(fh.read()).decode()
-                block_type = "image" if kind == "image" else "document"
-                source = {"type": "base64", "media_type": _MIME_MAP[ext], "data": data}
-            else:
-                block_type = "document"
-                source = {
-                    "type": "text",
-                    "media_type": "text/plain",
-                    "data": read_text_file(path),
-                }
-            return meta, {"type": block_type, "source": source}
-        except LLMEngineError:
-            raise
-        except Exception as exc:
-            raise LLMEngineError(
-                f"AnthropicEngine._prepare_attachment failed for {path!r}: {exc}"
-            ) from exc
+        if kind in ("image", "pdf"):
+            with open(path, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode()
+            block_type = "image" if kind == "image" else "document"
+            source = {"type": "base64", "media_type": _MIME_MAP[ext], "data": data}
+        else:
+            block_type = "document"
+            source = {
+                "type": "text",
+                "media_type": "text/plain",
+                "data": read_text_file(path),
+            }
+        return meta, {"type": block_type, "source": source}
 
     # ------------------------------------------------------------------ #
     # Serialization

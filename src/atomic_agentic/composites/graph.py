@@ -7,8 +7,8 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Callable, ClassVar
 
+from ..exceptions import TraversalLimitError
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..exceptions import ToolDefinitionError
 from ..models.parameters import Param
 from ..models.results import GraphResult
 from ..adapters import to_tool
@@ -85,7 +85,7 @@ class Graph(AtomicInvokable):
       ``collision_handling_order`` names first, then every other node in
       declaration order.
     - The run ends when nothing is ready. At ``max_traversal_depth`` with nodes
-      still ready it raises ``RuntimeError``. A router that returns a name that
+      still ready it raises ``TraversalLimitError``. A router that returns a name that
       is no longer a node (removed after the router was added) raises
       ``ValueError``.
     - ``returns`` selects the result: ``None`` whole state, ``str`` one key's
@@ -198,7 +198,7 @@ class Graph(AtomicInvokable):
     def _coerce_node(graph_name: str, node_name: str, entry: Any) -> AtomicInvokable:
         """Turn a node entry into an invokable named from ``node_name``."""
         if entry is None:
-            raise ToolDefinitionError(
+            raise TypeError(
                 f"node {node_name!r} of graph {graph_name!r}: expected a non-empty `component`."
             )
         if isinstance(entry, tuple):
@@ -263,7 +263,7 @@ class Graph(AtomicInvokable):
         if isinstance(target, AtomicInvokable):
             return target
         if target is None:
-            raise ToolDefinitionError(
+            raise TypeError(
                 f"router {index} of graph {graph_name!r}: expected a non-empty `component`."
             )
         return to_tool(
@@ -746,9 +746,11 @@ class Graph(AtomicInvokable):
             if not next_ready:
                 break
             if len(trace) >= depth:
-                raise RuntimeError(
+                raise TraversalLimitError(
                     f"{self.full_name}: reached max_traversal_depth={depth} with "
-                    f"nodes still ready: {sorted(next_ready)!r}"
+                    f"nodes still ready: {sorted(next_ready)!r}",
+                    limit=depth,
+                    pending=tuple(sorted(next_ready)),
                 )
             ready = next_ready
 

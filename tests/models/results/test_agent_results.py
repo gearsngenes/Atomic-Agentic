@@ -74,7 +74,7 @@ class TestToolUsageRecord:
             ToolUsageRecord(tool_name="Tool.x", call_count=-1)
 
     def test_rejects_bool_call_count(self) -> None:
-        with pytest.raises(ValueError, match="call_count"):
+        with pytest.raises(TypeError, match="call_count"):
             ToolUsageRecord(tool_name="Tool.x", call_count=True)  # type: ignore[arg-type]
 
     def test_is_frozen(self) -> None:

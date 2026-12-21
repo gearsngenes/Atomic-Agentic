@@ -36,8 +36,6 @@ from .agents import (
 )
 from .script import (
     dispatch_inputs,
-    parse_first_statement,
-    parse_generation,
     validate_references,
 )
 
@@ -46,7 +44,6 @@ if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
 
 __all__ = [
-    "compile_statements",
     "check_statements",
     "run_statement",
     "async_run_statement",
@@ -56,27 +53,6 @@ __all__ = [
     "render_statement_failure",
     "render_statements",
 ]
-
-
-# --------------------------------------------------------------------------- #
-# Compile
-# --------------------------------------------------------------------------- #
-def compile_statements(
-    raw_text: str, sandbox: Sandbox, *, limit: Optional[int], start_ordinal: int = 0,
-) -> tuple[list[Statement], int]:
-    """
-    Parse a generation into ``Statement``s for the sandbox ``sandbox``.
-    ``limit=1`` keeps only the first statement (the rest are dropped
-    unparsed); ``limit=None`` keeps them all.
-    Returns ``(statements, dropped)`` where ``dropped`` counts the ignored
-    later statements. Raises ``BlackboardParseError`` for every rejection.
-    """
-    if limit is None:
-        return parse_generation(raw_text, sandbox, start_ordinal=start_ordinal), 0
-    if limit == 1:
-        statement, dropped = parse_first_statement(raw_text, sandbox, ordinal=start_ordinal)
-        return [statement], dropped
-    raise ValueError(f"compile_statements: limit must be 1 or None; got {limit!r}.")
 
 
 def check_statements(

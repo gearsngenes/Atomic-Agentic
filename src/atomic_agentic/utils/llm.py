@@ -55,8 +55,7 @@ def validate_attachment_path(
     Validate a local file path for engine attachment.
 
     Raises ``ValueError`` on any violation. Each attach-capable engine calls
-    this from its own ``_validate_attachment_path`` and wraps ``ValueError``
-    into ``LLMEngineError`` at the engine boundary.
+    this from its own ``_validate_attachment_path`` and lets it propagate.
 
     Validation order:
     1. File must exist and be a regular file.

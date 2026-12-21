@@ -248,7 +248,7 @@ class ReActTask(ToolStatementTask):
     Fields
     ------
     statement : Statement | None
-        The statement this round compiled (``compile_statements(limit=1)``).
+        The statement this round compiled (``parse_first_statement``).
         ``think()`` sets it; ``act()`` runs it, files the result under
         ``completed`` or ``failed_statements`` and clears it. ``None``
         between rounds.

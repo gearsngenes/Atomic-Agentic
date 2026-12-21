@@ -10,7 +10,6 @@ from typing import (
     Optional,
 )
 
-from ..exceptions import ToolInvocationError
 from ..models.parameters import Param
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..models.results.tools import MCPToolResult
@@ -26,7 +25,7 @@ class MCPProxyTool(Tool):
 
     Built from an `MCPClientHub` and the remote tool's name; the tool's
     metadata is read from the hub's stored catalog (`hub.get_tool(name)`, which
-    raises `MCPToolError` for an unknown name) with no checks of its own and no
+    raises `KeyError` for an unknown name) with no checks of its own and no
     network call. The Tool's own
     name is `<hub.name>_<name>` (the raw name when the hub is unnamed); the raw
     remote name is kept as `remote_name` and is what calls use. The description
@@ -84,17 +83,6 @@ class MCPProxyTool(Tool):
         parameters = self._mcpdata.get("parameters")
         return_type = self._mcpdata.get("return_type")
 
-        if not isinstance(parameters, list) or not all(
-            isinstance(param, Param) for param in parameters
-        ):
-            raise TypeError(
-                f"{type(self).__name__}: MCP metadata parameters must be list[Param]."
-            )
-        if not isinstance(return_type, (str, list, tuple)):
-            raise TypeError(
-                f"{type(self).__name__}: MCP metadata return_type must be str, list or tuple."
-            )
-
         return list(parameters), return_type
 
     def _get_mod_qual(
@@ -118,30 +106,14 @@ class MCPProxyTool(Tool):
         }
 
     def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        if args:
-            raise ToolInvocationError(
-                f"{self.full_name}: MCP tools do not accept positional arguments; got {args!r}."
-            )
-
-        try:
-            raw_result = self._function(inputs=kwargs)
-        except ToolInvocationError:
-            raise
-        except Exception as e:
-            raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
-
+        raw_result = self._function(inputs=kwargs)
         return self._package(raw_result)
 
     def _package(self, raw_result: Any) -> Dict[str, Any]:
-        """Check the hub's result envelope (mapping, isError) and build the
-        proxy payload; shared by execute and async_execute."""
-        if not isinstance(raw_result, Mapping):
-            raise ToolInvocationError(
-                f"{self.full_name}: MCP client hub returned a non-mapping result envelope."
-            )
-
+        """Raise on an ``isError`` envelope, else build the proxy payload;
+        shared by execute and async_execute."""
         if bool(raw_result.get("isError")):
-            self._raise_mcp_tool_error(raw_result)
+            self._raise_remote_error(raw_result)
 
         return {
             "transport_mode": self.client_hub.transport_mode,
@@ -155,20 +127,7 @@ class MCPProxyTool(Tool):
         args: tuple[Any, ...],
         kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        if args:
-            raise ToolInvocationError(
-                f"{self.full_name}: MCP tools do not accept positional arguments; got {args!r}."
-            )
-
-        try:
-            raw_result = await self.client_hub.async_call_tool(self.remote_name, kwargs)
-        except ToolInvocationError:
-            raise
-        except Exception as exc:
-            raise ToolInvocationError(
-                f"{self.full_name}: async MCP invocation failed: {exc}"
-            ) from exc
-
+        raw_result = await self.client_hub.async_call_tool(self.remote_name, kwargs)
         return self._package(raw_result)
 
     def _extract_proxy_result(self, raw_result: Mapping[str, Any]) -> Any:
@@ -177,15 +136,15 @@ class MCPProxyTool(Tool):
         if mode == "extract_result":
             structured = raw_result.get("structuredContent")
             if structured is None:
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent is required for extract_result mode."
                 )
             if not isinstance(structured, Mapping):
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent must be mapping-like in extract_result mode."
                 )
             if "result" not in structured:
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent is missing required 'result' key."
                 )
             return structured["result"]
@@ -193,18 +152,18 @@ class MCPProxyTool(Tool):
         if mode == "structured_content":
             structured = raw_result.get("structuredContent")
             if structured is None:
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent is required for structured_content mode."
                 )
             return structured
 
         if "content" not in raw_result:
-            raise ToolInvocationError(
+            raise ValueError(
                 f"{self.full_name}: MCP client hub result is missing 'content'."
             )
         return [_plain_mcp_value(block) for block in raw_result["content"]]
 
-    def _raise_mcp_tool_error(self, raw_result: Mapping[str, Any]) -> None:
+    def _raise_remote_error(self, raw_result: Mapping[str, Any]) -> None:
         # Prefer the structured error payload when present. Otherwise surface the
         # content blocks, and finally the whole envelope.
         if raw_result.get("structuredContent") is not None:
@@ -214,7 +173,7 @@ class MCPProxyTool(Tool):
         else:
             payload = dict(raw_result)
 
-        raise ToolInvocationError(
+        raise RuntimeError(
             f"{self.full_name}: remote MCP tool reported isError=True. Payload: {payload!r}"
         )
 

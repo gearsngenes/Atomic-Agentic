@@ -24,7 +24,6 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import PARAM_SCHEMA_EXT_URI, TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.exceptions import A2AProxyError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop_background_loop
 
@@ -377,7 +376,7 @@ class TestEndToEndDispatch:
     def test_unknown_skill_raises(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            with pytest.raises(A2AProxyError):
+            with pytest.raises(RuntimeError, match="Unknown or missing"):
                 hub.call_atomic_skill("does_not_exist", {})
         finally:
             hub.close()
@@ -385,8 +384,22 @@ class TestEndToEndDispatch:
     def test_invokable_exception_raises(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            with pytest.raises(A2AProxyError):
+            with pytest.raises(RuntimeError, match="RuntimeError: deliberate failure"):
                 hub.call_atomic_skill("boom", {})
+        finally:
+            hub.close()
+
+    def test_an_unconvertible_result_fails_the_task_with_its_message(
+        self, fixture_server: FixtureServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def cannot_convert(*args: Any, **kwargs: Any) -> Any:
+            raise TypeError("cannot convert the result")
+
+        monkeypatch.setattr("atomic_agentic.a2a.a2atomic_executor.new_data_part", cannot_convert)
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
+        try:
+            with pytest.raises(RuntimeError, match="TypeError: cannot convert the result"):
+                hub.call_atomic_skill("add", {"a": 1, "b": 2})
         finally:
             hub.close()
 
@@ -418,13 +431,13 @@ class TestTextInput:
         assert MessageToDict(sent.parts[0].data) == {"__atomic_result__": "HELLO"}
 
     def test_text_for_a_multi_parameter_skill_fails_the_task(self, fixture_server: FixtureServer) -> None:
-        with pytest.raises(A2AProxyError, match="TASK_STATE_FAILED"):
+        with pytest.raises(RuntimeError, match="TASK_STATE_FAILED.*exactly one required str parameter"):
             self._send(fixture_server, "add", [new_text_part("hello")])
 
     def test_more_than_one_data_part_fails_the_task(self, fixture_server: FixtureServer) -> None:
         parts = [new_data_part({"a": 1, "b": 2}), new_data_part({"a": 3, "b": 4})]
 
-        with pytest.raises(A2AProxyError, match="TASK_STATE_FAILED"):
+        with pytest.raises(RuntimeError, match="TASK_STATE_FAILED.*Expected one DataPart input; got 2"):
             self._send(fixture_server, "add", parts)
 
 
