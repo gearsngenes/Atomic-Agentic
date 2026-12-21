@@ -16,7 +16,6 @@ from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import (
     AgentError,
     RegenerationBudgetError,
-    ToolDefinitionError,
     ToolRegistrationError,
 )
 from atomic_agentic.models.agents.records import AgentRecord
@@ -215,7 +214,7 @@ class TestToolAgentConstruction:
         assert agent._extra_parameter_sources() == [agent.instructions]
 
     def test_instructions_invalid_type_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_stub_tool_agent(instructions=123)  # type: ignore[arg-type]
 
     def test_instructions_has_no_setter(self) -> None:
@@ -399,7 +398,7 @@ class TestToolRegistration:
 
     def test_register_unsupported_type_raises_naturally(self) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolDefinitionError, match="unsupported"):
+        with pytest.raises(TypeError, match="unsupported"):
             agent.sandbox.register_tool(42)  # type: ignore[arg-type]
 
     def test_register_tool_name_and_description_rename_through_a_wrapper(self) -> None:
@@ -422,7 +421,7 @@ class TestToolRegistration:
     def test_register_tools_conversion_failure_is_unwrapped_and_leavessandbox_alone(self) -> None:
         agent = make_stub_tool_agent()
         before = set(agent.sandbox)
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             agent.sandbox.register_tools([add, 42])  # type: ignore[list-item]
         assert set(agent.sandbox) == before
 

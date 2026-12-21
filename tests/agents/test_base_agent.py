@@ -15,7 +15,7 @@ from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.results import AgentResult
-from atomic_agentic.exceptions import AgentError, AgentInvocationError, ToolDefinitionError, ToolInvocationError
+from atomic_agentic.exceptions import AgentError, AgentInvocationError
 from atomic_agentic.models.agents.records import AgentRecord, LLMRecord
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.agents.context import ContextVariable
@@ -3135,7 +3135,7 @@ class TestPostStageBinding:
             "r", post_invoke=post, response_to_post="resp", record_enabled=True
         )
 
-        with pytest.raises(ToolInvocationError, match="boom"):
+        with pytest.raises(RuntimeError, match="boom"):
             agent.invoke({"prompt": "x"})
 
         assert agent.get_conversation().records == []
@@ -3258,7 +3258,7 @@ class TestPreInvokeStage:
 
     @pytest.mark.parametrize("bad", [None, 5, {"a": 1}])
     def test_wrong_pre_types_raise_tool_definition_error(self, bad: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_value_agent("r", pre_invoke=bad)
 
     @pytest.mark.parametrize("bad", ["", "   "])
@@ -3339,7 +3339,7 @@ class TestPostInvokeStage:
 
     @pytest.mark.parametrize("bad", [5, {"a": 1}])
     def test_wrong_post_types_raise_tool_definition_error(self, bad: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_value_agent("r", post_invoke=bad)
 
 
@@ -3898,9 +3898,9 @@ class TestInvokeHook:
     def test_failure_before_record_leaves_no_record(self) -> None:
         agent = make_agent(record_enabled=True, post_invoke=_boom_post)
 
-        with pytest.raises(ToolInvocationError, match="post failed"):
+        with pytest.raises(RuntimeError, match="post failed"):
             agent.invoke(_INPUTS)
-        with pytest.raises(ToolInvocationError, match="post failed"):
+        with pytest.raises(RuntimeError, match="post failed"):
             asyncio.run(agent.async_invoke(_INPUTS))
 
         assert agent.get_conversation().records == []

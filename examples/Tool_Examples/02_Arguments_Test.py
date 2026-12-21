@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
 from atomic_agentic.tools import Tool
 
 
@@ -83,7 +82,7 @@ def run_case(label: str, tool: Tool, inputs: dict[str, Any]) -> None:
     try:
         out = tool.invoke(inputs)
         print("OK:", out.result)
-    except (ToolInvocationError, ToolDefinitionError, TypeError, ValueError) as exc:
+    except Exception as exc:
         print("ERR:", exc)
 
 

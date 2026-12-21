@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from atomic_agentic.composites import Graph, Pipeline
-from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult
 from atomic_agentic.tools.base import Tool
@@ -122,7 +121,7 @@ class TestConstruction:
 
     @pytest.mark.parametrize("entry", [42, None, object()])
     def test_rejects_unsupported_entry(self, entry: Any) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             build({"n": entry}, [], "n")
 
     def test_rejects_non_list_edges(self) -> None:
@@ -144,7 +143,7 @@ class TestConstruction:
             build({"n": echo}, [("n", "zzz")], "n")
 
     def test_rejects_none_edge_target(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             build({"n": echo}, [("n", None)], "n")
 
     def test_duplicate_fixed_edges_collapse(self) -> None:
@@ -231,7 +230,7 @@ class TestCoercion:
         assert invokable.description.startswith("Node first of graph g")
 
     def test_bare_str_node_is_rejected(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             build({"hello": "Hello {who}"}, [], "hello", returns="result")
 
     def test_invokable_is_kept_and_may_repeat(self) -> None:
@@ -492,7 +491,7 @@ class TestResultAndModes:
     def test_node_exception_is_not_wrapped_by_the_graph(self) -> None:
         # Tool wraps its own failures; the graph adds no wrapper of its own.
         graph = build({"n": boom}, [], "n")
-        with pytest.raises(ToolInvocationError, match="boom") as info:
+        with pytest.raises(ValueError, match="boom") as info:
             graph.invoke({})
         assert "graph" not in str(info.value).lower()
 

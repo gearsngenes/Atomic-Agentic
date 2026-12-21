@@ -3,7 +3,6 @@ Beginner-friendly demo: using Tool to wrap simple Python functions.
 """
 from typing import Annotated
 from atomic_agentic.tools import Tool
-from atomic_agentic.exceptions import ToolInvocationError
 import logging
 
 logging.basicConfig(level = logging.INFO)
@@ -74,7 +73,7 @@ def run_case(label: str, tool: Tool, inputs: dict) -> None:
     try:
         result = tool.invoke(inputs)
         print("OK:", result.result)
-    except (ToolInvocationError, TypeError, ValueError) as e:
+    except Exception as e:
         print("ERR:", e)
 
 

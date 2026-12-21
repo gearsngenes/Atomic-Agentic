@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..exceptions import ToolDefinitionError
 from ..models.parameters import Param
 from ..adapters import to_tool
 from ..utils.binding import Binding, normalize_binding

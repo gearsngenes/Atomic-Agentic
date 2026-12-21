@@ -7,7 +7,6 @@ import pytest
 from atomic_agentic.composites import Graph
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.adapters import to_tool
-from atomic_agentic.exceptions import ToolDefinitionError
 
 
 def inv(fn: Any, name: str = "n") -> Any:
@@ -88,7 +87,7 @@ class TestAddingNodesAndEdgesTogether:
     def test_bad_entry_changes_nothing(self) -> None:
         graph = base()
         before = snap(graph)
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             graph.add_nodes({"x": echo, "y": 42})
         assert snap(graph) == before
 

@@ -13,7 +13,6 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.statement_gates import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.prompts import SANDBOX_REFUSAL
-from atomic_agentic.exceptions import ToolInvocationError
 
 
 class _Node:
@@ -100,11 +99,11 @@ class TestAttrCallTool:
         ],
     )
     def test_unpermitted_methods_raise(self, obj: Any, method: str) -> None:
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr(obj, method)
 
     def test_dunder_attribute_call_raises(self) -> None:
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr([1, 2], "__class__")
 
     def test_str_subclass_is_permitted_and_its_override_is_not_invoked(self) -> None:
@@ -135,12 +134,12 @@ class TestRefusalSuffix:
             lambda: _attr(object(), "strip"),
         ]
         for case in cases:
-            with pytest.raises(ToolInvocationError) as info:
+            with pytest.raises(ValueError) as info:
                 case()
             assert SANDBOX_REFUSAL in str(info.value)
 
     def test_type_call_shape_message_is_not_a_refusal(self) -> None:
-        with pytest.raises(ToolInvocationError) as info:
+        with pytest.raises(ValueError) as info:
             _builtin("type", 1, 2)
         assert SANDBOX_REFUSAL not in str(info.value)
 
@@ -148,17 +147,17 @@ class TestRefusalSuffix:
 class TestBuiltinCallTool:
     @pytest.mark.parametrize("name", ["eval", "__loader__", "__spec__", "__import__", "getattr", "object"])
     def test_disallowed_builtin_name_raises(self, name: str) -> None:
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _builtin(name)
 
     def test_every_underscore_builtin_is_rejected(self) -> None:
         for name in (n for n in dir(builtins) if n.startswith("_")):
-            with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+            with pytest.raises(ValueError, match="not in the currently available sandbox"):
                 _builtin(name)
 
     def test_type_is_single_argument_only(self) -> None:
         assert _builtin("type", 1) is int
-        with pytest.raises(ToolInvocationError):
+        with pytest.raises(ValueError):
             _builtin("type", "X", (), {})
 
     def test_callable_arguments_pass_through(self) -> None:
@@ -203,14 +202,14 @@ class TestGatesFollowTheSandboxSettings:
 
         box.builtin_level = "none"
 
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _builtin_on(_builtin_gate(box), "len", [1])
 
     def test_a_raised_builtin_level_works_through_the_gate(self, tmp_path) -> None:
         path = tmp_path / "f.txt"
         path.write_text("hi")
         box = Sandbox()
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _builtin_on(_builtin_gate(box), "open", str(path))
 
         box.builtin_level = "file"
@@ -224,7 +223,7 @@ class TestGatesFollowTheSandboxSettings:
         box.allow(_Point, accessors=["move"])
 
         assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(_attr_gate(other), _Point(), "move")
 
     def test_a_gate_is_a_snapshot_of_the_settings_it_was_built_from(self) -> None:
@@ -233,13 +232,13 @@ class TestGatesFollowTheSandboxSettings:
 
         box.allow(_Point, accessors=["move"])
 
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(before, _Point(), "move")
         assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
 
     def test_the_unknown_box_allows_a_listed_name_off_the_class(self) -> None:
         box = Sandbox()
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(_attr_gate(box), _Plain(), "state")
 
         box.allow(None, accessors=["state"])
@@ -248,14 +247,14 @@ class TestGatesFollowTheSandboxSettings:
         gate = _attr_gate(box)
 
         assert _attr_on(gate, value, "state") == "class"
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(gate, value, "other")
 
     def test_a_method_that_exists_only_through_getattr_is_not_found_in_the_box(self) -> None:
         box = Sandbox()
         box.allow(None, accessors=["run"])
 
-        with pytest.raises(ToolInvocationError):
+        with pytest.raises(AttributeError):
             _attr_on(_attr_gate(box), _Proxy(), "run")
 
     def test_a_subclass_entry_adds_to_its_parents(self) -> None:
@@ -284,7 +283,7 @@ class TestGatesFollowTheSandboxSettings:
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(gate, _MyDict(a=1), "extra")
 
 
@@ -336,7 +335,7 @@ class TestAttrGateRead:
     def test_a_name_outside_the_entry_is_refused(self) -> None:
         gate = _read_gate({_Point: frozenset({"x"})})
 
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _read(gate, _Point(), "move")
 
     def test_a_subclass_with_its_own_entry_also_gets_its_parents_names(self) -> None:
@@ -350,13 +349,13 @@ class TestAttrGateRead:
     def test_a_name_no_class_along_the_chain_lists_is_refused(self) -> None:
         gate = _read_gate({_Point: frozenset({"x"}), _SubPoint: frozenset({"move"})})
 
-        with pytest.raises(ToolInvocationError, match="_SubPoint.shout"):
+        with pytest.raises(ValueError, match="_SubPoint.shout"):
             _read(gate, _SubPoint(), "shout")
 
     def test_the_unknown_box_applies_only_when_no_class_along_the_chain_has_an_entry(self) -> None:
         gate = _read_gate({_Point: frozenset({"x"}), None: frozenset({"shout"})})
 
-        with pytest.raises(ToolInvocationError, match="_Point.shout"):
+        with pytest.raises(ValueError, match="_Point.shout"):
             _read(gate, _Point(), "shout")
         assert callable(_read(gate, _Other(), "shout"))
 
@@ -367,18 +366,18 @@ class TestAttrGateRead:
 
     def test_a_callable_argument_cannot_reach_a_name_the_tables_refuse(self) -> None:
         # a bound method can only be read through the gate, which refuses an unlisted name
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(_DEFAULT_ATTR_GATE, _Point(), "move")
 
     def test_an_unknown_type_reads_only_a_box_name(self) -> None:
         gate = _read_gate({None: frozenset({"x"})})
 
         assert _read(gate, _Point(), "x") == 3
-        with pytest.raises(ToolInvocationError, match="not in the currently available sandbox"):
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _read(gate, _Point(), "move")
 
     def test_an_unlisted_unknown_type_read_is_refused(self) -> None:
-        with pytest.raises(ToolInvocationError, match="_Point"):
+        with pytest.raises(ValueError, match="_Point"):
             _read(_read_gate(), _Point(), "x")
 
     def test_a_method_read_returns_the_callable(self) -> None:
@@ -425,7 +424,7 @@ class TestAttrGateCallVersusRead:
 
 @pytest.mark.parametrize("cls", [int, str, Exception, type])
 def test_type_of_a_class_is_refused(cls: type) -> None:
-    with pytest.raises(ToolInvocationError, match=r"type\(\) of a class"):
+    with pytest.raises(ValueError, match=r"type\(\) of a class"):
         _DEFAULT_BUILTIN_GATE.invoke(_DEFAULT_BUILTIN_GATE._args_kwargs_to_dict("type", (cls,), {}))
 
 

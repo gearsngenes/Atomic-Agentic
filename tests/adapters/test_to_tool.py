@@ -6,7 +6,7 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
-from atomic_agentic.exceptions import A2AProxyError, MCPToolError, ToolDefinitionError
+from atomic_agentic.exceptions import A2AProxyError, MCPToolError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import OptionalParam, Param
@@ -271,15 +271,15 @@ class TestToToolCallable:
         assert tool.description == "No description available."
 
     def test_to_tool_callable_rejects_non_string_description(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="description"):
+        with pytest.raises(TypeError, match="description"):
             to_tool(add, description=123)  # type: ignore[arg-type]
 
     def test_to_tool_callable_requires_name_when_name_cannot_be_inferred(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="name"):
+        with pytest.raises(ValueError, match="name"):
             to_tool(CallableWithoutName())
 
     def test_to_tool_callable_rejects_empty_resolved_name(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="name"):
+        with pytest.raises(ValueError, match="name"):
             to_tool(CallableWithEmptyName())
 
     def test_to_tool_rejects_remote_name_keyword(self) -> None:
@@ -633,15 +633,15 @@ class TestToToolDecoratorForm:
         assert asyncio.run(decorated.async_invoke({"a": 2, "b": 3})).result == 5
 
     def test_nameless_callable_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="cannot infer a name"):
+        with pytest.raises(ValueError, match="cannot infer a name"):
             to_tool()(CallableWithoutName())
 
     def test_positional_string_raises_keyword_hint(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="keyword arguments only"):
+        with pytest.raises(TypeError, match="keyword arguments only"):
             to_tool("name")  # type: ignore[arg-type]
 
     def test_non_callable_raises_unsupported_type(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="unsupported `component` type"):
+        with pytest.raises(TypeError, match="unsupported `component` type"):
             to_tool(42)  # type: ignore[arg-type]
 
     def test_explicit_none_is_the_decorator_form(self) -> None:
@@ -661,7 +661,7 @@ class TestToToolInvalidInputs:
         assert callable(to_tool(None))
 
     def test_to_tool_unsupported_component_type_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="unsupported"):
+        with pytest.raises(TypeError, match="unsupported"):
             to_tool(object())  # type: ignore[arg-type]
 
 

@@ -5,7 +5,7 @@ from typing import Any, Mapping
 
 import pytest
 
-from atomic_agentic.exceptions import MCPToolError, ToolInvocationError
+from atomic_agentic.exceptions import MCPToolError
 from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
@@ -290,7 +290,7 @@ class TestMCPProxyToolInvocation:
         hub = FakeMCPClientHub(result={"content": [], "isError": False})
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="structuredContent is required"):
+        with pytest.raises(ValueError, match="structuredContent is required"):
             tool.invoke({"query": "hello"})
 
     def test_extract_result_requires_mapping_structured_content(self) -> None:
@@ -299,7 +299,7 @@ class TestMCPProxyToolInvocation:
         )
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="must be mapping-like"):
+        with pytest.raises(ValueError, match="must be mapping-like"):
             tool.invoke({"query": "hello"})
 
     def test_extract_result_requires_result_key(self) -> None:
@@ -308,7 +308,7 @@ class TestMCPProxyToolInvocation:
         )
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="missing required 'result'"):
+        with pytest.raises(ValueError, match="missing required 'result'"):
             tool.invoke({"query": "hello"})
 
     def test_structured_content_mode_requires_structured_content(self) -> None:
@@ -318,7 +318,7 @@ class TestMCPProxyToolInvocation:
         )
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="structuredContent is required"):
+        with pytest.raises(ValueError, match="structuredContent is required"):
             tool.invoke({"query": "hello"})
 
     def test_content_blocks_mode_requires_content(self) -> None:
@@ -328,7 +328,7 @@ class TestMCPProxyToolInvocation:
         )
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="missing 'content'"):
+        with pytest.raises(ValueError, match="missing 'content'"):
             tool.invoke({"query": "hello"})
 
     def test_remote_is_error_true_raises_with_structured_payload(self) -> None:
@@ -341,34 +341,34 @@ class TestMCPProxyToolInvocation:
         )
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="isError=True"):
+        with pytest.raises(RuntimeError, match="isError=True"):
             tool.invoke({"query": "hello"})
 
     def test_non_mapping_result_envelope_raises(self) -> None:
         hub = FakeMCPClientHub(result=["bad"])
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="non-mapping result envelope"):
+        with pytest.raises(ValueError, match="non-mapping result envelope"):
             tool.invoke({"query": "hello"})
 
-    def test_execute_wraps_non_tool_invocation_errors(self) -> None:
+    def test_execute_lets_a_hub_failure_propagate(self) -> None:
         hub = FakeMCPClientHub(error=RuntimeError("transport boom"))
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="invocation failed"):
+        with pytest.raises(RuntimeError, match="transport boom"):
             tool.invoke({"query": "hello"})
 
-    def test_execute_preserves_tool_invocation_error(self) -> None:
-        hub = FakeMCPClientHub(error=ToolInvocationError("known failure"))
+    def test_execute_propagates_the_hubs_own_exception_type(self) -> None:
+        hub = FakeMCPClientHub(error=ConnectionError("known failure"))
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="known failure"):
+        with pytest.raises(ConnectionError, match="known failure"):
             tool.invoke({"query": "hello"})
 
     def test_execute_rejects_positional_args(self) -> None:
         tool = make_tool()
 
-        with pytest.raises(ToolInvocationError, match="do not accept positional"):
+        with pytest.raises(TypeError, match="do not accept positional"):
             tool.execute((1,), {})
 
     def test_to_arg_kwarg_returns_empty_args_and_copy_of_kwargs(self) -> None:
@@ -432,21 +432,21 @@ class TestMCPProxyToolAsync:
     def test_async_execute_rejects_positional_args(self) -> None:
         tool = make_tool()
 
-        with pytest.raises(ToolInvocationError, match="do not accept positional"):
+        with pytest.raises(TypeError, match="do not accept positional"):
             asyncio.run(tool.async_execute((1,), {}))
 
-    def test_async_execute_wraps_non_tool_invocation_errors(self) -> None:
+    def test_async_execute_lets_a_hub_failure_propagate(self) -> None:
         hub = FakeMCPClientHub(async_error=RuntimeError("transport boom"))
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="async MCP invocation failed"):
+        with pytest.raises(RuntimeError, match="transport boom"):
             asyncio.run(tool.async_invoke({"query": "hello"}))
 
-    def test_async_execute_preserves_tool_invocation_error(self) -> None:
-        hub = FakeMCPClientHub(async_error=ToolInvocationError("known failure"))
+    def test_async_execute_propagates_the_hubs_own_exception_type(self) -> None:
+        hub = FakeMCPClientHub(async_error=ConnectionError("known failure"))
         tool = make_tool(hub=hub)
 
-        with pytest.raises(ToolInvocationError, match="known failure"):
+        with pytest.raises(ConnectionError, match="known failure"):
             asyncio.run(tool.async_invoke({"query": "hello"}))
 
 
@@ -646,13 +646,13 @@ class TestPackage:
         }
 
     def test_package_rejects_a_non_mapping_envelope(self) -> None:
-        with pytest.raises(ToolInvocationError, match="non-mapping result envelope"):
+        with pytest.raises(ValueError, match="non-mapping result envelope"):
             make_tool()._package(["not", "a", "mapping"])
 
     def test_package_raises_on_is_error_and_treats_missing_flag_as_success(self) -> None:
         tool = make_tool()
 
-        with pytest.raises(ToolInvocationError, match="isError=True"):
+        with pytest.raises(RuntimeError, match="isError=True"):
             tool._package({"structuredContent": {"result": "x"}, "isError": True})
 
         assert tool._package({"structuredContent": {"result": "x"}})["result"] == "x"

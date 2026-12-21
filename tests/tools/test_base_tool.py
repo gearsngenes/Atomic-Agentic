@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.exceptions import ToolDefinitionError, ToolInvocationError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import ToolResult
@@ -50,12 +49,12 @@ def fail() -> None:
     raise RuntimeError("boom")
 
 
-def raise_tool_invocation_error() -> None:
-    raise ToolInvocationError("deliberate invocation error")
+def raise_key_error() -> None:
+    raise KeyError("deliberate invocation error")
 
 
-async def async_raise_tool_invocation_error() -> None:
-    raise ToolInvocationError("deliberate async invocation error")
+async def async_raise_key_error() -> None:
+    raise KeyError("deliberate async invocation error")
 
 
 async def async_add(a: int, b: int) -> int:
@@ -145,7 +144,7 @@ class TestToolConstruction:
             def __call__(self, value: str) -> str:
                 return value
 
-        with pytest.raises(ToolDefinitionError, match="cannot infer a name"):
+        with pytest.raises(ValueError, match="cannot infer a name"):
             Tool(function=NoName())
 
     def test_blank_callable_name_and_description_use_fallbacks(self) -> None:
@@ -155,7 +154,7 @@ class TestToolConstruction:
         assert tool.description == "Add two integers."
 
     def test_non_callable_function_raises(self) -> None:
-        with pytest.raises(ToolDefinitionError, match="callable"):
+        with pytest.raises(TypeError, match="callable"):
             Tool(function=123)  # type: ignore[arg-type]
 
     def test_parameters_and_return_type_are_extracted(self) -> None:
@@ -395,7 +394,7 @@ class TestToolExecution:
             description="Failing tool.",
         )
 
-        with pytest.raises(ToolInvocationError, match="invocation failed"):
+        with pytest.raises(RuntimeError, match="boom"):
             tool.invoke({})
 
     def test_async_invoke_works_for_sync_callable(self) -> None:
@@ -427,7 +426,7 @@ class TestToolExecution:
             description="Async failing tool.",
         )
 
-        with pytest.raises(ToolInvocationError, match="invocation failed"):
+        with pytest.raises(RuntimeError, match="async boom"):
             asyncio.run(tool.async_invoke({}))
 
 
@@ -441,17 +440,17 @@ class TestToolExecutionEdgeCases:
 
         assert tool.invoke({"a": 2, "b": 3}).result == 5
 
-    def test_sync_execute_reraises_tool_invocation_error_without_rewrapping(self) -> None:
+    def test_sync_execute_propagates_the_callables_own_exception(self) -> None:
         tool = Tool(
-            function=raise_tool_invocation_error,
-            name="raise_tool_invocation_error",
-            description="Sync callable that raises ToolInvocationError directly.",
+            function=raise_key_error,
+            name="raise_key_error",
+            description="Sync callable that raises KeyError.",
         )
 
-        with pytest.raises(ToolInvocationError) as exc_info:
+        with pytest.raises(KeyError) as exc_info:
             tool.invoke({})
 
-        assert str(exc_info.value) == "deliberate invocation error"
+        assert exc_info.value.args == ("deliberate invocation error",)
 
     def test_async_execute_awaits_doubly_awaitable_result(self) -> None:
         tool = Tool(
@@ -464,17 +463,17 @@ class TestToolExecutionEdgeCases:
 
         assert result.result == 5
 
-    def test_async_execute_reraises_tool_invocation_error_without_rewrapping(self) -> None:
+    def test_async_execute_propagates_the_callables_own_exception(self) -> None:
         tool = Tool(
-            function=async_raise_tool_invocation_error,
-            name="async_raise_tool_invocation_error",
-            description="Async callable that raises ToolInvocationError directly.",
+            function=async_raise_key_error,
+            name="async_raise_key_error",
+            description="Async callable that raises KeyError.",
         )
 
-        with pytest.raises(ToolInvocationError) as exc_info:
+        with pytest.raises(KeyError) as exc_info:
             asyncio.run(tool.async_invoke({}))
 
-        assert str(exc_info.value) == "deliberate async invocation error"
+        assert exc_info.value.args == ("deliberate async invocation error",)
 
 
 class AddInvokable(AtomicInvokable):
@@ -577,11 +576,11 @@ class TestToolInvokeHook:
             assert result.invoker_id == tool.full_name
             assert result.result == 5
 
-    def test_tool_invocation_error_still_surfaces_from_both_paths(self) -> None:
-        tool = Tool(function=raise_tool_invocation_error, name="e", description="E.")
-        with pytest.raises(ToolInvocationError, match="deliberate invocation error"):
+    def test_the_callables_own_exception_surfaces_from_both_paths(self) -> None:
+        tool = Tool(function=raise_key_error, name="e", description="E.")
+        with pytest.raises(KeyError, match="deliberate invocation error"):
             tool.invoke({})
-        with pytest.raises(ToolInvocationError, match="deliberate invocation error"):
+        with pytest.raises(KeyError, match="deliberate invocation error"):
             asyncio.run(tool.async_invoke({}))
 
     def test_plain_tool_uses_inherited_template(self) -> None:

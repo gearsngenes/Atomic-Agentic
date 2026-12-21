@@ -539,7 +539,7 @@ If a statement fails when run, you get the work so far, which reads:
 batter = make_batter()
 
 # THIS ROUND:
-cake = bake_cake(batter=batter, minutes=250)  # FAILED: ToolInvocationError('Tool.bake_cake: invocation failed: minutes out of range')
+cake = bake_cake(batter=batter, minutes=250)  # FAILED: ValueError('minutes out of range')
 ```
 Completed work is done and its names are bound in RUNTIME CONTEXT. THIS ROUND
 may hold several failed statements (independent ones can fail together). A
@@ -697,7 +697,7 @@ and when no round is left the run ends. Its target is NOT bound. STEPS reads:
 batter = make_batter()
 
 # YOUR LAST STATEMENT FAILED:
-cake = bake_cake(batter=batter, minutes=250)  # FAILED: ToolInvocationError('Tool.bake_cake: invocation failed: minutes out of range')
+cake = bake_cake(batter=batter, minutes=250)  # FAILED: ValueError('minutes out of range')
 ```
 When the statement held several calls, the note names the sub-step that
 failed and lists the sub-steps that already ran, with their values.

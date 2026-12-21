@@ -50,7 +50,7 @@ from ..constants.sandbox import (
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
-from ..exceptions import ToolDefinitionError, ToolRegistrationError
+from ..exceptions import ToolRegistrationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
 from ..models.agents.sandbox import TypeMembers
@@ -142,7 +142,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             converted = tool
         else:
             if tool is None:
-                raise ToolDefinitionError("to_tool: expected a non-empty `component`.")
+                raise TypeError("to_tool: expected a non-empty `component`.")
             converted = to_tool(tool, name, description)
         return self.register_tools([converted], name_collision_policy=name_collision_policy)
 

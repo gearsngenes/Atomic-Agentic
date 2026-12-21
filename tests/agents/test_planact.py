@@ -21,7 +21,6 @@ from atomic_agentic.constants.prompts import ONESHOT_PLANNER_PROMPT, SANDBOX_REF
 from atomic_agentic.exceptions import (
     RegenerationBudgetError,
     ReplanningBudgetError,
-    ToolInvocationError,
 )
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement
@@ -654,7 +653,7 @@ class TestPlanActFailureAndRepair:
         task = agent.think(new_task(agent))
         with pytest.raises(ReplanningBudgetError, match=r"failed after 0 replan\(s\)") as info:
             agent.act(task)
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert info.value.limit == 0
         assert len(task.failed_statements) == 1
 
@@ -664,7 +663,6 @@ class TestPlanActFailureAndRepair:
         task = agent.think(new_task(agent))
         with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as info:
             agent.act(task)
-        assert not isinstance(info.value, ToolInvocationError)
         assert info.value.__cause__ is not None
 
     def test_two_failures_in_one_batch_raise_one_replanning_budget_error(self) -> None:
@@ -674,7 +672,7 @@ class TestPlanActFailureAndRepair:
         task = agent.think(new_task(agent))
         with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as info:
             agent.act(task)
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert len(task.failed_statements) == 2
 
     def test_repair_budget_exhausted_raises(self) -> None:
@@ -682,14 +680,14 @@ class TestPlanActFailureAndRepair:
         with pytest.raises(ReplanningBudgetError, match="failed after 1 replan") as info:
             agent.invoke({"prompt": "run"})
         assert info.value.limit == 1
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert agent._llm_engine.call_count == 2
 
     def test_replanning_limit_zero_raises_on_the_first_failure(self) -> None:
         agent = make_planact_agent(["a = fail_tool()"], replanning_limit=0)
         with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as info:
             agent.invoke({"prompt": "run"})
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
         assert agent._llm_engine.call_count == 1
 
     def test_repair_rounds_are_counted_in_the_record_and_result(self) -> None:
@@ -721,7 +719,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(["a = fail_tool()"])
         with pytest.raises(ReplanningBudgetError) as info:
             asyncio.run(agent.async_invoke({"prompt": "run"}))
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
 
     def test_sync_and_async_act_reach_the_same_outcome(self) -> None:
         plan = "a = add(1, 1)\nb = add(a, 1)\n__result__ = b"
@@ -849,7 +847,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(["a = fail_tool()"])
         with pytest.raises(ReplanningBudgetError) as info:
             agent.invoke({"prompt": "run"})
-        assert isinstance(info.value.__cause__, ToolInvocationError)
+        assert isinstance(info.value.__cause__, RuntimeError)
 
     def test_act_returns_the_task_it_was_given(self) -> None:
         agent = make_planact_agent(["__result__ = 1"])
@@ -1160,7 +1158,7 @@ class TestPlanActRecover:
         with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as raised:
             agent._recover(task, failed)
 
-        assert raised.value.__cause__ is error and isinstance(error, ToolInvocationError)
+        assert raised.value.__cause__ is error and isinstance(error, RuntimeError)
         assert task.round_failures == failed
         assert task.pending == []
 
@@ -1171,7 +1169,7 @@ class TestPlanActRecover:
         with pytest.raises(ReplanningBudgetError, match="failed after 0 replan") as raised:
             agent._recover(task, failed)
         assert raised.value.limit == 0
-        assert isinstance(raised.value.__cause__, ToolInvocationError)
+        assert isinstance(raised.value.__cause__, RuntimeError)
 
     def test_a_repair_is_granted_while_the_budget_lasts(self) -> None:
         agent = make_planact_agent([], replanning_limit=1)

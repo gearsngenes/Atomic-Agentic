@@ -10,7 +10,6 @@ from typing import (
     Optional,
 )
 
-from ..exceptions import ToolInvocationError
 from ..models.parameters import Param
 from ..mcp.mcp_client_hub import MCPClientHub
 from ..models.results.tools import MCPToolResult
@@ -119,24 +118,18 @@ class MCPProxyTool(Tool):
 
     def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
         if args:
-            raise ToolInvocationError(
+            raise TypeError(
                 f"{self.full_name}: MCP tools do not accept positional arguments; got {args!r}."
             )
 
-        try:
-            raw_result = self._function(inputs=kwargs)
-        except ToolInvocationError:
-            raise
-        except Exception as e:
-            raise ToolInvocationError(f"{self.full_name}: invocation failed: {e}") from e
-
+        raw_result = self._function(inputs=kwargs)
         return self._package(raw_result)
 
     def _package(self, raw_result: Any) -> Dict[str, Any]:
         """Check the hub's result envelope (mapping, isError) and build the
         proxy payload; shared by execute and async_execute."""
         if not isinstance(raw_result, Mapping):
-            raise ToolInvocationError(
+            raise ValueError(
                 f"{self.full_name}: MCP client hub returned a non-mapping result envelope."
             )
 
@@ -156,19 +149,11 @@ class MCPProxyTool(Tool):
         kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
         if args:
-            raise ToolInvocationError(
+            raise TypeError(
                 f"{self.full_name}: MCP tools do not accept positional arguments; got {args!r}."
             )
 
-        try:
-            raw_result = await self.client_hub.async_call_tool(self.remote_name, kwargs)
-        except ToolInvocationError:
-            raise
-        except Exception as exc:
-            raise ToolInvocationError(
-                f"{self.full_name}: async MCP invocation failed: {exc}"
-            ) from exc
-
+        raw_result = await self.client_hub.async_call_tool(self.remote_name, kwargs)
         return self._package(raw_result)
 
     def _extract_proxy_result(self, raw_result: Mapping[str, Any]) -> Any:
@@ -177,15 +162,15 @@ class MCPProxyTool(Tool):
         if mode == "extract_result":
             structured = raw_result.get("structuredContent")
             if structured is None:
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent is required for extract_result mode."
                 )
             if not isinstance(structured, Mapping):
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent must be mapping-like in extract_result mode."
                 )
             if "result" not in structured:
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent is missing required 'result' key."
                 )
             return structured["result"]
@@ -193,13 +178,13 @@ class MCPProxyTool(Tool):
         if mode == "structured_content":
             structured = raw_result.get("structuredContent")
             if structured is None:
-                raise ToolInvocationError(
+                raise ValueError(
                     f"{self.full_name}: structuredContent is required for structured_content mode."
                 )
             return structured
 
         if "content" not in raw_result:
-            raise ToolInvocationError(
+            raise ValueError(
                 f"{self.full_name}: MCP client hub result is missing 'content'."
             )
         return [_plain_mcp_value(block) for block in raw_result["content"]]
@@ -214,7 +199,7 @@ class MCPProxyTool(Tool):
         else:
             payload = dict(raw_result)
 
-        raise ToolInvocationError(
+        raise RuntimeError(
             f"{self.full_name}: remote MCP tool reported isError=True. Payload: {payload!r}"
         )
 

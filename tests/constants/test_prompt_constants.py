@@ -42,7 +42,6 @@ from atomic_agentic.constants.prompts import (
 from dataclasses import replace
 
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.exceptions import ToolInvocationError
 from atomic_agentic.utils.rendering import elide_markers
 from atomic_agentic.utils.script import parse_statement
 from atomic_agentic.utils.statements import render_statement_failure
@@ -203,7 +202,7 @@ class TestFamilyPromptsSurviveFraming:
 def _failed_statement(source: str, message: str):
     statement = parse_statement(source, Sandbox())
     steps = list(statement.steps)
-    steps[-1] = replace(steps[-1], error=ToolInvocationError(message), status="failed")
+    steps[-1] = replace(steps[-1], error=ValueError(message), status="failed")
     return replace(statement, steps=tuple(steps))
 
 
@@ -269,7 +268,7 @@ class TestFamilyPromptContent:
     def test_quoted_failure_note_equals_the_renderer_output(self, prompt: str) -> None:
         note = render_statement_failure(_failed_statement(
             "cake = bake_cake(batter=batter, minutes=250)",
-            "Tool.bake_cake: invocation failed: minutes out of range",
+            "minutes out of range",
         ))
         assert note in prompt
 

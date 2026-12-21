@@ -18,7 +18,6 @@ import logging
 from ..exceptions import (
     AgentError,
     AgentInvocationError,
-    ToolDefinitionError,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
@@ -375,7 +374,7 @@ class Agent(AtomicInvokable, ABC):
         if isinstance(obj, str):
             return PromptTemplate(template=obj, name=name, description=description)
         if obj is None:
-            raise ToolDefinitionError(f"{name!r} slot: expected a non-empty `component`.")
+            raise TypeError(f"{name!r} slot: expected a non-empty `component`.")
         return to_tool(obj, name=name, description=description)
 
     @staticmethod

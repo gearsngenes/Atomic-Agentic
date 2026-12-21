@@ -19,7 +19,7 @@ import pytest
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.constants.prompts import LAST_STATEMENT_NOTICE
-from atomic_agentic.exceptions import RegenerationBudgetError, ToolInvocationError
+from atomic_agentic.exceptions import RegenerationBudgetError
 from atomic_agentic.models.agents.statement_models import Statement
 from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
@@ -593,7 +593,7 @@ class TestReActExecutionFailure:
         assert [s.source for s in task.failed_statements] == ["__result__ = fail_tool()"]
         assert task.round_failures == task.failed_statements
         assert task.statement is None
-        assert isinstance(task.failed_statements[0].steps[-1].error, ToolInvocationError)
+        assert isinstance(task.failed_statements[0].steps[-1].error, RuntimeError)
 
     def test_a_failure_with_a_round_left_does_not_raise(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], statements_limit=2)

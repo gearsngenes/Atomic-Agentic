@@ -19,7 +19,7 @@ from atomic_agentic.constants.sandbox import (
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
-from atomic_agentic.exceptions import ToolDefinitionError, ToolRegistrationError
+from atomic_agentic.exceptions import ToolRegistrationError
 from atomic_agentic.tools import Tool
 
 from .conftest import add, multiply
@@ -145,7 +145,7 @@ class TestRegistration:
     def test_a_conversion_failure_surfaces_and_leaves_the_box_alone(self) -> None:
         box = Sandbox([add])
 
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             box.register_tools([multiply, 123])  # type: ignore[list-item]
         assert list(box) == ["add"]
 

@@ -76,8 +76,8 @@ class AtomicInvokable(ABC):
       - Validating required parameters are present
       - Handling default values
       - Converting the dict to appropriate execution arguments or provider payloads
-      - Raising clear, typed exceptions on invalid inputs (use
-        ``ToolInvocationError``, ``AgentInvocationError``, etc.)
+      - Raising clear, typed exceptions on invalid inputs (``TypeError`` or
+        ``ValueError``; a failing callable's own exception propagates)
       - Returning an ``AtomicResult``-family object whose ``.result`` field contains
         the caller-facing payload
 

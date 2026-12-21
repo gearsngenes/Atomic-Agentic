@@ -23,7 +23,7 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.exceptions import A2AProxyError, ToolInvocationError
+from atomic_agentic.exceptions import A2AProxyError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AProxyToolResult
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
@@ -340,11 +340,11 @@ class TestSkillMode:
         finally:
             hub.close()
 
-    def test_remote_failure_raises_tool_invocation_error(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_a_remote_failure_surfaces_as_the_hubs_own_error(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             tool = A2AProxyTool(hub, "boom")
-            with pytest.raises(ToolInvocationError):
+            with pytest.raises(A2AProxyError):
                 tool.invoke({})
         finally:
             hub.close()
@@ -462,7 +462,7 @@ class TestGenericMode:
     def test_missing_parts_raises(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            with pytest.raises(ToolInvocationError):
+            with pytest.raises(TypeError, match="'parts' is required"):
                 A2AProxyTool(hub).invoke({})
         finally:
             hub.close()
@@ -470,7 +470,7 @@ class TestGenericMode:
     def test_malformed_part_dict_raises(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            with pytest.raises(ToolInvocationError):
+            with pytest.raises(ValueError, match="malformed parts item"):
                 A2AProxyTool(hub).invoke({"parts": [{}]})
         finally:
             hub.close()

@@ -7,7 +7,7 @@ import asyncio
 
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.constants.prompts import DEFAULT_INSTRUCTIONS
-from atomic_agentic.exceptions import AgentError, ToolDefinitionError, ToolInvocationError
+from atomic_agentic.exceptions import AgentError
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
@@ -62,7 +62,7 @@ class TestBasicAgentInstructions:
         assert agent.instructions.template == DEFAULT_INSTRUCTIONS
 
     def test_none_instructions_raise_tool_definition_error(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_basic_agent(instructions=None)
 
     def test_blank_instructions_raise_value_error(self) -> None:
@@ -80,7 +80,7 @@ class TestBasicAgentInstructions:
         assert agent.instructions.template == "Act like {role}."
 
     def test_invalid_instructions_type_raises_tool_definition_error(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_basic_agent(instructions=123)
 
     def test_instructions_have_no_setter(self) -> None:
@@ -114,7 +114,7 @@ class TestBasicAgentInstructionSources:
         assert agent.instructions.name == "basic_agent_instructions"
 
     def test_unsupported_instructions_type_raises_naturally(self) -> None:
-        with pytest.raises(ToolDefinitionError):
+        with pytest.raises(TypeError):
             make_basic_agent(instructions=42)  # type: ignore[arg-type]
 
     def test_tool_instructions_is_used_as_is(self) -> None:
@@ -202,8 +202,8 @@ class TestBasicAgentInstructionRendering:
 
         agent = make_basic_agent(instructions=instructions_fn)
 
-        # A callable converted by to_tool surfaces as the Tool's own ToolInvocationError.
-        with pytest.raises(ToolInvocationError, match="instructions blew up"):
+        # A callable converted by to_tool surfaces as the Tool's own RuntimeError.
+        with pytest.raises(RuntimeError, match="instructions blew up"):
             agent.invoke({"prompt": "hi"})
 
     def test_system_message_is_unframed_task_instructions(self) -> None:
