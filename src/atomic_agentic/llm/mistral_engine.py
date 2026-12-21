@@ -23,7 +23,6 @@ from ..constants.llm import (
     ENGINE_ILLEGAL_MIME_PREFIXES,
     MISTRAL_IMAGE_EXTS,
 )
-from ..exceptions import LLMEngineError
 from ..models.results.llm import (
     TokenUsage,
     MistralTokenUsage,
@@ -119,14 +118,14 @@ class MistralEngine(LLMEngine):
         """
         # 1. SDK presence check.
         if Mistral is None:
-            raise LLMEngineError(
+            raise ImportError(
                 "MistralEngine "
                 + format_missing_dependency("mistralai", "mistral", _SDK_IMPORT_ERROR)
             ) from _SDK_IMPORT_ERROR
 
         # 2. Exactly one client source.
         if client is not None and client_kwargs:
-            raise LLMEngineError(
+            raise ValueError(
                 "MistralEngine: pass either 'client' or client kwargs, not both."
             )
 
@@ -148,7 +147,7 @@ class MistralEngine(LLMEngine):
     @strict.setter
     def strict(self, value: bool) -> None:
         if not isinstance(value, bool):
-            raise LLMEngineError(
+            raise TypeError(
                 f"MistralEngine.strict must be a bool, got {type(value).__name__}."
             )
         self._strict = value
@@ -169,8 +168,12 @@ class MistralEngine(LLMEngine):
         2. Return the stored metadata when ``path`` is already attached.
         3. Validate the path, prepare the provider metadata, store it.
         """
-        if not isinstance(path, str) or not path:
-            raise LLMEngineError("MistralEngine.attach: path must be a non-empty string")
+        if not isinstance(path, str):
+            raise TypeError(
+                f"MistralEngine.attach: path must be a str, got {type(path).__name__}."
+            )
+        if not path:
+            raise ValueError("MistralEngine.attach: path must not be empty")
         if path in self._attachments:
             return dict(self._attachments[path])
 
@@ -209,17 +212,14 @@ class MistralEngine(LLMEngine):
         Validate ``path`` against the shared illegal-ext set and MIME-prefix rules.
 
         Delegates to ``validate_attachment_path`` (blacklist-only policy; no
-        positive allow-list). Converts ``ValueError`` to ``LLMEngineError``.
+        positive allow-list). Its ``ValueError`` propagates.
         """
-        try:
-            validate_attachment_path(
-                path,
-                illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
-                allowed_exts=None,
-                illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
-            )
-        except ValueError as exc:
-            raise LLMEngineError(str(exc)) from exc
+        validate_attachment_path(
+            path,
+            illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
+            allowed_exts=None,
+            illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
+        )
 
     def _prepare_attachment(self, path: str) -> Mapping[str, Any]:
         """
@@ -248,47 +248,40 @@ class MistralEngine(LLMEngine):
                 "inlined_text": <str>,
             }
         """
-        try:
-            kind = classify_path(path, MISTRAL_IMAGE_EXTS)
-            mime, _ = mimetypes.guess_type(path)
-            mime = mime or ""
-            ext = os.path.splitext(path)[1].lower()
+        kind = classify_path(path, MISTRAL_IMAGE_EXTS)
+        mime, _ = mimetypes.guess_type(path)
+        mime = mime or ""
+        ext = os.path.splitext(path)[1].lower()
 
-            if kind in ("pdf", "image"):
-                file_id = self._upload_file(path)
+        if kind in ("pdf", "image"):
+            file_id = self._upload_file(path)
+            try:
+                signed_url = self._sign_file(file_id)
+            except Exception:
+                # Don't leave an orphaned upload behind.
                 try:
-                    signed_url = self._sign_file(file_id)
+                    self._client.files.delete(file_id=file_id)
                 except Exception:
-                    # Don't leave an orphaned upload behind.
-                    try:
-                        self._client.files.delete(file_id=file_id)
-                    except Exception:
-                        pass
-                    raise
-                return {
-                    "kind": kind,
-                    "mime": mime,
-                    "ext": ext,
-                    "uploaded": True,
-                    "file_id": file_id,
-                    "signed_url": signed_url,
-                }
-
-            # text/code → inline
-            text = read_text_file(path)
+                    pass
+                raise
             return {
-                "kind": "text",
+                "kind": kind,
                 "mime": mime,
                 "ext": ext,
-                "inlined": True,
-                "inlined_text": text,
+                "uploaded": True,
+                "file_id": file_id,
+                "signed_url": signed_url,
             }
-        except LLMEngineError:
-            raise
-        except Exception as exc:
-            raise LLMEngineError(
-                f"MistralEngine._prepare_attachment failed for {path!r}: {exc}"
-            ) from exc
+
+        # text/code → inline
+        text = read_text_file(path)
+        return {
+            "kind": "text",
+            "mime": mime,
+            "ext": ext,
+            "inlined": True,
+            "inlined_text": text,
+        }
 
     # ------------------------------------------------------------------ #
     # Template hooks for invocation
@@ -418,14 +411,14 @@ class MistralEngine(LLMEngine):
                 return MistralTokenUsage(
                     input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
                 )
-            raise LLMEngineError("Mistral response did not include usage.")
+            raise ValueError("Mistral response did not include usage.")
 
         if usage.prompt_tokens is None:
-            raise LLMEngineError("Mistral usage missing prompt_tokens.")
+            raise ValueError("Mistral usage missing prompt_tokens.")
         if usage.completion_tokens is None:
-            raise LLMEngineError("Mistral usage missing completion_tokens.")
+            raise ValueError("Mistral usage missing completion_tokens.")
         if usage.total_tokens is None:
-            raise LLMEngineError("Mistral usage missing total_tokens.")
+            raise ValueError("Mistral usage missing total_tokens.")
 
         cached_tokens = None
         # mistralai's UsageInfo does not declare prompt_tokens_details, so
@@ -481,13 +474,7 @@ class MistralEngine(LLMEngine):
 
         If this call fails, the attachment fails.
         """
-        try:
-            signed = self._client.files.get_signed_url(file_id=file_id)
-            return signed.url
-        except Exception as exc:
-            raise LLMEngineError(
-                f"MistralEngine._sign_file failed for file_id {file_id!r}"
-            ) from exc
+        return self._client.files.get_signed_url(file_id=file_id).url
 
     # ------------------------------------------------------------------ #
     # Introspection

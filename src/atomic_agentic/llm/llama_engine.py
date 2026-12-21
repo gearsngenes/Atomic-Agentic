@@ -20,7 +20,6 @@ from typing import (
 )
 
 from .base import LLMEngine
-from ..exceptions import LLMEngineError
 from ..utils.core import format_missing_dependency
 from ..models.results.llm import (
     TokenUsage,
@@ -133,13 +132,13 @@ class LlamaCppEngine(LLMEngine):
 
         # 2. Source check
         if (model is None) == (llm is None):
-            raise LLMEngineError(
+            raise ValueError(
                 "LlamaCppEngine requires exactly one of 'model' or 'llm'."
             )
 
         # 3. A preloaded Llama takes no load kwargs
         if llm is not None and client_kwargs:
-            raise LLMEngineError(
+            raise ValueError(
                 "LlamaCppEngine: pass either 'llm' or client kwargs, not both."
             )
 
@@ -160,9 +159,9 @@ class LlamaCppEngine(LLMEngine):
 
     @staticmethod
     def _require_sdk() -> None:
-        """Raise ``LLMEngineError`` when llama-cpp-python is not installed."""
+        """Raise ``ImportError`` when llama-cpp-python is not installed."""
         if Llama is None:
-            raise LLMEngineError(
+            raise ImportError(
                 "LlamaCppEngine "
                 + format_missing_dependency("llama-cpp-python", "llama", _LLAMA_IMPORT_ERROR)
             ) from _LLAMA_IMPORT_ERROR
@@ -189,7 +188,7 @@ class LlamaCppEngine(LLMEngine):
 
         1. SDK presence check (before any download).
         2. Load defaults (``n_ctx=2048``, ``verbose=False``) under the caller's kwargs.
-        3. ``Llama.from_pretrained``; a missing ``huggingface-hub`` becomes ``LLMEngineError``.
+        3. ``Llama.from_pretrained``; a missing ``huggingface-hub`` raises ``ImportError`` with the install hint.
         4. Wrap the result through ``llm=``.
         5. Record the client kwargs and return.
         """
@@ -211,7 +210,7 @@ class LlamaCppEngine(LLMEngine):
                 **load_kwargs,
             )
         except ImportError as exc:
-            raise LLMEngineError(
+            raise ImportError(
                 "LlamaCppEngine.from_pretrained "
                 + format_missing_dependency("huggingface-hub", "llama", exc)
             ) from exc
@@ -243,7 +242,7 @@ class LlamaCppEngine(LLMEngine):
         }
         unknown = set(keys) - valid
         if unknown:
-            raise LLMEngineError(
+            raise ValueError(
                 f"LlamaCppEngine.update_runtime_parameters: unknown keys {sorted(unknown)}; "
                 f"valid keys: {sorted(valid - self._RESERVED_RUNTIME_KEYS)}"
             )
@@ -292,18 +291,18 @@ class LlamaCppEngine(LLMEngine):
         """
         try:
             choices = response["choices"]
-        except Exception as exc:
-            raise LLMEngineError(
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(
                 "LlamaCppEngine._extract_result: unexpected response shape"
             ) from exc
         if not choices:
-            raise LLMEngineError(
+            raise ValueError(
                 "LlamaCppEngine._extract_result: unexpected response shape (empty choices)"
             )
         try:
             content = choices[0].get("message", {}).get("content", "")
-        except Exception as exc:
-            raise LLMEngineError(
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(
                 "LlamaCppEngine._extract_result: unexpected response shape"
             ) from exc
         text = str(content or "")
@@ -331,16 +330,16 @@ class LlamaCppEngine(LLMEngine):
                 return LlamaCppTokenUsage(
                     input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
                 )
-            raise LLMEngineError(
+            raise ValueError(
                 "LlamaCppEngine._extract_token_usage: response missing usage."
             ) from exc
-        except Exception as exc:
-            raise LLMEngineError(
+        except (TypeError, AttributeError) as exc:
+            raise ValueError(
                 "LlamaCppEngine._extract_token_usage: response missing usage."
             ) from exc
 
         if not isinstance(usage, Mapping):
-            raise LLMEngineError(
+            raise ValueError(
                 "LlamaCppEngine._extract_token_usage: usage must be a mapping."
             )
 
@@ -348,8 +347,8 @@ class LlamaCppEngine(LLMEngine):
             input_tokens = usage["prompt_tokens"]
             generated_tokens = usage["completion_tokens"]
             total_tokens = usage["total_tokens"]
-        except Exception as exc:
-            raise LLMEngineError(
+        except (KeyError, TypeError) as exc:
+            raise ValueError(
                 "LlamaCppEngine._extract_token_usage: unexpected usage shape."
             ) from exc
 

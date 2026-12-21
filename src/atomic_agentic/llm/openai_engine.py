@@ -26,7 +26,6 @@ from ..constants.llm import (
     OPENAI_IMAGE_EXTS,
     OPENAI_ALLOWED_EXTS,
 )
-from ..exceptions import LLMEngineError
 from ..models.results.llm import (
     TokenUsage,
     OpenAITokenUsage,
@@ -152,14 +151,14 @@ class OpenAIEngine(LLMEngine):
         """
         # 1. SDK presence check.
         if OpenAI is None:
-            raise LLMEngineError(
+            raise ImportError(
                 "OpenAIEngine "
                 + format_missing_dependency("openai", "openai", _SDK_IMPORT_ERROR)
             ) from _SDK_IMPORT_ERROR
 
         # 2. Exactly one client source.
         if client is not None and client_kwargs:
-            raise LLMEngineError(
+            raise ValueError(
                 "OpenAIEngine: pass either 'client' or client kwargs, not both."
             )
 
@@ -183,7 +182,7 @@ class OpenAIEngine(LLMEngine):
     @strict.setter
     def strict(self, value: bool) -> None:
         if not isinstance(value, bool):
-            raise LLMEngineError(
+            raise TypeError(
                 f"OpenAIEngine.strict must be a bool, got {type(value).__name__}."
             )
         self._strict = value
@@ -204,8 +203,12 @@ class OpenAIEngine(LLMEngine):
         2. Return the stored metadata when ``path`` is already attached.
         3. Validate the path, prepare the provider metadata, store it.
         """
-        if not isinstance(path, str) or not path:
-            raise LLMEngineError("OpenAIEngine.attach: path must be a non-empty string")
+        if not isinstance(path, str):
+            raise TypeError(
+                f"OpenAIEngine.attach: path must be a str, got {type(path).__name__}."
+            )
+        if not path:
+            raise ValueError("OpenAIEngine.attach: path must not be empty")
         if path in self._attachments:
             return dict(self._attachments[path])
 
@@ -248,17 +251,14 @@ class OpenAIEngine(LLMEngine):
 
         Delegates to the shared ``validate_attachment_path`` utility, which
         checks existence, extension, allow-list membership, and MIME prefixes.
-        Converts ``ValueError`` from the helper into ``LLMEngineError``.
+        A ``ValueError`` from the helper propagates.
         """
-        try:
-            validate_attachment_path(
-                path,
-                illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
-                allowed_exts=OPENAI_ALLOWED_EXTS,
-                illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
-            )
-        except ValueError as exc:
-            raise LLMEngineError(str(exc)) from exc
+        validate_attachment_path(
+            path,
+            illegal_exts=ILLEGAL_ATTACHMENT_EXTS,
+            allowed_exts=OPENAI_ALLOWED_EXTS,
+            illegal_mime_prefixes=ENGINE_ILLEGAL_MIME_PREFIXES,
+        )
 
     def _build_provider_payload(
             self,
@@ -380,7 +380,7 @@ class OpenAIEngine(LLMEngine):
                 return OpenAITokenUsage(
                     input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
                 )
-            raise LLMEngineError("OpenAI response did not include usage.")
+            raise ValueError("OpenAI response did not include usage.")
 
         output_details = usage.output_tokens_details
         reasoning_tokens = output_details.reasoning_tokens if output_details is not None else 0
@@ -420,40 +420,32 @@ class OpenAIEngine(LLMEngine):
         - PDFs/images → upload once to Files API; metadata contains `file_id`.
         - Text/code → inline whole as text (UTF-8).
         """
-        try:
-            kind = classify_path(path, OPENAI_IMAGE_EXTS)
-            mime, _ = mimetypes.guess_type(path)
-            mime = mime or ""
-            ext = os.path.splitext(path)[1].lower()
+        kind = classify_path(path, OPENAI_IMAGE_EXTS)
+        mime, _ = mimetypes.guess_type(path)
+        mime = mime or ""
+        ext = os.path.splitext(path)[1].lower()
 
-            # PDF/image: upload and keep a handle
-            if kind in ("pdf", "image"):
-                file_id = self._upload_file(path)
-                return {
-                    "kind": kind,
-                    "mime": mime,
-                    "ext": ext,
-                    "uploaded": True,
-                    "file_id": file_id,
-                }
-
-            # Text/code → inline as text
-            text = read_text_file(path)
-
+        # PDF/image: upload and keep a handle
+        if kind in ("pdf", "image"):
+            file_id = self._upload_file(path)
             return {
-                "kind": "text",
+                "kind": kind,
                 "mime": mime,
                 "ext": ext,
-                "inlined": True,
-                "inlined_text": text,
+                "uploaded": True,
+                "file_id": file_id,
             }
-        except LLMEngineError:
-            raise
-        except Exception as exc:
-            # Normalize unexpected errors to LLMEngineError so callers see a consistent type.
-            raise LLMEngineError(
-                f"OpenAIEngine._prepare_attachment failed for {path!r}: {exc}"
-            ) from exc
+
+        # Text/code → inline as text
+        text = read_text_file(path)
+
+        return {
+            "kind": "text",
+            "mime": mime,
+            "ext": ext,
+            "inlined": True,
+            "inlined_text": text,
+        }
 
     # ------------------------------------------------------------------ #
     # OpenAI-specific helpers (not part of the template surface)
