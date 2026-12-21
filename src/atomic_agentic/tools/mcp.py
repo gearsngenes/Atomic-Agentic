@@ -83,17 +83,6 @@ class MCPProxyTool(Tool):
         parameters = self._mcpdata.get("parameters")
         return_type = self._mcpdata.get("return_type")
 
-        if not isinstance(parameters, list) or not all(
-            isinstance(param, Param) for param in parameters
-        ):
-            raise TypeError(
-                f"{type(self).__name__}: MCP metadata parameters must be list[Param]."
-            )
-        if not isinstance(return_type, (str, list, tuple)):
-            raise TypeError(
-                f"{type(self).__name__}: MCP metadata return_type must be str, list or tuple."
-            )
-
         return list(parameters), return_type
 
     def _get_mod_qual(
@@ -117,22 +106,12 @@ class MCPProxyTool(Tool):
         }
 
     def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        if args:
-            raise TypeError(
-                f"{self.full_name}: MCP tools do not accept positional arguments; got {args!r}."
-            )
-
         raw_result = self._function(inputs=kwargs)
         return self._package(raw_result)
 
     def _package(self, raw_result: Any) -> Dict[str, Any]:
         """Check the hub's result envelope (mapping, isError) and build the
         proxy payload; shared by execute and async_execute."""
-        if not isinstance(raw_result, Mapping):
-            raise ValueError(
-                f"{self.full_name}: MCP client hub returned a non-mapping result envelope."
-            )
-
         if bool(raw_result.get("isError")):
             self._raise_mcp_tool_error(raw_result)
 
@@ -148,11 +127,6 @@ class MCPProxyTool(Tool):
         args: tuple[Any, ...],
         kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        if args:
-            raise TypeError(
-                f"{self.full_name}: MCP tools do not accept positional arguments; got {args!r}."
-            )
-
         raw_result = await self.client_hub.async_call_tool(self.remote_name, kwargs)
         return self._package(raw_result)
 

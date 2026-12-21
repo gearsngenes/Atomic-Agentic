@@ -94,7 +94,7 @@ class TestAtomicInvokableConstruction:
             make_param("x", 1),
         ]
 
-        with pytest.raises(TypeError):
+        with pytest.raises(ValueError, match="Duplicate parameter names"):
             make_invokable(parameters=params)
 
     def test_invalid_parameter_name_is_rejected_by_param(self) -> None:

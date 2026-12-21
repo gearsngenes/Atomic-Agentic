@@ -130,7 +130,7 @@ class MCPClientHub:
             raise TypeError("persistent must be a bool.")
 
         if not isinstance(location, str):
-            raise ValueError("location must be a string.")
+            raise TypeError("location must be a string.")
         normalized_location = location.strip()
         if not normalized_location:
             what = "the command" if mode == "stdio" else "the URL"
@@ -141,7 +141,7 @@ class MCPClientHub:
         normalized_args: tuple[str, ...] | None = None
         if args is not None:
             if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
-                raise ValueError("args must be a list of strings when provided.")
+                raise TypeError("args must be a list of strings when provided.")
             if mode != "stdio":
                 raise ValueError("args is only valid for the stdio transport.")
             normalized_args = tuple(args)
@@ -395,7 +395,7 @@ class MCPClientHub:
         if value is None:
             return None
         if not isinstance(value, Mapping):
-            raise ValueError(f"{param_name} must be a mapping when provided.")
+            raise TypeError(f"{param_name} must be a mapping when provided.")
         return dict(value)
 
     @staticmethod
@@ -954,17 +954,18 @@ class MCPClientHub:
     ) -> Callable[[ClientSession], Awaitable[Dict[str, Any]]]:
         """Validate the call arguments and return the call-tool operation
         shared by call_tool()/async_call_tool()."""
-        if not isinstance(remote_name, str) or not remote_name:
+        if not isinstance(remote_name, str):
+            raise TypeError("remote_name must be a string.")
+        if not remote_name:
             raise ValueError("remote_name must be a non-empty string.")
         if remote_name != remote_name.strip():
             raise ValueError(f"remote_name must not have surrounding whitespace; got {remote_name!r}.")
-        resolved_remote_name = remote_name
         if not isinstance(inputs, Mapping):
-            raise ValueError("inputs must be a mapping.")
+            raise TypeError("inputs must be a mapping.")
 
         async def _op(session: ClientSession) -> Dict[str, Any]:
             raw_result = await session.call_tool(
-                resolved_remote_name,
+                remote_name,
                 arguments=dict(inputs),
             )
             return _normalize_mcp_call_result(raw_result)

@@ -208,19 +208,6 @@ class TestMCPProxyToolSignatureAndMetadata:
 
         assert tool.raw_metadata == {}
 
-    def test_invalid_metadata_parameters_raises(self) -> None:
-        hub = FakeMCPClientHub(
-            tools={
-                "search": {
-                    **search_metadata(),
-                    "parameters": [{"not": "Param"}],
-                }
-            }
-        )
-
-        with pytest.raises(TypeError, match="list\\[Param\\]"):
-            make_tool(hub=hub)
-
     def test_invalid_metadata_return_type_raises(self) -> None:
         hub = FakeMCPClientHub(
             tools={
@@ -343,13 +330,6 @@ class TestMCPProxyToolInvocation:
         with pytest.raises(RuntimeError, match="isError=True"):
             tool.invoke({"query": "hello"})
 
-    def test_non_mapping_result_envelope_raises(self) -> None:
-        hub = FakeMCPClientHub(result=["bad"])
-        tool = make_tool(hub=hub)
-
-        with pytest.raises(ValueError, match="non-mapping result envelope"):
-            tool.invoke({"query": "hello"})
-
     def test_execute_lets_a_hub_failure_propagate(self) -> None:
         hub = FakeMCPClientHub(error=RuntimeError("transport boom"))
         tool = make_tool(hub=hub)
@@ -363,12 +343,6 @@ class TestMCPProxyToolInvocation:
 
         with pytest.raises(ConnectionError, match="known failure"):
             tool.invoke({"query": "hello"})
-
-    def test_execute_rejects_positional_args(self) -> None:
-        tool = make_tool()
-
-        with pytest.raises(TypeError, match="do not accept positional"):
-            tool.execute((1,), {})
 
     def test_to_arg_kwarg_returns_empty_args_and_copy_of_kwargs(self) -> None:
         tool = make_tool()
@@ -427,12 +401,6 @@ class TestMCPProxyToolAsync:
 
         assert result.result == "async answer"
         assert hub.async_calls == [("search", {"query": "hello", "top_k": 5})]
-
-    def test_async_execute_rejects_positional_args(self) -> None:
-        tool = make_tool()
-
-        with pytest.raises(TypeError, match="do not accept positional"):
-            asyncio.run(tool.async_execute((1,), {}))
 
     def test_async_execute_lets_a_hub_failure_propagate(self) -> None:
         hub = FakeMCPClientHub(async_error=RuntimeError("transport boom"))
@@ -643,10 +611,6 @@ class TestPackage:
             "location": "python",
             "result": "ok",
         }
-
-    def test_package_rejects_a_non_mapping_envelope(self) -> None:
-        with pytest.raises(ValueError, match="non-mapping result envelope"):
-            make_tool()._package(["not", "a", "mapping"])
 
     def test_package_raises_on_is_error_and_treats_missing_flag_as_success(self) -> None:
         tool = make_tool()

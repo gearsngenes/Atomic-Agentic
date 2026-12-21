@@ -191,11 +191,6 @@ class A2AProxyTool(Tool):
             raise ValueError(f"{self.full_name}: malformed parts item: {e}") from e
 
     def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        if args:
-            raise TypeError(
-                f"{self.full_name}: A2A tools do not accept positional arguments; got {args!r}."
-            )
-
         if self._remote_name is not None:
             result = self._function(inputs=kwargs)
         else:
@@ -234,11 +229,6 @@ class A2AProxyTool(Tool):
         args: tuple[Any, ...],
         kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        if args:
-            raise TypeError(
-                f"{self.full_name}: A2A tools do not accept positional arguments; got {args!r}."
-            )
-
         if self._remote_name is not None:
             result = await self.client_hub.async_call_atomic_skill(self._remote_name, kwargs)
         else:

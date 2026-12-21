@@ -183,7 +183,7 @@ class TestConstructionErrors:
             make("Hello {a.b}", parameters=["a"])
 
     def test_duplicate_listed_name_raises(self) -> None:
-        with pytest.raises(TypeError):
+        with pytest.raises(ValueError, match="Duplicate parameter names"):
             make("{a}", parameters=["a", "a"])
 
     def test_defaulted_entry_before_required_raises(self) -> None:

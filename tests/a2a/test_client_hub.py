@@ -741,8 +741,8 @@ class TestConstructionContract:
             A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, True)  # type: ignore[misc]
 
     @pytest.mark.parametrize("bad", [None, 5, ["x"]])
-    def test_non_str_location_raises_value_error(self, bad: Any) -> None:
-        with pytest.raises(ValueError, match="location must be a string"):
+    def test_non_str_location_raises_type_error(self, bad: Any) -> None:
+        with pytest.raises(TypeError, match="location must be a string"):
             A2AClientHub(bad, TRANSPORT_JSON_RPC)
 
     @pytest.mark.parametrize("blank", ["", "   "])
@@ -894,7 +894,7 @@ class TestClientKwargs:
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, client_kwargs={key: 1})
 
     def test_non_mapping_raises(self) -> None:
-        with pytest.raises(ValueError, match="client_kwargs must be a mapping"):
+        with pytest.raises(TypeError, match="client_kwargs must be a mapping"):
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, client_kwargs=["x"])  # type: ignore[arg-type]
 
     def test_property_is_read_only_view(self, fixture_server: FixtureServer) -> None:

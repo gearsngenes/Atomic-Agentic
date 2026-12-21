@@ -229,11 +229,6 @@ def _unwrap_annotated(ann: Any) -> tuple[Any, str | None]:
 
 def _validate_schema_name(name: str) -> str:
     """Validate and normalize one parameter name from a string schema."""
-    if not isinstance(name, str):
-        raise TypeError(
-            f"Schema parameter names must be strings, got {type(name)!r}"
-        )
-
     return validate_name(name, "Schema parameter name")
 
 
@@ -256,7 +251,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
     keyword_only_mode = False
     saw_bare_star = False
     saw_varargs = False
-    saw_varkwargs = False
     saw_keyword_only_name_after_bare_star = False
 
     for raw_index, raw_item in enumerate(items):
@@ -265,18 +259,12 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
         if item == "/":
             if saw_slash:
                 raise ValueError("String schema may contain '/' at most once")
-            if keyword_only_mode or saw_varargs or saw_bare_star or saw_varkwargs:
+            if keyword_only_mode or saw_varargs or saw_bare_star:
                 raise ValueError(
                     "'/' marker must appear before keyword-only or variadic markers"
                 )
             if not normalized:
                 raise ValueError("'/' marker requires at least one preceding parameter")
-
-            for spec in normalized:
-                if spec.kind != Param.POSITIONAL_OR_KEYWORD:
-                    raise ValueError(
-                        "'/' marker can only convert prior positional-or-keyword parameters"
-                    )
 
             normalized = [
                 replace(
@@ -295,17 +283,11 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                 raise ValueError(
                     "String schema may contain only one '*' or '*args' marker"
                 )
-            if saw_varkwargs:
-                raise ValueError("'*' marker cannot appear after '**kwargs'")
             saw_bare_star = True
             keyword_only_mode = True
             continue
 
         if item.startswith("**"):
-            if saw_varkwargs:
-                raise ValueError(
-                    "String schema may contain only one '**kwargs' parameter"
-                )
             if raw_index != len(items) - 1:
                 raise ValueError(
                     "'**kwargs' style parameter must be the final schema item"
@@ -320,17 +302,12 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
                     type="Any",
                 )
             )
-            saw_varkwargs = True
             continue
 
         if item.startswith("*"):
             if saw_bare_star or saw_varargs:
                 raise ValueError(
                     "String schema may contain only one '*' or '*args' marker"
-                )
-            if saw_varkwargs:
-                raise ValueError(
-                    "'*args' style parameter cannot appear after '**kwargs'"
                 )
 
             name = _validate_schema_name(item[1:])
@@ -345,9 +322,6 @@ def _param_list_from_strings(items: list[str]) -> list[Param]:
             saw_varargs = True
             keyword_only_mode = True
             continue
-
-        if saw_varkwargs:
-            raise ValueError("No schema items may appear after '**kwargs'")
 
         name = _validate_schema_name(item)
         kind = (
@@ -436,9 +410,6 @@ def _validate_parameter_order(parameters: list[Param]) -> None:
 
     for index, spec in enumerate(parameters):
         kind = spec.kind
-
-        if kind not in _KIND_PRIORITY:
-            raise ValueError(f"Unknown parameter kind: {kind!r} at index {index}")
 
         priority = _KIND_PRIORITY[kind]
         if priority < last_priority:
@@ -667,9 +638,7 @@ def to_parameter_list(
     # None -> empty schema
     # ------------------------------------------------------------------
     if schema is None:
-        normalized: list[Param] = []
-        _validate_parameter_order(normalized)
-        return normalized
+        return []
 
     # ------------------------------------------------------------------
     # TypedDict class -> use field annotations as Param.type
@@ -686,7 +655,6 @@ def to_parameter_list(
                 type=_format_annotation_tuple(base_ann),
                 description=description,
             ))
-        _validate_parameter_order(normalized)
         return normalized
 
     # ------------------------------------------------------------------
@@ -697,9 +665,7 @@ def to_parameter_list(
         items = list(schema)
 
         if not items:
-            normalized = []
-            _validate_parameter_order(normalized)
-            return normalized
+            return []
 
         if all(isinstance(item, str) for item in items):
             normalized = _param_list_from_strings(items)
@@ -765,14 +731,7 @@ def extract_io(
         - Return type as a sorted, deduplicated tuple of type strings
           (``Annotated`` unwrapped), the same shape as ``Param.type``.
 
-    Raises
-    ------
-    TypeError
-        If ``function`` is not callable.
     """
-    if not callable(function):
-        raise TypeError(f"extract_io expects a callable, got {type(function)!r}")
-
     sig = inspect.signature(function)
 
     # Prefer resolved hints; fall back to {} on unresolvable forward references.

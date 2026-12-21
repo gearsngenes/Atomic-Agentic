@@ -120,22 +120,9 @@ class AtomicInvokable(ABC):
         self.__name__ = self._name
         self.description = description
 
-        # Validate parameters
-        if not isinstance(parameters, list):
-            raise TypeError(
-                f"{type(self).__name__}: parameters must be a list[Param], got {type(parameters)!r}"
-            )
-        if not all(isinstance(p, Param) for p in parameters):
-            raise TypeError(
-                f"{type(self).__name__}: all parameters must be Param instances"
-            )
+        # Validate parameters: list of Param, unique names, Python-compatible order
+        _validate_parameter_order(parameters)
 
-        # Validate parameter names are unique and valid
-        param_names = [p.name for p in parameters]
-        if len(param_names) != len(set(param_names)):
-            raise TypeError(
-                f"{type(self).__name__}: duplicate parameter names detected: {param_names}"
-            )
         for p in parameters:
             if p.name == "return_atomic_result_object":
                 raise TypeError(
@@ -150,9 +137,6 @@ class AtomicInvokable(ABC):
                 raise TypeError(
                     f"{type(self).__name__}: parameter at position {i} has mismatched index {p.index}"
                 )
-
-        # Validate parameter ordering (will raise ValueError if invalid)
-        _validate_parameter_order(parameters)
 
         self._parameters: list[Param] = list(parameters)
         self._return_type: tuple[str, ...] = normalize_type_tuple(
@@ -802,12 +786,6 @@ class AtomicInvokable(ABC):
         - VAR_POSITIONAL and VAR_KEYWORD parameters do not receive defaults; absence
         means no additional positional or keyword arguments.
         """
-        if not isinstance(inputs, Mapping):
-            raise TypeError(
-                f"{type(self).__name__}._dict_to_args_kwargs: inputs must be a mapping, "
-                f"got {type(inputs)!r}"
-            )
-
         data = self.filter_inputs(inputs)
         parameters = self.parameters
 
@@ -852,14 +830,7 @@ class AtomicInvokable(ABC):
                 if param.name not in data:
                     continue
 
-                value = data[param.name]
-                if not isinstance(value, (list, tuple)):
-                    raise TypeError(
-                        f"{self.full_name}: VAR_POSITIONAL input {param.name!r} "
-                        f"must be a list or tuple, got {type(value)!r}"
-                    )
-
-                args.extend(value)
+                args.extend(data[param.name])
                 continue
 
             if param.kind == Param.KEYWORD_ONLY:
@@ -876,12 +847,6 @@ class AtomicInvokable(ABC):
                     continue
 
                 value = data[param.name]
-                if not isinstance(value, Mapping):
-                    raise TypeError(
-                        f"{self.full_name}: VAR_KEYWORD input {param.name!r} "
-                        f"must be a mapping, got {type(value)!r}"
-                    )
-
                 overlapping_keys = set(kwargs).intersection(value)
                 if overlapping_keys:
                     raise TypeError(
@@ -892,11 +857,6 @@ class AtomicInvokable(ABC):
 
                 kwargs.update(value)
                 continue
-
-            raise TypeError(
-                f"{self.full_name}: unsupported parameter kind {param.kind!r} "
-                f"for parameter {param.name!r}"
-            )
 
         if missing:
             raise TypeError(

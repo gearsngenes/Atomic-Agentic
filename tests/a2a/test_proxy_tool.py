@@ -131,11 +131,6 @@ class TestPartToDict:
         d = _part_to_dict(part)
         assert d["data"] == {"a": 1}
 
-    def test_wrong_type_raises(self) -> None:
-        with pytest.raises(TypeError):
-            _part_to_dict("not a part")  # type: ignore[arg-type]
-
-
 # --------------------------------------------------------------------------- #
 # Fixture servers
 # --------------------------------------------------------------------------- #

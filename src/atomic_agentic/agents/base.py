@@ -314,11 +314,8 @@ class Agent(AtomicInvokable, ABC):
 
         # Store Agent runtime configuration.
         self._llm_engine: LLMEngine = llm_engine
-        self._record_enabled: bool = record_enabled
-
-        if records_window is not None and (type(records_window) is not int or records_window < 0):
-            raise ValueError("records_window must be an int >= 0 or be 'None'.")
-        self._records_window: Optional[int] = records_window
+        self.record_enabled = record_enabled
+        self.records_window = records_window
 
         self._conversations: dict[str, Conversation] = {
             DEFAULT_CONVERSATION_NAME: self._new_conversation()
@@ -486,7 +483,7 @@ class Agent(AtomicInvokable, ABC):
     @record_enabled.setter
     def record_enabled(self, value: bool) -> None:
         if type(value) is not bool:
-            raise ValueError("record_enabled must be a bool.")
+            raise TypeError("record_enabled must be a bool.")
         self._record_enabled = value
 
     @property
@@ -496,8 +493,10 @@ class Agent(AtomicInvokable, ABC):
 
     @records_window.setter
     def records_window(self, value: Optional[int]) -> None:
-        if value is not None and (type(value) is not int or value < 0):
-            raise ValueError("records_window must be an int >= 0 or be 'None'.")
+        if value is not None and type(value) is not int:
+            raise TypeError("records_window must be an int or None.")
+        if value is not None and value < 0:
+            raise ValueError("records_window must be >= 0.")
         self._records_window = value
 
     @property

@@ -153,6 +153,3 @@ class TestOnMissingArgument:
         with pytest.raises(TypeError):
             slice_response({"a": 1}, {"a": "x"}, "route", "skip")  # type: ignore[misc]
 
-    def test_unknown_value_raises(self):
-        with pytest.raises(ValueError, match="on_missing"):
-            _slice({"a": 1}, {"a": "x"}, on_missing="ignore")

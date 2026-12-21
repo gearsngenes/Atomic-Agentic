@@ -1215,7 +1215,7 @@ class TestAgentValidation:
     def test_record_enabled_setter_rejects_non_bool(self) -> None:
         agent = make_agent()
 
-        with pytest.raises(ValueError, match="record_enabled"):
+        with pytest.raises(TypeError, match="record_enabled"):
             agent.record_enabled = "yes"  # type: ignore[assignment]
 
     def test_records_window_setter_rejects_negative_values(self) -> None:

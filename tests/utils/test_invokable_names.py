@@ -77,7 +77,7 @@ class TestAtomicInvokableDoor:
 
     def test_two_spellings_of_one_parameter_are_duplicates(self):
         params = [_spec(COMP), Param(name=DEC, index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="Any")]
-        with pytest.raises(TypeError, match="duplicate"):
+        with pytest.raises(ValueError, match="Duplicate"):
             _Inv(parameters=params)
 
     def test_to_tool_registers_under_the_composed_name(self):

@@ -340,25 +340,8 @@ class LLMEngine(AtomicInvokable, ABC):
            structured result is returned as parsed).
         """
         result = self._extract_result(response, requested_structured)
-        if not isinstance(result, (str, int, float, bool, list, dict, type(None))):
-            raise TypeError(
-                f"{type(self).__name__}._extract_result must return str, int, "
-                f"float, bool, list, dict, or None; got {type(result)!r}"
-            )
-
         token_usage = self._extract_token_usage(response)
-        if not isinstance(token_usage, TokenUsage):
-            raise TypeError(
-                f"{type(self).__name__}._extract_token_usage must return "
-                f"TokenUsage, got {type(token_usage)!r}."
-            )
-
         model_data = self._get_model_data()
-        if not isinstance(model_data, LLMModelData):
-            raise TypeError(
-                f"{type(self).__name__}._get_model_data must return "
-                f"LLMModelData, got {type(model_data)!r}."
-            )
 
         if isinstance(result, str) and not requested_structured:
             result = result.strip()

@@ -167,12 +167,12 @@ class TestMCPClientHubConstruction:
             MCPClientHub("", mode)  # type: ignore[arg-type]
 
     def test_args_must_be_list_of_strings(self) -> None:
-        with pytest.raises(ValueError, match="args"):
+        with pytest.raises(TypeError, match="args"):
             MCPClientHub(
                 "python", "stdio", args=("server.py",)
             )  # type: ignore[arg-type]
 
-        with pytest.raises(ValueError, match="args"):
+        with pytest.raises(TypeError, match="args"):
             MCPClientHub(
                 "python", "stdio", args=["server.py", 1]
             )  # type: ignore[list-item]
@@ -210,7 +210,7 @@ class TestMCPClientHubConstructionExtras:
 
     @pytest.mark.parametrize("param_name", ["client_kwargs", "session_kwargs"])
     def test_non_mapping_kwargs_raise(self, param_name: str) -> None:
-        with pytest.raises(ValueError, match=f"{param_name} must be a mapping"):
+        with pytest.raises(TypeError, match=f"{param_name} must be a mapping"):
             MCPClientHub(
                 "python", "stdio", **{param_name: "bad"}
             )  # type: ignore[arg-type]
@@ -432,7 +432,7 @@ class TestMCPClientHubOperationsWithoutRealServer:
             FakeSession(), "python", "stdio"
         )
 
-        with pytest.raises(ValueError, match="inputs"):
+        with pytest.raises(TypeError, match="inputs"):
             hub.call_tool("search", ["not", "mapping"])  # type: ignore[arg-type]
 
     @pytest.mark.live_catalog
@@ -612,7 +612,7 @@ class TestMCPClientHubRefresh:
     def test_refresh_client_kwargs_validation_applies(self) -> None:
         hub = MCPClientHub("http://localhost:8000/sse", "sse")
 
-        with pytest.raises(ValueError, match="client_kwargs must be a mapping"):
+        with pytest.raises(TypeError, match="client_kwargs must be a mapping"):
             hub.refresh(client_kwargs="bad")  # type: ignore[arg-type]
 
     def test_refresh_revalidates_streamable_http_collision(self) -> None:
@@ -1250,8 +1250,8 @@ class TestConstructionContract:
         assert MCPClientHub(" http://h/sse ", "sse").location == "http://h/sse"
 
     @pytest.mark.parametrize("bad", [None, 5, ["python"]])
-    def test_non_str_location_raises_value_error(self, bad: Any) -> None:
-        with pytest.raises(ValueError, match="location must be a string"):
+    def test_non_str_location_raises_type_error(self, bad: Any) -> None:
+        with pytest.raises(TypeError, match="location must be a string"):
             MCPClientHub(bad, "stdio")
 
     @pytest.mark.parametrize("mode", ["sse", "streamable_http"])
@@ -1540,7 +1540,7 @@ class TestSecondaryConstructors:
         assert dict(hub.client_kwargs) == {"env": {"B": "2"}}
 
     def test_stdio_non_mapping_client_kwargs_still_raises_init_error(self) -> None:
-        with pytest.raises(ValueError, match="client_kwargs must be a mapping"):
+        with pytest.raises(TypeError, match="client_kwargs must be a mapping"):
             MCPClientHub.stdio("python", env={"A": "1"}, client_kwargs=["x"])  # type: ignore[arg-type]
 
     def test_stdio_env_cwd_reach_stdio_server_parameters(

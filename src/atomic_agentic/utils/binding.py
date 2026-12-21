@@ -94,8 +94,6 @@ def slice_response(
        ``KeyError``/``IndexError`` selector out of the result; ``"raise"`` lets
        it propagate. Any other error propagates. A present ``None`` is bound.
     """
-    if on_missing not in ("skip", "raise"):
-        raise ValueError(f"on_missing must be 'skip' or 'raise'; got {on_missing!r}.")
     if isinstance(binding, str):
         return {binding: response}
     if not binding:

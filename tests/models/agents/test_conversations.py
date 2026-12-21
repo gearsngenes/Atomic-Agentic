@@ -40,7 +40,7 @@ class TestConversationContextConstruction:
         assert conv.context["x"].value is var.value
 
     def test_rejects_bad_context(self) -> None:
-        with pytest.raises(ValueError, match="Mapping"):
+        with pytest.raises(TypeError, match="Mapping"):
             Conversation(context=[])  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="ContextVariable"):
             Conversation(context={"x": 1})  # type: ignore[dict-item]

@@ -104,9 +104,6 @@ def _part_to_dict(part: Part) -> dict[str, Any]:
     unset ones as None. raw content always comes back as a base64 str, never
     bare bytes, so the output stays uniformly JSON-safe.
     """
-    if not isinstance(part, Part):
-        raise TypeError(f"_part_to_dict: expected a Part, got {type(part)!r}")
-
     present = [
         key for key, field in (
             (PART_TEXT_KEY, "text"),

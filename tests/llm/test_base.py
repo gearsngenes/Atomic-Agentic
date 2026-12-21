@@ -145,7 +145,7 @@ class TestLLMEngineMessagesAndInvoke:
         # A set is outside the JSON-shaped result types.
         engine = FakeLLMEngine(responses=[{1, 2, 3}])
 
-        with pytest.raises(TypeError, match="must return str"):
+        with pytest.raises(TypeError, match="result must be a str"):
             engine.invoke({"messages": [{"role": "user", "content": "Hello"}]})
 
     def test_provider_error_surfaces_unwrapped_from_invoke(self) -> None:

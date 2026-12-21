@@ -242,7 +242,7 @@ def _build_mcp_tool_metadata(raw_tool: mcp_types.Tool) -> Dict[str, Any]:
                         description=description,
                         default=meta_schema.get("default"),
                     )
-            except (TypeError, ValueError) as exc:
+            except ValueError as exc:
                 raise ValueError(
                     f"MCP tool {raw_tool.name!r}: parameter {raw_name!r} is not a usable "
                     f"parameter name: {exc}"

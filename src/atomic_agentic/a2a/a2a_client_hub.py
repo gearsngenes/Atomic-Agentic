@@ -142,7 +142,7 @@ class A2AClientHub:
            connect/resolve/close cycle resolves only the agent card.
         """
         if not isinstance(location, str):
-            raise ValueError("location must be a string.")
+            raise TypeError("location must be a string.")
         resolved_location = location.strip()
         if not resolved_location:
             raise ValueError("location must be a non-empty string.")
@@ -162,9 +162,9 @@ class A2AClientHub:
             timeout_seconds, "timeout_seconds"
         )
         self._client_kwargs: dict[str, Any] | None = self._normalize_client_kwargs(client_kwargs)
-        if relative_card_path is not None and (
-            not isinstance(relative_card_path, str) or not relative_card_path.strip()
-        ):
+        if relative_card_path is not None and not isinstance(relative_card_path, str):
+            raise TypeError("relative_card_path must be a string when provided.")
+        if relative_card_path is not None and not relative_card_path.strip():
             raise ValueError("relative_card_path must be a non-empty string when provided.")
         self._relative_card_path: str | None = relative_card_path
         self._location: str = resolved_location
@@ -328,7 +328,7 @@ class A2AClientHub:
         if value is None:
             return None
         if not isinstance(value, Mapping):
-            raise ValueError("client_kwargs must be a mapping when provided.")
+            raise TypeError("client_kwargs must be a mapping when provided.")
         for key in ("headers", "timeout"):
             if key in value:
                 raise ValueError(

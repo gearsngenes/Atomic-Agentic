@@ -12,7 +12,7 @@ def test_a2a_hub_rejects_bad_timeout(bad) -> None:
 
 @pytest.mark.parametrize("bad", ["", "  ", 5])
 def test_a2a_hub_rejects_bad_relative_card_path(bad) -> None:
-    with pytest.raises(ValueError, match="relative_card_path"):
+    with pytest.raises(ValueError if isinstance(bad, str) else TypeError, match="relative_card_path"):
         A2AClientHub("http://localhost:1", "JSONRPC", relative_card_path=bad)
 
 

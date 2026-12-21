@@ -103,11 +103,11 @@ class Conversation:
         # Shape-only validation -- element-type checking of each record is
         # AgentRecord's own construction's job, not this container's.
         if not isinstance(self.records, list):
-            raise ValueError(
+            raise TypeError(
                 f"Conversation.records must be a list, got {type(self.records)!r}."
             )
         if not isinstance(self.context, Mapping):
-            raise ValueError(
+            raise TypeError(
                 f"Conversation.context must be a Mapping, got {type(self.context)!r}."
             )
         for key, variable in self.context.items():

@@ -251,9 +251,6 @@ def run_coro_sync(awaitable: Awaitable[T], loop: asyncio.AbstractEventLoop | Non
     if error_box:
         raise error_box[0]
 
-    if not result_box:
-        raise RuntimeError("Awaitable completed without producing a result.")
-
     return result_box[0]
 
 
