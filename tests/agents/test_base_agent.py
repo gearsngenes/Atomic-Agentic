@@ -1212,6 +1212,14 @@ class TestAgentValidation:
 
         assert result.result == "ECHO: Write about pytest in a strict tone.!"
 
+    def test_constructor_validates_records_window_and_record_enabled_via_setters(self) -> None:
+        with pytest.raises(TypeError, match="records_window"):
+            make_agent(records_window="3")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="records_window"):
+            make_agent(records_window=-1)
+        with pytest.raises(TypeError, match="record_enabled"):
+            make_agent(record_enabled="yes")  # type: ignore[arg-type]
+
     def test_record_enabled_setter_rejects_non_bool(self) -> None:
         agent = make_agent()
 
