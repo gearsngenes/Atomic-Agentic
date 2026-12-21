@@ -7,7 +7,6 @@ import asyncio
 
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.constants.prompts import DEFAULT_INSTRUCTIONS
-from atomic_agentic.exceptions import AgentError
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
@@ -361,7 +360,7 @@ class TestBasicAgentSchemaComposition:
                 Param(name="x", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")
             ],
         )
-        with pytest.raises(AgentError):
+        with pytest.raises(ValueError):
             make_basic_agent(instructions=config, pre_invoke=custom_pre)
 
 
@@ -545,7 +544,7 @@ class TestBasicAgentResponseSchema:
             agent.response_schema = {"type": "object"}  # type: ignore[misc]
 
     def test_rejects_non_mapping_non_none(self) -> None:
-        with pytest.raises(AgentError, match="response_schema"):
+        with pytest.raises(TypeError, match="response_schema"):
             make_basic_agent(response_schema="not a dict")  # type: ignore[arg-type]
 
     def test_act_forwards_schema_into_output_structure(self) -> None:

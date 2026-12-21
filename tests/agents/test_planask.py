@@ -30,7 +30,6 @@ from atomic_agentic.constants.prompts import (
     REPLY_DIRECTIVE,
     THINKING_INSTRUCTIONS_PRECEDENCE,
 )
-from atomic_agentic.exceptions import AgentError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.thoughts import QAThought
 from atomic_agentic.models.parameters import OptionalParam, Param
@@ -365,7 +364,7 @@ class TestSupplier:
                 name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="str",
             )],
         )
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_planask_agent(instructions=strict_role, questions=colliding)
 
 

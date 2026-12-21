@@ -6,7 +6,6 @@ from typing import Annotated, Any, Literal, Optional, TypedDict
 
 import pytest
 
-from atomic_agentic.exceptions import SchemaError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import OptionalParam, ParameterReport, Param
 from atomic_agentic.utils.parameters import (
@@ -215,7 +214,7 @@ class TestParameterOrderValidation:
             make_param("x", 1),
         ]
 
-        with pytest.raises(SchemaError, match="Duplicate"):
+        with pytest.raises(ValueError, match="Duplicate"):
             _validate_parameter_order(parameters)
 
     def test_param_rejects_unknown_parameter_kind(self) -> None:
@@ -233,7 +232,7 @@ class TestParameterOrderValidation:
             make_param("x", 1, Param.POSITIONAL_OR_KEYWORD),
         ]
 
-        with pytest.raises(SchemaError, match="Invalid parameter order"):
+        with pytest.raises(ValueError, match="Invalid parameter order"):
             _validate_parameter_order(parameters)
 
     def test_rejects_multiple_varargs(self) -> None:
@@ -242,7 +241,7 @@ class TestParameterOrderValidation:
             make_param("more_args", 1, Param.VAR_POSITIONAL),
         ]
 
-        with pytest.raises(SchemaError, match="Only one VAR_POSITIONAL"):
+        with pytest.raises(ValueError, match="Only one VAR_POSITIONAL"):
             _validate_parameter_order(parameters)
 
     def test_rejects_multiple_varkwargs(self) -> None:
@@ -251,7 +250,7 @@ class TestParameterOrderValidation:
             make_param("more_extras", 1, Param.VAR_KEYWORD),
         ]
 
-        with pytest.raises(SchemaError, match="Only one VAR_KEYWORD"):
+        with pytest.raises(ValueError, match="Only one VAR_KEYWORD"):
             _validate_parameter_order(parameters)
 
     def test_rejects_varargs_with_default(self) -> None:
@@ -259,7 +258,7 @@ class TestParameterOrderValidation:
             make_param("args", 0, Param.VAR_POSITIONAL, default=()),
         ]
 
-        with pytest.raises(SchemaError, match="cannot have a default"):
+        with pytest.raises(ValueError, match="cannot have a default"):
             _validate_parameter_order(parameters)
 
     def test_rejects_varkwargs_with_default(self) -> None:
@@ -267,7 +266,7 @@ class TestParameterOrderValidation:
             make_param("extras", 0, Param.VAR_KEYWORD, default={}),
         ]
 
-        with pytest.raises(SchemaError, match="cannot have a default"):
+        with pytest.raises(ValueError, match="cannot have a default"):
             _validate_parameter_order(parameters)
 
     def test_rejects_required_positional_after_defaulted_positional(self) -> None:
@@ -276,7 +275,7 @@ class TestParameterOrderValidation:
             make_param("y", 1),
         ]
 
-        with pytest.raises(SchemaError, match="cannot follow"):
+        with pytest.raises(ValueError, match="cannot follow"):
             _validate_parameter_order(parameters)
 
     def test_allows_required_keyword_only_after_defaulted_keyword_only(self) -> None:
@@ -328,15 +327,15 @@ class TestToParameterList:
         assert parameters[1] is not original[1]
 
     def test_rejects_unsupported_schema_type(self) -> None:
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             to_parameter_list(123)  # type: ignore[arg-type]
 
     def test_rejects_mixed_sequence_types(self) -> None:
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             to_parameter_list(["x", make_param("y", 1)])  # type: ignore[list-item]
 
     def test_rejects_sequence_of_non_strings_and_non_params(self) -> None:
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             to_parameter_list([1, 2, 3])  # type: ignore[list-item]
 
 
@@ -421,7 +420,7 @@ class TestToParameterListStringGrammar:
         ],
     )
     def test_invalid_marker_sequences_raise_schema_error(self, schema: list[str]) -> None:
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             to_parameter_list(schema)
 
     @pytest.mark.parametrize(
@@ -437,7 +436,7 @@ class TestToParameterListStringGrammar:
         ],
     )
     def test_invalid_string_names_raise_schema_error(self, schema: list[str]) -> None:
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             to_parameter_list(schema)
 
 
@@ -1036,11 +1035,11 @@ class TestInsertByCategory:
 
         assert [p.name for p in result] == ["existing", "new"]
 
-    def test_duplicate_name_raises_schema_error(self) -> None:
+    def test_duplicate_name_raises_value_error(self) -> None:
         composed = [make_param("x", 0, Param.KEYWORD_ONLY)]
         items = [make_param("x", 0, Param.KEYWORD_ONLY)]
 
-        with pytest.raises(SchemaError, match="Duplicate"):
+        with pytest.raises(ValueError, match="Duplicate"):
             insert_by_category(composed, items)
 
 
@@ -1239,33 +1238,27 @@ class TestBuildParameterReports:
         assert isinstance(reports[0], ParameterReport)
 
 
-class _DummyReconciliationError(Exception):
-    """Distinct exception class, deliberately not Agent/Workflow-shaped --
-    proves error_cls is actually threaded through apply_parameter_reports
-    rather than hardcoded to one caller's exception type."""
-
-
 class TestApplyParameterReports:
-    def test_empty_witness_raises_error_cls(self) -> None:
+    def test_empty_witness_raises_value_error(self) -> None:
         spec_a = make_param("x", 0, type_="int")
         spec_b = make_param("x", 0, type_="str")
         report = build_parameter_report("x", [spec_a, spec_b])
         assert report.witness_types == frozenset()
 
-        with pytest.raises(_DummyReconciliationError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             apply_parameter_reports(
-                [report], ("a", "b"), error_cls=_DummyReconciliationError, stacklevel=1
+                [report], ("a", "b"), stacklevel=1
             )
 
-    def test_kind_incompatible_raises_error_cls(self) -> None:
+    def test_kind_incompatible_raises_value_error(self) -> None:
         spec_a = make_param("x", 0, Param.VAR_POSITIONAL, type_="Any")
         spec_b = make_param("x", 0, Param.VAR_KEYWORD, type_="Any")
         report = build_parameter_report("x", [spec_a, spec_b])
         assert report.kind_compatible is False
 
-        with pytest.raises(_DummyReconciliationError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             apply_parameter_reports(
-                [report], ("a", "b"), error_cls=_DummyReconciliationError, stacklevel=1
+                [report], ("a", "b"), stacklevel=1
             )
 
     def test_all_identical_reports_construct_without_warning(self) -> None:
@@ -1277,7 +1270,7 @@ class TestApplyParameterReports:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             constructed = apply_parameter_reports(
-                [report], ("a", "b"), error_cls=_DummyReconciliationError, stacklevel=1
+                [report], ("a", "b"), stacklevel=1
             )
 
         assert caught == []
@@ -1301,7 +1294,7 @@ class TestApplyParameterReports:
 
         with pytest.warns(UserWarning) as record:
             constructed = apply_parameter_reports(
-                reports, ("source_a", "source_b"), error_cls=_DummyReconciliationError, stacklevel=1
+                reports, ("source_a", "source_b"), stacklevel=1
             )
 
         # Exactly one grouped warning, not one per non-identical name.
@@ -1315,7 +1308,7 @@ class TestApplyParameterReports:
         report = build_parameter_report("x", [spec_a, spec_b])
 
         def call_site() -> None:
-            apply_parameter_reports([report], ("a", "b"), error_cls=_DummyReconciliationError, stacklevel=2)
+            apply_parameter_reports([report], ("a", "b"), stacklevel=2)
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -1378,12 +1371,12 @@ class TestUnicodeSchemaNames:
     def test_string_schema_normalizes_a_decomposed_name(self) -> None:
         assert to_parameter_list([_DEC])[0].name == _COMP
 
-    def test_string_schema_keyword_name_raises_schema_error(self) -> None:
-        with pytest.raises(SchemaError, match="keyword"):
+    def test_string_schema_keyword_name_raises_value_error(self) -> None:
+        with pytest.raises(ValueError, match="keyword"):
             to_parameter_list(["class"])
 
-    def test_padded_name_inside_a_variadic_token_raises_schema_error(self) -> None:
-        with pytest.raises(SchemaError):
+    def test_padded_name_inside_a_variadic_token_raises_value_error(self) -> None:
+        with pytest.raises(ValueError):
             to_parameter_list(["* args"])
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             to_parameter_list(["** kwargs"])

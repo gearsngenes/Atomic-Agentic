@@ -6,7 +6,6 @@ import pytest
 
 from atomic_agentic.agents.statement_gates import make_attr_gate, make_builtin_gate
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
-from atomic_agentic.exceptions import ToolRegistrationError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
@@ -634,12 +633,12 @@ class TestToolNameAndContextChecks:
 
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS])
     def test_framework_names_are_rejected_as_tool_names(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError, match="reserved for the framework"):
+        with pytest.raises(ValueError, match="reserved for the framework"):
             check_script_tool_name(name)
 
     @pytest.mark.parametrize("name", ["len", "open", "input", "ValueError", "__import__"])
     def test_real_builtins_are_rejected_as_tool_names(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError, match="real Python builtin"):
+        with pytest.raises(ValueError, match="real Python builtin"):
             check_script_tool_name(name)
 
     def test_context_clashes_name_only_tool_ids(self) -> None:
@@ -667,7 +666,7 @@ class TestToolNameAndContextChecks:
         assert is_script_reserved_name("_SUB_3")
 
     def test_a_sub_prefixed_tool_name_is_rejected(self) -> None:
-        with pytest.raises(ToolRegistrationError, match="_SUB_"):
+        with pytest.raises(ValueError, match="_SUB_"):
             check_script_tool_name("_SUB_x")
 
 

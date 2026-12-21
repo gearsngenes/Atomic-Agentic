@@ -6,7 +6,6 @@ from typing import Any, Callable, Mapping, Optional
 
 from ..constants.prompts import DEFAULT_INSTRUCTIONS, DEFAULT_PRE_INVOKE
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..exceptions import AgentError
 from ..llm.base import LLMEngine
 from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import AgentTask
@@ -73,7 +72,7 @@ class BasicAgent(Agent):
         # Agent.__init__ builds the default conversation through
         # _new_conversation(), which reads it.
         if response_schema is not None and not isinstance(response_schema, Mapping):
-            raise AgentError(
+            raise TypeError(
                 f"{type(self).__name__}.response_schema must be a dict/Mapping "
                 f"or None, got {type(response_schema).__name__}."
             )

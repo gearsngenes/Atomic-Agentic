@@ -7,7 +7,6 @@ import asyncio
 import pytest
 
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.exceptions import SchemaError
 from atomic_agentic.models.parameters import OptionalParam, Param
 
 POK = Param.POSITIONAL_OR_KEYWORD
@@ -190,7 +189,7 @@ class TestConstructionErrors:
     def test_defaulted_entry_before_required_raises(self) -> None:
         spec = OptionalParam(name="a", index=0, kind=POK, type="str", default="x")
 
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError):
             make("{a} {b}", parameters=[spec, "b"])
 
     def test_invalid_name_raises(self) -> None:

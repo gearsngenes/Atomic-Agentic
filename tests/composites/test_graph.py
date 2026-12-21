@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.composites import Graph, Pipeline
+from atomic_agentic.exceptions import TraversalLimitError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult
 from atomic_agentic.tools.base import Tool
@@ -442,12 +443,14 @@ class TestDepthCap:
             "a",
             max_traversal_depth=2,
         )
-        with pytest.raises(RuntimeError, match="max_traversal_depth=2"):
+        with pytest.raises(TraversalLimitError, match="max_traversal_depth=2") as excinfo:
             graph.invoke({})
+        assert excinfo.value.limit == 2
+        assert excinfo.value.pending == ("c",)
 
     def test_self_loop_without_exit_raises(self) -> None:
         graph = build({"a": echo}, [("a", "a")], "a", max_traversal_depth=3)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(TraversalLimitError):
             graph.invoke({})
 
 

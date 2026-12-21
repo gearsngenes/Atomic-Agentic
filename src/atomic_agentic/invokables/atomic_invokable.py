@@ -151,7 +151,7 @@ class AtomicInvokable(ABC):
                     f"{type(self).__name__}: parameter at position {i} has mismatched index {p.index}"
                 )
 
-        # Validate parameter ordering (will raise SchemaError if invalid)
+        # Validate parameter ordering (will raise ValueError if invalid)
         _validate_parameter_order(parameters)
 
         self._parameters: list[Param] = list(parameters)
@@ -286,7 +286,7 @@ class AtomicInvokable(ABC):
         a ``None`` value sets a real ``None`` default.
 
         Raises ``TypeError`` for a non-mapping, ``ValueError`` for unknown or
-        variadic names, and ``SchemaError`` if the result breaks parameter ordering.
+        variadic names, and ``ValueError`` if the result breaks parameter ordering.
         """
         if not isinstance(defaults, Mapping):
             raise TypeError(
@@ -316,7 +316,7 @@ class AtomicInvokable(ABC):
             spec.with_default(defaults[spec.name]) if spec.name in defaults else spec
             for spec in self._parameters
         ]
-        _validate_parameter_order(updated)  # SchemaError propagates; self unchanged
+        _validate_parameter_order(updated)  # ValueError propagates; self unchanged
         self._parameters = updated  # the only mutation, one rebind
 
     def remove_defaults(self, names: Iterable[str]) -> None:
@@ -371,7 +371,7 @@ class AtomicInvokable(ABC):
             spec.without_default() if spec.name in names else spec
             for spec in self._parameters
         ]
-        _validate_parameter_order(updated)  # SchemaError propagates; self unchanged
+        _validate_parameter_order(updated)  # ValueError propagates; self unchanged
         self._parameters = updated  # the only mutation, one rebind
 
     # ---------------------------------------------------------------- #

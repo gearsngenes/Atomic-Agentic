@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from atomic_agentic.composites import Graph
+from atomic_agentic.exceptions import TraversalLimitError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.adapters import to_tool
 
@@ -175,7 +176,7 @@ class TestLoops:
             return "work"
 
         graph = Graph("g", "d", {"work": work}, [("work", never)], "work", max_traversal_depth=6)
-        with pytest.raises(RuntimeError, match="max_traversal_depth"):
+        with pytest.raises(TraversalLimitError, match="max_traversal_depth"):
             graph.invoke({})
 
     def test_loop_exits_to_a_following_node(self) -> None:

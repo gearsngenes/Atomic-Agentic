@@ -10,7 +10,6 @@ from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
-from atomic_agentic.exceptions import AgentInvocationError
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.utils.script import parse_first_statement
@@ -70,13 +69,13 @@ class TestSeedTask:
     def test_a_context_name_that_is_a_registered_tool_id_is_rejected(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
-        with pytest.raises(AgentInvocationError, match="add"):
+        with pytest.raises(ValueError, match="add"):
             _new_task(agent)
 
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
-        with pytest.raises(AgentInvocationError, match=r"\['add'\] are also registered tool ids"):
+        with pytest.raises(ValueError, match=r"\['add'\] are also registered tool ids"):
             _new_task(agent)
 
     @pytest.mark.parametrize(
@@ -85,7 +84,7 @@ class TestSeedTask:
     def test_a_reserved_context_name_is_rejected(self, name: str) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
-        with pytest.raises(AgentInvocationError, match="are reserved"):
+        with pytest.raises(ValueError, match="are reserved"):
             _new_task(agent)
 
     @pytest.mark.parametrize("name", ["_hidden", "__random_name__"])

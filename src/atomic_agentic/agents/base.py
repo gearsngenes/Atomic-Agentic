@@ -15,10 +15,6 @@ from dataclasses import replace
 from uuid import uuid4
 import logging
 
-from ..exceptions import (
-    AgentError,
-    AgentInvocationError,
-)
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
 from ..llm.base import LLMEngine
@@ -105,7 +101,7 @@ class Agent(AtomicInvokable, ABC):
     The sources are reconciled together via one N-way compatibility report
     (``utils.parameters.build_parameter_reports``) rather than a pairwise
     fold: a name with no shared compatible type, or an incompatible kind,
-    across the sources that declare it raises ``AgentError``; a
+    across the sources that declare it raises ``ValueError``; a
     compatible-but-not-identical overlap warns once per construction call,
     grouped across every such name — not one warning per name. The
     highest-priority declaring source (``pre_invoke`` > ``post_invoke`` >
@@ -144,7 +140,7 @@ class Agent(AtomicInvokable, ABC):
     ---------
     At most one ``*args`` parameter and one ``**kwargs`` parameter across
     ``pre_invoke``, ``post_invoke`` and the parameter sources (any source may
-    own either); a second of a kind raises ``AgentError``. The owner of
+    own either); a second of a kind raises ``ValueError``. The owner of
     ``**kwargs`` makes the agent's signature accept undeclared keywords and
     receives every input it does not name itself (including keys other slots
     declare); ``context_map`` can name a key of that payload. The ``*args``
@@ -263,7 +259,7 @@ class Agent(AtomicInvokable, ABC):
                     continue
                 if p.kind in owners:
                     shown = "*args" if p.kind == Param.VAR_POSITIONAL else "**kwargs"
-                    raise AgentError(
+                    raise ValueError(
                         f"Agent.{label} parameter {p.name!r} is a {shown} parameter, "
                         f"but Agent.{owners[p.kind][0]} already declares "
                         f"{owners[p.kind][1]!r}; an agent accepts at most one of each. "
@@ -286,7 +282,7 @@ class Agent(AtomicInvokable, ABC):
         )
         not_post = bound_post - {p.name for p in post_params}
         if not_post:
-            raise AgentError(
+            raise ValueError(
                 f"response_to_post destinations {sorted(not_post)} are not post_invoke "
                 "parameters (or there is no post_invoke)."
             )
@@ -306,7 +302,7 @@ class Agent(AtomicInvokable, ABC):
         labels = ["pre_invoke", "post_invoke", *(src.name for src in sources)]
         reports = build_parameter_reports(report_sources)
         constructed = apply_parameter_reports(
-            reports, tuple(labels), error_cls=AgentError, stacklevel=4
+            reports, tuple(labels), stacklevel=4
         )
         agent_parameters = insert_by_category([], constructed)
 
@@ -384,21 +380,18 @@ class Agent(AtomicInvokable, ABC):
         1. ``None`` raises (pass an empty collection for no binding).
         2. The shape rules (str / iterable of names / mapping, empty,
            duplicates) are ``normalize_binding``'s; its ``TypeError``/``ValueError``
-           surface here as ``AgentError``.
+           propagate.
         3. Each destination must be a valid, non-keyword Python identifier,
            stored NFKC-normalized and never stripped, and must not start with
            ``TASK_RESULT_PREFIX``; two spellings of one destination are a
            duplicate.
         """
         if value is None:
-            raise AgentError(
+            raise TypeError(
                 f"{route} must not be None; pass an empty collection for no binding."
             )
 
-        try:
-            binding = normalize_binding(value, label=route)
-        except (TypeError, ValueError) as exc:
-            raise AgentError(str(exc)) from exc
+        binding = normalize_binding(value, label=route)
 
         if binding == {}:
             return binding
@@ -406,17 +399,14 @@ class Agent(AtomicInvokable, ABC):
         names = [binding] if isinstance(binding, str) else list(binding.values())
         checked: list[str] = []
         for n in names:
-            try:
-                checked.append(validate_name(n, f"{route} destination"))
-            except (TypeError, ValueError) as exc:
-                raise AgentError(str(exc)) from exc
+            checked.append(validate_name(n, f"{route} destination"))
             if is_reserved_name(checked[-1]):
-                raise AgentError(
+                raise ValueError(
                     f"{route} destination {n!r} is reserved (a "
                     f"{TASK_RESULT_PREFIX!r} name)."
                 )
         if len(set(checked)) != len(checked):  # two spellings of one name
-            raise AgentError(f"{route} has duplicate destinations.")
+            raise ValueError(f"{route} has duplicate destinations.")
         if isinstance(binding, str):
             return checked[0]
         return dict(zip(binding, checked))
@@ -427,7 +417,7 @@ class Agent(AtomicInvokable, ABC):
 
         1. A ``Mapping`` is ``{source: destination}``; any other iterable
            except ``str``/``bytes`` is a collection of names (each maps to
-           itself, sorted when unordered); anything else raises ``AgentError``.
+           itself, sorted when unordered); anything else raises ``TypeError`` or ``ValueError``.
         2. Each destination is a valid, non-keyword identifier stored
            NFKC-normalized, not a ``task_result_i`` name and not ``__result__``.
         3. A ``str`` source is validated and stored the same way; any other
@@ -445,26 +435,23 @@ class Agent(AtomicInvokable, ABC):
                 names.sort()
             pairs = [(n, n) for n in names]
         else:
-            raise AgentError(
+            raise TypeError(
                 "context_map must be None, a collection of names, or a "
                 f"{{source: destination}} mapping; got {type(value).__name__}."
             )
         normalized: dict[Any, str] = {}
         for source, destination in pairs:
-            try:
-                dest = validate_name(destination, "context_map destination")
-                if isinstance(source, str):
-                    source = validate_name(source, "context_map source")
-                hash(source)
-            except (TypeError, ValueError) as exc:
-                raise AgentError(str(exc)) from exc
+            dest = validate_name(destination, "context_map destination")
+            if isinstance(source, str):
+                source = validate_name(source, "context_map source")
+            hash(source)
             if is_reserved_name(dest) or dest == SCRIPT_RESULT_NAME:
-                raise AgentError(
+                raise ValueError(
                     f"context_map destination {destination!r} is reserved "
                     f"(a {TASK_RESULT_PREFIX!r} name or {SCRIPT_RESULT_NAME!r})."
                 )
             if source in normalized:
-                raise AgentError(f"context_map has duplicate source {source!r}.")
+                raise ValueError(f"context_map has duplicate source {source!r}.")
             normalized[source] = dest
         return normalized
 
@@ -587,7 +574,7 @@ class Agent(AtomicInvokable, ABC):
         history must still alternate user and assistant.
         """
         if not isinstance(turn, AgentRecord):
-            raise AgentInvocationError(
+            raise TypeError(
                 f"render_turn expected AgentRecord, got {type(turn)!r}"
             )
 
@@ -911,18 +898,12 @@ class Agent(AtomicInvokable, ABC):
         The response is sliced with ``slice_response`` (skipping missing
         selectors), so a bad response shape raises before anything runs. A
         ``str``/``bytes``/``bytearray`` response with selectors raises
-        ``AgentInvocationError``; any other ``TypeError`` propagates.
+        ``TypeError``.
         """
         response = task.generated_response
-        try:
-            post_bound = slice_response(
-                response, self._response_to_post, label="response_to_post", on_missing="skip"
-            )
-        except TypeError as exc:
-            if isinstance(response, (str, bytes, bytearray)):
-                raise AgentInvocationError(str(exc)) from exc
-            raise
-        return post_bound
+        return slice_response(
+            response, self._response_to_post, label="response_to_post", on_missing="skip"
+        )
     @staticmethod
     def _write_context(
         task: AgentTask, bound: Mapping[str, Any], *, create: bool = False
@@ -1139,14 +1120,14 @@ class Agent(AtomicInvokable, ABC):
 
         ``conversation_id=None`` resolves to the active conversation; any
         other id matches any NFKC-equivalent spelling. An unknown key raises
-        ``AgentInvocationError``.
+        ``KeyError``.
         """
         if conversation_id is None:
             key = self._active_conversation
         else:
             key = normalize_name_key(conversation_id)
         if key not in self._conversations:
-            raise AgentInvocationError(f"get_conversation: unknown conversation {key!r}.")
+            raise KeyError(f"get_conversation: unknown conversation {key!r}.")
         return self._conversations[key]
 
     def import_conversation(self, conversation: Conversation, *, name: str) -> None:
@@ -1177,10 +1158,10 @@ class Agent(AtomicInvokable, ABC):
         self._conversations[name] = conversation
 
     def switch_conversation(self, key: str) -> None:
-        """Switch the active conversation (any NFKC-equivalent spelling of ``key``). Unknown key raises ``AgentInvocationError``."""
+        """Switch the active conversation (any NFKC-equivalent spelling of ``key``). Unknown key raises ``KeyError``."""
         key = normalize_name_key(key)
         if key not in self._conversations:
-            raise AgentInvocationError(
+            raise KeyError(
                 f"switch_conversation: unknown conversation {key!r}."
             )
         self._active_conversation = key
@@ -1194,11 +1175,11 @@ class Agent(AtomicInvokable, ABC):
         ``_new_conversation()`` under that key, leaves the active key
         unchanged and returns the prior one. Any other key is refused while it is the active
         conversation (switch first); otherwise it is popped and returned. An
-        unknown key raises ``AgentInvocationError``.
+        unknown key raises ``KeyError``.
         """
         key = normalize_name_key(key)
         if key not in self._conversations:
-            raise AgentInvocationError(
+            raise KeyError(
                 f"remove_conversation: unknown conversation {key!r}."
             )
         if key == DEFAULT_CONVERSATION_NAME:
@@ -1206,7 +1187,7 @@ class Agent(AtomicInvokable, ABC):
             self._conversations[key] = self._new_conversation()
             return old
         if key == self._active_conversation:
-            raise AgentInvocationError(
+            raise ValueError(
                 f"remove_conversation: cannot remove the active "
                 f"conversation {key!r}; switch first."
             )

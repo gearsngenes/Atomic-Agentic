@@ -12,7 +12,6 @@ import pytest
 
 from atomic_agentic.agents import CodeActAgent, PlanActAgent
 from atomic_agentic.exceptions import (
-    AgentInvocationError,
     RegenerationBudgetError,
     RewriteBudgetError,
     ScriptTimeoutError,
@@ -121,7 +120,7 @@ class TestSurface:
     def test_an_unusable_context_name_raises_before_any_model_call(self, name: str) -> None:
         agent = make("__result__ = 1", context_map={"prompt": name})
 
-        with pytest.raises(AgentInvocationError):
+        with pytest.raises(ValueError):
             agent.invoke({"prompt": "go"})
         assert agent.llm_engine.sent == []
 

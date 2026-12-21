@@ -19,7 +19,6 @@ from atomic_agentic.constants.sandbox import (
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
-from atomic_agentic.exceptions import ToolRegistrationError
 from atomic_agentic.tools import Tool
 
 from .conftest import add, multiply
@@ -45,12 +44,12 @@ class TestConstruction:
         assert list(box) == ["add", "plus"]
 
     def test_a_duplicate_name_in_the_seed_batch_raises(self) -> None:
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             Sandbox([add, add])
 
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
     def test_a_name_a_statement_could_never_reach_raises_at_seed(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError):
+        with pytest.raises(ValueError):
             Sandbox([_tool(name)])
 
     def test_attr_call_is_a_legal_tool_name_now(self) -> None:
@@ -67,7 +66,7 @@ class TestConstruction:
 
     @pytest.mark.parametrize("name", ["__attr__", "open", "input"])
     def test_a_framework_or_builtin_name_raises_at_seed(self, name: str) -> None:
-        with pytest.raises(ToolRegistrationError):
+        with pytest.raises(ValueError):
             Sandbox([_tool(name)])
 
     def test_a_parameter_named_state_builds(self) -> None:
@@ -103,7 +102,7 @@ class TestRegistration:
     def test_a_duplicate_raises_by_default(self) -> None:
         box = Sandbox([add])
 
-        with pytest.raises(ToolRegistrationError, match="already registered"):
+        with pytest.raises(ValueError, match="already registered"):
             box.register_tool(add)
 
     def test_skip_keeps_the_original_and_reports_false(self) -> None:
@@ -121,12 +120,12 @@ class TestRegistration:
         assert box["add"] is replacement
 
     def test_an_unknown_policy_raises(self) -> None:
-        with pytest.raises(ToolRegistrationError, match="name_collision_policy"):
+        with pytest.raises(ValueError, match="name_collision_policy"):
             Sandbox().register_tool(add, name_collision_policy="merge")  # type: ignore[arg-type]
 
     def test_a_duplicate_inside_one_batch_raises_whatever_the_policy(self) -> None:
         for policy in ("raise", "skip", "replace"):
-            with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+            with pytest.raises(ValueError, match="duplicate tool name"):
                 Sandbox().register_tools([add, add], name_collision_policy=policy)  # type: ignore[arg-type]
 
     def test_skip_reports_false_when_any_item_collides_and_registers_the_rest(self) -> None:
@@ -138,7 +137,7 @@ class TestRegistration:
     def test_a_failing_batch_changes_nothing(self) -> None:
         box = Sandbox([add])
 
-        with pytest.raises(ToolRegistrationError):
+        with pytest.raises(ValueError):
             box.register_tools([multiply, _tool("len")])
         assert list(box) == ["add"]
 

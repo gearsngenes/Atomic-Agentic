@@ -16,7 +16,6 @@ from atomic_agentic.constants.prompts import (
     DEFAULT_THINKING_INSTRUCTIONS,
     STOP_EARLY_PROMPT_SECTION,
 )
-from atomic_agentic.exceptions import AgentError, AgentInvocationError
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.records import ThinkingAgentRecord
 from atomic_agentic.models.agents.tasks import ScratchpadTask
@@ -101,19 +100,19 @@ class TestConstruction:
 
     @pytest.mark.parametrize("bad", [-1, True, "2", 1.5, None])
     def test_invalid_thinking_rounds_raises(self, bad: Any) -> None:
-        with pytest.raises(AgentError, match="thinking_rounds"):
+        with pytest.raises(ValueError if isinstance(bad, int) and not isinstance(bad, bool) else TypeError, match="thinking_rounds"):
             make_agent(thinking_rounds=bad)
 
     @pytest.mark.parametrize("bad", [1, 0, "yes", None])
     def test_non_bool_stop_early_raises(self, bad: Any) -> None:
-        with pytest.raises(AgentError, match="stop_early"):
+        with pytest.raises(TypeError, match="stop_early"):
             make_agent(stop_early=bad)
 
     @pytest.mark.parametrize("bad", [-1, True, "2", 1.5, None])
     def test_setting_invalid_thinking_rounds_raises_and_keeps_the_value(self, bad: Any) -> None:
         agent = make_agent(thinking_rounds=2)
 
-        with pytest.raises(AgentError, match="thinking_rounds"):
+        with pytest.raises(ValueError if isinstance(bad, int) and not isinstance(bad, bool) else TypeError, match="thinking_rounds"):
             agent.thinking_rounds = bad
 
         assert agent.thinking_rounds == 2
@@ -148,7 +147,7 @@ class TestConstruction:
         assert result.thoughts_produced == 2
 
     def test_response_schema_rejects_non_mapping(self) -> None:
-        with pytest.raises(AgentError, match="response_schema"):
+        with pytest.raises(TypeError, match="response_schema"):
             make_agent(response_schema="not a dict")  # type: ignore[arg-type]
 
     def test_thinking_instructions_rejects_bad_type(self) -> None:
@@ -361,16 +360,16 @@ class TestStopEarly:
         {"thought": 5, "more_thinking_required": False},
         {"thought": "t", "more_thinking_required": "false"},
     ])
-    def test_a_malformed_reply_raises_invocation_error(self, bad: Any) -> None:
+    def test_a_malformed_reply_raises_value_error(self, bad: Any) -> None:
         agent = make_agent([bad], thinking_rounds=2, stop_early=True)
 
-        with pytest.raises(AgentInvocationError, match="more_thinking_required"):
+        with pytest.raises(ValueError, match="more_thinking_required"):
             agent.invoke({"prompt": "hi"})
 
     def test_a_malformed_reply_raises_on_the_async_path_too(self) -> None:
         agent = make_agent([{"thought": "t"}], thinking_rounds=2, stop_early=True)
 
-        with pytest.raises(AgentInvocationError, match="more_thinking_required"):
+        with pytest.raises(ValueError, match="more_thinking_required"):
             asyncio.run(agent.async_invoke({"prompt": "hi"}))
 
     def test_string_thoughts_are_stripped(self) -> None:
@@ -556,7 +555,7 @@ class TestPlaceholders:
             parameters=[Param(name="persona", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int")],
         )
 
-        with pytest.raises(AgentError, match="no compatible reconciliation"):
+        with pytest.raises(ValueError, match="no compatible reconciliation"):
             make_agent(instructions=role, thinking_instructions=thinking)
 
     def test_a_placeholder_equal_to_a_pre_invoke_parameter(self) -> None:

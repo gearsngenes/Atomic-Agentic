@@ -13,11 +13,7 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
-from atomic_agentic.exceptions import (
-    AgentError,
-    RegenerationBudgetError,
-    ToolRegistrationError,
-)
+from atomic_agentic.exceptions import RegenerationBudgetError
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
@@ -363,7 +359,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
-        with pytest.raises(ToolRegistrationError, match="already registered"):
+        with pytest.raises(ValueError, match="already registered"):
             agent.sandbox.register_tool(add)
 
     def test_register_duplicate_skip_returns_false_and_keeps_original(self) -> None:
@@ -393,7 +389,7 @@ class TestToolRegistration:
     def test_register_invalid_collision_policy_raises(self) -> None:
         agent = make_stub_tool_agent()
 
-        with pytest.raises(ToolRegistrationError, match="name_collision_policy"):
+        with pytest.raises(ValueError, match="name_collision_policy"):
             agent.sandbox.register_tool(add, name_collision_policy="bogus")  # type: ignore[arg-type]
 
     def test_register_unsupported_type_raises_naturally(self) -> None:
@@ -446,7 +442,7 @@ class TestToolRegistration:
     @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
     def test_names_a_statement_could_never_reach_are_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolRegistrationError):
+        with pytest.raises(ValueError):
             agent.sandbox.register_tool(Tool(function=add, name=name, description="Adds."))
         assert name not in agent.sandbox
 
@@ -469,7 +465,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent(sandbox=[add, multiply])
         assert list(agent.sandbox) == ["add", "multiply"]
 
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             make_stub_tool_agent(sandbox=[add, add])
 
     def test_sandbox_property_is_the_agents_registry(self) -> None:
@@ -520,7 +516,7 @@ class TestToolRegistration:
 
     def test_register_tools_intra_batch_duplicate_raises(self) -> None:
         agent = make_stub_tool_agent()
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             agent.sandbox.register_tools([add, add])
 
     @pytest.mark.parametrize("policy", ["raise", "skip", "replace"])
@@ -528,7 +524,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent()
         hubs = [FakeA2AClientHub(), FakeA2AClientHub()]
 
-        with pytest.raises(ToolRegistrationError, match="duplicate tool name"):
+        with pytest.raises(ValueError, match="duplicate tool name"):
             agent.sandbox.register_tools(hubs, name_collision_policy=policy)  # type: ignore[arg-type]
 
     def test_register_tools_skip_mode_excludes_existing_from_outcome(self) -> None:
@@ -565,7 +561,7 @@ class TestToolRegistration:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
-        with pytest.raises(ToolRegistrationError, match="already registered"):
+        with pytest.raises(ValueError, match="already registered"):
             agent.sandbox.register_tools([add])
 
 
@@ -1035,7 +1031,7 @@ class TestTaskResultEntries:
         assert "secret-value" not in block
 
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
-        with pytest.raises(AgentError, match="Python keyword"):
+        with pytest.raises(ValueError, match="Python keyword"):
             make_stub_tool_agent(context_map={"prompt": "class"})
 
     def test_the_context_frame_opens_with_the_tool_agent_preamble(self) -> None:

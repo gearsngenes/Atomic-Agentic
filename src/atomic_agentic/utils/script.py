@@ -17,7 +17,6 @@ from ..constants.agents import (
     TASK_RESULT_PREFIX,
 )
 from ..constants.prompts import SANDBOX_REFUSAL
-from ..exceptions import ToolRegistrationError
 from ..models.agents.statement_models import Statement, Step
 from .agents import (
     evaluate_expr,
@@ -619,24 +618,24 @@ def dispatch_inputs(
 
 
 def check_script_tool_name(name: str) -> None:
-    """Raise ``ToolRegistrationError`` for a tool name script source cannot
+    """Raise ``ValueError`` for a tool name script source cannot
     reach: a framework name (``RESERVED_SCRIPT_NAMES``), a ``_SUB_``-prefixed
     name (the parser's scratch names) or a real Python builtin, approved for
     the sandbox or not. Keywords never arrive here; the invokable name door
     rejects them."""
     if name in RESERVED_SCRIPT_NAMES:
-        raise ToolRegistrationError(
+        raise ValueError(
             f"tool name {name!r} is reserved for the framework's own names "
             "and cannot be used as a registered tool name."
         )
     if name.startswith(SUB_NAME_PREFIX):
-        raise ToolRegistrationError(
+        raise ValueError(
             f"tool name {name!r} starts with {SUB_NAME_PREFIX!r}: names with "
             "that prefix are the parser's scratch names and cannot be used as "
             "a registered tool name."
         )
     if name in PY_BUILTIN_NAMES:
-        raise ToolRegistrationError(
+        raise ValueError(
             f"tool name {name!r} collides with a real Python builtin "
             "of the same name, approved or not -- a script could never "
             "reach a tool with this name. Build the tool with a different "

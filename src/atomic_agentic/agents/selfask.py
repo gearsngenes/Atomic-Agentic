@@ -29,7 +29,6 @@ from ..constants.prompts import (
     SELF_ASK_STOP_EARLY_SECTION,
     THINKING_INSTRUCTIONS_PRECEDENCE,
 )
-from ..exceptions import AgentError, AgentInvocationError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..models.agents.records import LLMRecord
@@ -111,7 +110,7 @@ class SelfAskAgent(ThinkingAgent):
         """
         # 1. Validate construction knobs (thinking_rounds through its setter).
         if type(stop_early) is not bool:
-            raise AgentError(
+            raise TypeError(
                 f"{type(self).__name__}.stop_early must be a bool, got "
                 f"{type(stop_early).__name__}."
             )
@@ -168,10 +167,14 @@ class SelfAskAgent(ThinkingAgent):
 
     @thinking_rounds.setter
     def thinking_rounds(self, value: int) -> None:
-        if type(value) is not int or value < 0:
-            raise AgentError(
-                f"{type(self).__name__}.thinking_rounds must be a concrete int "
-                f">= 0, got {value!r}."
+        if type(value) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.thinking_rounds must be an int, "
+                f"got {type(value).__name__}."
+            )
+        if value < 0:
+            raise ValueError(
+                f"{type(self).__name__}.thinking_rounds must be >= 0, got {value!r}."
             )
         self._thinking_rounds = value
 
@@ -238,18 +241,18 @@ class SelfAskAgent(ThinkingAgent):
         Validates before touching the task, so a bad reply leaves it unchanged.
 
         1. ``reply`` must be a ``Mapping`` with a ``str`` ``response``, else
-           ``AgentInvocationError``; a blank response is kept
+           ``ValueError``; a blank response is kept
         2. last round: any ``followup`` is ignored, the next question is ``""``
         3. other rounds: ``followup`` is read; under ``stop_early`` ``None`` is
-           ``""``; it must then be a ``str`` (``AgentInvocationError`` otherwise),
+           ``""``; it must then be a ``str`` (``ValueError`` otherwise),
            stripped; without ``stop_early`` it must also be non-blank
-           (``AgentInvocationError``); under ``stop_early`` blank ends thinking
+           (``ValueError``); under ``stop_early`` blank ends thinking
         4. append ``QAThought(question, response.strip())``; set
            ``task.next_question`` to the followup (``""`` when thinking ends)
         """
         # 1. The answer.
         if not isinstance(reply, Mapping) or not isinstance(reply.get("response"), str):
-            raise AgentInvocationError(
+            raise ValueError(
                 f"{self.full_name}: a self-ask thinking reply must be an object with "
                 f"a string 'response', got {reply!r}."
             )
@@ -262,7 +265,7 @@ class SelfAskAgent(ThinkingAgent):
                 followup = ""
             if not isinstance(followup, str) or (not self._stop_early and not followup.strip()):
                 expected = "a string or null" if self._stop_early else "a non-blank string"
-                raise AgentInvocationError(
+                raise ValueError(
                     f"{self.full_name}: a self-ask thinking reply's 'followup' must be "
                     f"{expected} before the last round, got {followup!r}."
                 )

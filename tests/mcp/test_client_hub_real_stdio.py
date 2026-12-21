@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from atomic_agentic.exceptions import ToolRegistrationError
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 
 from ..agents.conftest import make_stub_tool_agent
@@ -120,7 +119,7 @@ class TestRealHubRegistrationNaming:
         hub_b = MCPClientHub(sys.executable, "stdio", args=[_FIXTURE_SERVER])
         try:
             agent = make_stub_tool_agent()
-            with pytest.raises(ToolRegistrationError):
+            with pytest.raises(ValueError):
                 agent.sandbox.register_tools([hub_a, hub_b])
         finally:
             hub_a.close()

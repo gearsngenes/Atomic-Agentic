@@ -44,7 +44,7 @@ from .base import Agent
 from ..models.agents.records import AgentRecord
 from ..models.agents.context import WorkingVariable
 from ..models.agents.tasks import AgentTask, ToolAgentTask
-from ..exceptions import AgentInvocationError, RegenerationBudgetError
+from ..exceptions import RegenerationBudgetError
 from ..constants.agents import TASK_RESULT_PREFIX
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
@@ -477,7 +477,7 @@ class ToolAgent(Agent, ABC):
            ``record`` never writes them back.
         3. RULE: no context name is also a registered tool id, and none is a
            framework name, a Python builtin or a ``_SUB_`` name. Either raises
-           ``AgentInvocationError`` before any model call.
+           ``ValueError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
@@ -492,14 +492,14 @@ class ToolAgent(Agent, ABC):
             )
         clashes = script_context_clashes(task.context, self._sandbox)
         if clashes:
-            raise AgentInvocationError(
+            raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {clashes!r} are also registered tool ids. "
                 "Rename or forget the variable, or rename the tool with to_tool."
             )
         reserved = script_reserved_context_names(task.context)
         if reserved:
-            raise AgentInvocationError(
+            raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {reserved!r} are reserved (a framework name, "
                 "a Python builtin or a `_SUB_` name). Rename or forget the "

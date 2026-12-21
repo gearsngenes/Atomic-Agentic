@@ -22,7 +22,6 @@ from ..constants.prompts import (
     STOP_EARLY_PROMPT_SECTION,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..exceptions import AgentError, AgentInvocationError
 from ..llm.base import LLMEngine
 from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import ScratchpadTask
@@ -104,7 +103,7 @@ class ScratchpadAgent(ThinkingAgent):
         """
         # 1. Validate construction knobs (thinking_rounds through its setter).
         if type(stop_early) is not bool:
-            raise AgentError(
+            raise TypeError(
                 f"{type(self).__name__}.stop_early must be a bool, got "
                 f"{type(stop_early).__name__}."
             )
@@ -147,10 +146,14 @@ class ScratchpadAgent(ThinkingAgent):
 
     @thinking_rounds.setter
     def thinking_rounds(self, value: int) -> None:
-        if type(value) is not int or value < 0:
-            raise AgentError(
-                f"{type(self).__name__}.thinking_rounds must be a concrete int "
-                f">= 0, got {value!r}."
+        if type(value) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.thinking_rounds must be an int, "
+                f"got {type(value).__name__}."
+            )
+        if value < 0:
+            raise ValueError(
+                f"{type(self).__name__}.thinking_rounds must be >= 0, got {value!r}."
             )
         self._thinking_rounds = value
 
@@ -173,7 +176,7 @@ class ScratchpadAgent(ThinkingAgent):
         1. render, call the engine, record the call; the output structure is
            ``None`` (free text), or the ``stop_early`` wrapper
         2. under ``stop_early``, check the reply is ``{thought: str,
-           more_thinking_required: bool}`` (``AgentInvocationError`` if not),
+           more_thinking_required: bool}`` (``ValueError`` if not),
            unwrap it and set ``task.more_thinking_required``
         3. append the stripped thought
         """
@@ -194,7 +197,7 @@ class ScratchpadAgent(ThinkingAgent):
                 and isinstance(thought.get("thought"), str)
                 and isinstance(thought.get("more_thinking_required"), bool)
             ):
-                raise AgentInvocationError(
+                raise ValueError(
                     f"{self.full_name}: a stop_early thinking reply must be an object "
                     "with a string 'thought' and a boolean 'more_thinking_required', "
                     f"got {thought!r}."
@@ -222,7 +225,7 @@ class ScratchpadAgent(ThinkingAgent):
                 and isinstance(thought.get("thought"), str)
                 and isinstance(thought.get("more_thinking_required"), bool)
             ):
-                raise AgentInvocationError(
+                raise ValueError(
                     f"{self.full_name}: a stop_early thinking reply must be an object "
                     "with a string 'thought' and a boolean 'more_thinking_required', "
                     f"got {thought!r}."
