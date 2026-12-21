@@ -25,7 +25,7 @@ class MCPProxyTool(Tool):
 
     Built from an `MCPClientHub` and the remote tool's name; the tool's
     metadata is read from the hub's stored catalog (`hub.get_tool(name)`, which
-    raises `MCPToolError` for an unknown name) with no checks of its own and no
+    raises `KeyError` for an unknown name) with no checks of its own and no
     network call. The Tool's own
     name is `<hub.name>_<name>` (the raw name when the hub is unnamed); the raw
     remote name is kept as `remote_name` and is what calls use. The description

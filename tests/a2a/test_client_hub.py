@@ -50,7 +50,7 @@ from atomic_agentic.constants.a2a_sdk import (
     TRANSPORT_JSON_RPC,
     TRANSPORT_REST,
 )
-from atomic_agentic.exceptions import A2AProxyError
+from a2a.client.errors import A2AClientTimeoutError, AgentCardResolutionError
 from atomic_agentic.models.a2a_sdk import A2ASendResult, A2AtomicSkillMetadata
 from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop_background_loop
 
@@ -272,11 +272,11 @@ class TestConstruction:
         with pytest.raises(ValueError, match="transport_mode"):
             A2AClientHub(fixture_server.http_url, "bogus", persistent=True)
 
-    def test_unreachable_location_raises_a2a_proxy_error(self) -> None:
-        with pytest.raises(A2AProxyError):
+    def test_unreachable_location_raises_the_sdk_error(self) -> None:
+        with pytest.raises(AgentCardResolutionError):
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, persistent=True)
 
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(AgentCardResolutionError):
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC)
 
     def test_async_create_parity(self, fixture_server: FixtureServer) -> None:
@@ -325,7 +325,7 @@ class TestSendPartsResult:
     def test_auth_required_still_raises(self, fixture_server: FixtureServer) -> None:
         hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, False)
         try:
-            with pytest.raises(A2AProxyError, match="unsupported state"):
+            with pytest.raises(RuntimeError, match="unsupported state"):
                 hub.send_parts([new_data_part({"trigger": "auth"})])
         finally:
             hub.close()
@@ -511,7 +511,7 @@ class TestRefresh:
             # outside this reproduction of a real transport failure.
             hub._location = "http://127.0.0.1:1"
             try:
-                with pytest.raises(A2AProxyError):
+                with pytest.raises(AgentCardResolutionError):
                     hub.refresh(headers={"X-Broken": "1"})
             finally:
                 hub._location = original_location
@@ -677,7 +677,7 @@ class TestAtomicSkillDetection:
             hub._atomic_skills = {"add": sentinel}  # type: ignore[dict-item]
 
             assert hub.get_skill("add") is sentinel
-            with pytest.raises(A2AProxyError, match="'nope'") as excinfo:
+            with pytest.raises(KeyError, match="'nope'") as excinfo:
                 hub.get_skill("nope")
             assert "['add']" in str(excinfo.value)
         finally:
@@ -696,17 +696,17 @@ class TestAtomicSkillDetection:
 
 
 class TestFailureModes:
-    def test_server_side_task_failure_raises_a2a_proxy_error(
+    def test_server_side_task_failure_raises_runtime_error(
         self, fixture_server: FixtureServer, persistent: bool
     ) -> None:
         hub = _make_hub(fixture_server, TRANSPORT_JSON_RPC, persistent)
         try:
-            with pytest.raises(A2AProxyError):
+            with pytest.raises(RuntimeError, match="TASK_STATE_FAILED"):
                 hub.send_parts([new_data_part({"trigger": "fail"})])
         finally:
             hub.close()
 
-    def test_timeout_raises_a2a_proxy_error(self, fixture_server: FixtureServer) -> None:
+    def test_timeout_raises_the_sdk_timeout_error(self, fixture_server: FixtureServer) -> None:
         # Deterministic, not a clock race: the server sleeps 2s on this
         # trigger (see _EchoAgentExecutor), so a 0.5s client timeout is
         # guaranteed to be exceeded regardless of machine speed/load --
@@ -717,7 +717,7 @@ class TestFailureModes:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             hub._timeout_seconds = 0.5
-            with pytest.raises(A2AProxyError):
+            with pytest.raises(A2AClientTimeoutError):
                 hub.send_parts([new_data_part({"trigger": "slow"})])
         finally:
             hub._timeout_seconds = 600
@@ -1187,7 +1187,7 @@ class TestAtexit:
         monkeypatch.setattr(a2a_client_hub_module.atexit, "register", registered.append)
 
         hub = A2AClientHub.__new__(A2AClientHub)
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(AgentCardResolutionError):
             hub.__init__("http://127.0.0.1:1", TRANSPORT_JSON_RPC, persistent=True)
 
         assert hub._bg_loop is None
@@ -1243,7 +1243,7 @@ class TestLeakFixes:
         monkeypatch.setattr(a2a_client_hub_module.httpx, "AsyncClient", RecordingAsyncClient)
         monkeypatch.setattr(a2a_client_hub_module, "create_client", failing_create_client)
 
-        with pytest.raises(A2AProxyError, match="create boom"):
+        with pytest.raises(ValueError, match="create boom"):
             run_coro_sync(hub._connect(None, 5.0, None))
         assert [c.aclose_calls for c in created] == [1]
 
@@ -1411,12 +1411,12 @@ class TestConstructionLeak:
 
     def test_connect_failure_has_no_client_to_close(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def failing_connect(self: A2AClientHub, *args: Any, **kwargs: Any) -> Any:
-            raise A2AProxyError("connect boom")
+            raise ConnectionError("connect boom")
 
         monkeypatch.setattr(A2AClientHub, "_connect", failing_connect)
 
         hub = A2AClientHub.__new__(A2AClientHub)
-        with pytest.raises(A2AProxyError, match="connect boom"):
+        with pytest.raises(ConnectionError, match="connect boom"):
             hub.__init__("http://127.0.0.1:1", TRANSPORT_JSON_RPC, persistent=True)
 
         assert hub._bg_loop is None

@@ -6,7 +6,6 @@ from typing import Any, Mapping
 import pytest
 
 from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
-from atomic_agentic.exceptions import A2AProxyError, MCPToolError
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import OptionalParam, Param
@@ -467,7 +466,7 @@ class TestToToolAtomicInvokableWrapping:
 
 class TestToToolMCPClientHub:
     def test_mcp_client_hub_without_name_raises_hub_not_found(self) -> None:
-        with pytest.raises(MCPToolError, match="not found"):
+        with pytest.raises(KeyError, match="not found"):
             to_tool(FakeMCPClientHub())
 
     def test_mcp_client_hub_becomes_mcp_proxy_tool(self) -> None:
@@ -494,15 +493,15 @@ class TestToToolMCPClientHub:
         assert tool.description == "Local search."
 
     def test_unknown_name_raises(self) -> None:
-        with pytest.raises(MCPToolError):
+        with pytest.raises(KeyError):
             to_tool(FakeMCPClientHub(), name="nonexistent")
 
     def test_untrimmed_name_raises_showing_what_was_typed(self) -> None:
-        with pytest.raises(MCPToolError, match=r"' search '"):
+        with pytest.raises(KeyError, match=r"' search '"):
             to_tool(FakeMCPClientHub(), name=" search ")
 
     def test_blank_name_raises(self) -> None:
-        with pytest.raises(MCPToolError):
+        with pytest.raises(KeyError):
             to_tool(FakeMCPClientHub(), name="")
 
     def test_mcp_proxy_tool_invokes_fake_hub(self) -> None:
@@ -540,17 +539,17 @@ class TestToToolA2AClientHub:
 
     @pytest.mark.parametrize("blank", ["", "   "])
     def test_name_blank_raises_a2a_proxy_error(self, blank: str) -> None:
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(KeyError):
             to_tool(FakeA2AClientHub(), name=blank)
 
     def test_name_is_not_stripped(self) -> None:
-        with pytest.raises(A2AProxyError):
+        with pytest.raises(KeyError):
             to_tool(FakeA2AClientHub(), name=" add ")
 
     def test_unknown_skill_raises_a2a_proxy_error(self) -> None:
         hub = FakeA2AClientHub()
 
-        with pytest.raises(A2AProxyError, match="not found"):
+        with pytest.raises(KeyError, match="not found"):
             to_tool(hub, name="does_not_exist")
 
     def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
@@ -753,7 +752,7 @@ class TestToToolsRemoteExpansion:
         )
         hub = MCPClientHub("python", "stdio")
 
-        with pytest.raises(MCPToolError, match="nonexistent"):
+        with pytest.raises(KeyError, match="nonexistent"):
             to_tool(hub, "nonexistent")
 
     def test_to_tools_mixed_sources_preserves_expanded_order(self) -> None:

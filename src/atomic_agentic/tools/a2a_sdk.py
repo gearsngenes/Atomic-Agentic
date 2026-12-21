@@ -47,7 +47,7 @@ class A2AProxyTool(Tool):
     catalog, but an existing proxy keeps the signature it was built with, so
     rebuild proxies (via ``to_tool``/``to_tools``) after a refresh. Skill
     metadata is read from the hub's cached skills
-    via ``client_hub.get_skill(name)``, which raises ``A2AProxyError`` for an
+    via ``client_hub.get_skill(name)``, which raises ``KeyError`` for an
     unknown name; the proxy adds no checks of its own.
     """
 

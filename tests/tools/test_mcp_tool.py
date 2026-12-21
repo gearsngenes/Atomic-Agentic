@@ -5,7 +5,6 @@ from typing import Any, Mapping
 
 import pytest
 
-from atomic_agentic.exceptions import MCPToolError
 from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
@@ -152,7 +151,7 @@ class TestMCPProxyToolConstruction:
         assert tool.description == "MCP proxy tool 'search'"
 
     def test_blank_remote_name_raises_hub_not_found(self) -> None:
-        with pytest.raises(MCPToolError, match="not found"):
+        with pytest.raises(KeyError, match="not found"):
             make_tool(remote_name="   ")
 
     def test_constructor_takes_only_hub_and_name(self) -> None:
@@ -166,7 +165,7 @@ class TestMCPProxyToolConstruction:
     def test_missing_remote_tool_raises(self) -> None:
         hub = FakeMCPClientHub(tools={})
 
-        with pytest.raises(MCPToolError, match="not found"):
+        with pytest.raises(KeyError, match="not found"):
             make_tool(hub=hub)
 
 
@@ -583,11 +582,11 @@ class TestNaming:
         assert hub.calls[0][0] == "search"
 
     def test_unknown_name_raises(self) -> None:
-        with pytest.raises(MCPToolError, match="missing"):
+        with pytest.raises(KeyError, match="missing"):
             make_tool(remote_name="missing")
 
     def test_blank_name_raises(self) -> None:
-        with pytest.raises(MCPToolError):
+        with pytest.raises(KeyError):
             make_tool(remote_name="  ")
 
     def test_description_remote_fallback_and_setter(self) -> None:

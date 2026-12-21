@@ -40,10 +40,10 @@ def to_tool(
 
     3) If ``component`` is an ``MCPClientHub`` or ``A2AClientHub``:
        - MCP: ``name`` selects the remote tool from the hub's stored catalog;
-         a missing, blank or unknown name raises the hub's ``MCPToolError``
+         a missing, blank or unknown name raises the hub's ``KeyError``
          showing what was given;
        - A2A: a given ``name`` selects skill mode (bound to that skill; an
-         unknown or blank one raises the hub's ``A2AProxyError``); only
+         unknown or blank one raises the hub's ``KeyError``); only
          ``None`` selects generic mode;
        - construct and return the proxy; ``description``, when given,
          replaces the remote description through the proxy's setter.

@@ -35,7 +35,7 @@ VALID_TRANSPORT_MODES: tuple[str, ...] = (
 # - a2a/a2a_client_hub.py: send_parts/async_send_parts's terminal-failure check
 #
 # The TaskState values a remote task can end in that A2AClientHub treats as
-# unrecoverable failures (raises A2AProxyError). Kept here, not as a
+# unrecoverable failures (raises RuntimeError). Kept here, not as a
 # module-local constant inside a2a_client_hub.py, since it describes a2a-sdk's
 # own TaskState semantics -- a domain constant, not implementation-private
 # state.

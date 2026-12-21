@@ -23,7 +23,6 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.exceptions import A2AProxyError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AProxyToolResult
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
@@ -315,7 +314,7 @@ class TestSkillMode:
     def test_unknown_skill_raises(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            with pytest.raises(A2AProxyError, match="not found"):
+            with pytest.raises(KeyError, match="not found"):
                 A2AProxyTool(hub, "does_not_exist")
         finally:
             hub.close()
@@ -340,11 +339,11 @@ class TestSkillMode:
         finally:
             hub.close()
 
-    def test_a_remote_failure_surfaces_as_the_hubs_own_error(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_a_remote_failure_surfaces_with_the_remote_message(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             tool = A2AProxyTool(hub, "boom")
-            with pytest.raises(A2AProxyError):
+            with pytest.raises(RuntimeError, match="TASK_STATE_FAILED"):
                 tool.invoke({})
         finally:
             hub.close()

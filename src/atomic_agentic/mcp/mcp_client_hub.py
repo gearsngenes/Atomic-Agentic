@@ -24,7 +24,6 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 from ..constants.core import HeaderValue, T
-from ..exceptions import MCPConnectionError, MCPToolError
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
@@ -659,7 +658,7 @@ class MCPClientHub:
                 read_stream, write_stream, _ = transport
                 return read_stream, write_stream
 
-        raise MCPConnectionError(
+        raise RuntimeError(
             f"Unexpected transport stream shape for {self.transport_mode}: {type(transport)!r}"
         )
 
@@ -736,20 +735,12 @@ class MCPClientHub:
             await session.initialize()
             return stack, session
 
-        except (MCPConnectionError, MCPToolError):
+        except BaseException:
             # AsyncExitStack's manual/unscoped form does not auto-unwind
             # already-entered contexts when a later enter_async_context call
-            # raises -- unwind explicitly before propagating.
-            await stack.aclose()
-            raise
-        except Exception as exc:
-            await stack.aclose()
-            raise MCPConnectionError(
-                f"Failed to establish MCP session ({self.transport_mode}): {exc}"
-            ) from exc
-        except BaseException:
-            # Cancellation must not orphan an already-entered transport
-            # (e.g. a stdio subprocess).
+            # raises, and cancellation must not orphan an already-entered
+            # transport (e.g. a stdio subprocess) -- unwind explicitly, then
+            # let the original exception propagate.
             await stack.aclose()
             raise
 
@@ -812,7 +803,7 @@ class MCPClientHub:
         (session, close_event, task): the caller commits `session` as the
         live one, and holds onto close_event/task to signal and await a
         later close (see close()/_do_close() and _do_refresh()). On
-        failure, raises the already-typed MCPConnectionError directly --
+        failure, re-raises the connect exception directly --
         the task has already returned by that point, nothing further to
         signal or await.
         """
@@ -842,11 +833,7 @@ class MCPClientHub:
         used, and closed within this one call (non-persistent mode, or a
         persistent hub after close()).
 
-        A typed MCPConnectionError/MCPToolError raised by operation is
-        already meaningful and passes through unwrapped; any other
-        exception is wrapped as MCPConnectionError -- a blanket safety net
-        around every operation, even though _list_tools_op/_call_tool_op
-        already wrap their specific failure points too.
+        An exception raised by operation propagates unchanged.
         """
         if self._session is not None:
             return await self._run_operation(operation, self._session)
@@ -864,14 +851,7 @@ class MCPClientHub:
         operation: Callable[[ClientSession], Awaitable[T]],
         session: ClientSession,
     ) -> T:
-        try:
-            return await operation(session)
-        except (MCPConnectionError, MCPToolError):
-            raise
-        except Exception as exc:
-            raise MCPConnectionError(
-                f"Failed MCP operation ({self.transport_mode}): {exc}"
-            ) from exc
+        return await operation(session)
 
     def close(self) -> None:
         """
@@ -945,16 +925,13 @@ class MCPClientHub:
             raw: dict[str, Any] = {}
             cursor: str | None = None
             while True:
-                try:
-                    tools_result = await (
-                        session.list_tools()
-                        if cursor is None
-                        else session.list_tools(
-                            params=types.PaginatedRequestParams(cursor=cursor)
-                        )
+                tools_result = await (
+                    session.list_tools()
+                    if cursor is None
+                    else session.list_tools(
+                        params=types.PaginatedRequestParams(cursor=cursor)
                     )
-                except Exception as exc:
-                    raise MCPConnectionError(f"Failed to list MCP tools: {exc}") from exc
+                )
 
                 raw_tools = getattr(tools_result, "tools", tools_result)
                 if raw_tools is not None:
@@ -986,16 +963,10 @@ class MCPClientHub:
             raise ValueError("inputs must be a mapping.")
 
         async def _op(session: ClientSession) -> Dict[str, Any]:
-            try:
-                raw_result = await session.call_tool(
-                    resolved_remote_name,
-                    arguments=dict(inputs),
-                )
-            except Exception as exc:
-                raise MCPToolError(
-                    f"Failed to call MCP tool '{resolved_remote_name}': {exc}"
-                ) from exc
-
+            raw_result = await session.call_tool(
+                resolved_remote_name,
+                arguments=dict(inputs),
+            )
             return _normalize_mcp_call_result(raw_result)
 
         return _op
@@ -1007,10 +978,10 @@ class MCPClientHub:
 
     def get_tool(self, name: str) -> Dict[str, Any]:
         """A deep copy of the stored metadata for one remote tool (editing it
-        never changes the hub); raises MCPToolError naming the tool when it
+        never changes the hub); raises KeyError naming the tool when it
         is not in the catalog."""
         if name not in self._tools:
-            raise MCPToolError(
+            raise KeyError(
                 f"MCPClientHub: remote tool {name!r} not found; "
                 f"available: {sorted(self._tools)!r}."
             )

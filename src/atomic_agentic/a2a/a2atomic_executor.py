@@ -229,13 +229,13 @@ class A2AtomicExecutor(AgentExecutor):
         # cancel() below a real await point to interrupt.
         try:
             result = (await invokable.async_invoke(inputs)).result
+            response_part = new_data_part({ATOMIC_RESULT_KEY: result})
         except Exception as exc:
             await updater.failed(
                 updater.new_agent_message([new_text_part(f"{type(exc).__name__}: {exc}")])
             )
             return
 
-        response_part = new_data_part({ATOMIC_RESULT_KEY: result})
         await updater.add_artifact([response_part])
         await updater.complete()
 
