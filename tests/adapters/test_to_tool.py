@@ -538,7 +538,7 @@ class TestToToolA2AClientHub:
         assert tool.name == "send_parts"
 
     @pytest.mark.parametrize("blank", ["", "   "])
-    def test_name_blank_raises_a2a_proxy_error(self, blank: str) -> None:
+    def test_name_blank_raises_key_error(self, blank: str) -> None:
         with pytest.raises(KeyError):
             to_tool(FakeA2AClientHub(), name=blank)
 
@@ -546,7 +546,7 @@ class TestToToolA2AClientHub:
         with pytest.raises(KeyError):
             to_tool(FakeA2AClientHub(), name=" add ")
 
-    def test_unknown_skill_raises_a2a_proxy_error(self) -> None:
+    def test_unknown_skill_raises_key_error(self) -> None:
         hub = FakeA2AClientHub()
 
         with pytest.raises(KeyError, match="not found"):
@@ -744,7 +744,7 @@ class TestToToolsRemoteExpansion:
         assert [tool.remote_name for tool in tools] == ["search", "summarize"]
         assert single.description == "Local search."
 
-    def test_to_tool_on_real_hub_unknown_name_raises_mcp_tool_error(
+    def test_to_tool_on_real_hub_unknown_name_raises_key_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(

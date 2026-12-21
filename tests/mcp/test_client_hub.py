@@ -320,7 +320,6 @@ class TestMCPClientHubHeaders:
     @pytest.mark.parametrize(
         ("headers", "match"),
         [
-            ("bad", "headers must be a mapping"),
             ({1: "ok"}, "header names must be strings"),
             ({"bad": None}, "must not be None"),
             ({"bad": {"nested": "value"}}, "must not be a mapping"),
@@ -567,7 +566,7 @@ class TestMCPClientHubRefresh:
     def test_refresh_header_validation_applies(self) -> None:
         hub = MCPClientHub("http://localhost:8000/sse", "sse")
 
-        with pytest.raises(ValueError, match="headers must be a mapping"):
+        with pytest.raises(TypeError, match="headers must be a mapping"):
             hub.refresh(headers="bad")  # type: ignore[arg-type]
 
     def test_refresh_client_kwargs_alone_updates_only_client_kwargs(self) -> None:

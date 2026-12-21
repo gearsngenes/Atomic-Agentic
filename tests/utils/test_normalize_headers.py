@@ -34,10 +34,13 @@ class TestNormalizeHeaders:
         with pytest.raises(TypeError):
             headers["Authorization"] = "changed"  # type: ignore[index]
 
+    def test_non_mapping_headers_raise_type_error(self) -> None:
+        with pytest.raises(TypeError, match="headers must be a mapping"):
+            normalize_headers("bad")  # type: ignore[arg-type]
+
     @pytest.mark.parametrize(
         ("headers", "match"),
         [
-            ("bad", "headers must be a mapping"),
             ({1: "ok"}, "header names must be strings"),
             ({"bad": None}, "must not be None"),
             ({"bad": {"nested": "value"}}, "must not be a mapping"),

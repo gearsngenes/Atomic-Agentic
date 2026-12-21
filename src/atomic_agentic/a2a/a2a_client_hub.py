@@ -765,7 +765,9 @@ class A2AClientHub:
         any other state raises RuntimeError. 8. Close the connection if it
         was opened just for this call.
         """
-        if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)) or not parts:
+        if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)):
+            raise TypeError("parts must be a sequence of a2a-sdk Part objects.")
+        if not parts:
             raise ValueError("parts must be a non-empty sequence of a2a-sdk Part objects.")
         if not all(isinstance(part, Part) for part in parts):
             raise TypeError("every item in parts must be an a2a-sdk Part instance.")

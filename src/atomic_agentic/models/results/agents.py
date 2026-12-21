@@ -42,7 +42,11 @@ class ToolUsageRecord:
                 "ToolUsageRecord.tool_name must be a non-empty str, "
                 f"got {self.tool_name!r}."
             )
-        if isinstance(self.call_count, bool) or not isinstance(self.call_count, int) or self.call_count < 1:
+        if isinstance(self.call_count, bool) or not isinstance(self.call_count, int):
+            raise TypeError(
+                f"ToolUsageRecord.call_count must be an int, got {self.call_count!r}."
+            )
+        if self.call_count < 1:
             raise ValueError(
                 "ToolUsageRecord.call_count must be a positive int (>= 1), "
                 f"got {self.call_count!r}."
@@ -100,12 +104,20 @@ class ToolUsageReport:
 
         object.__setattr__(self, "by_tool", normalized)
 
-        if isinstance(self.total_dispatched, bool) or not isinstance(self.total_dispatched, int) or self.total_dispatched < 0:
+        if isinstance(self.total_dispatched, bool) or not isinstance(self.total_dispatched, int):
+            raise TypeError(
+                f"ToolUsageReport.total_dispatched must be an int, got {self.total_dispatched!r}."
+            )
+        if self.total_dispatched < 0:
             raise ValueError(
                 "ToolUsageReport.total_dispatched must be a non-negative int, "
                 f"got {self.total_dispatched!r}."
             )
-        if isinstance(self.total_failed, bool) or not isinstance(self.total_failed, int) or self.total_failed < 0:
+        if isinstance(self.total_failed, bool) or not isinstance(self.total_failed, int):
+            raise TypeError(
+                f"ToolUsageReport.total_failed must be an int, got {self.total_failed!r}."
+            )
+        if self.total_failed < 0:
             raise ValueError(
                 "ToolUsageReport.total_failed must be a non-negative int, "
                 f"got {self.total_failed!r}."

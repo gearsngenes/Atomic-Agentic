@@ -115,7 +115,7 @@ class _EchoAgentExecutor(AgentExecutor):
         if should_be_slow:
             # Deterministically exceeds any sane client timeout, unlike
             # racing a real (fast, in-process, loopback) round-trip against
-            # a millisecond-scale clock -- see test_timeout_raises_a2a_proxy_error.
+            # a millisecond-scale clock -- see test_timeout_raises_the_sdk_timeout_error.
             await asyncio.sleep(2)
 
         reply = new_message(parts, role=Role.ROLE_AGENT)

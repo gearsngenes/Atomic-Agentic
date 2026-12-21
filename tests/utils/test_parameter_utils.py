@@ -419,7 +419,7 @@ class TestToParameterListStringGrammar:
             ["x", "*"],
         ],
     )
-    def test_invalid_marker_sequences_raise_schema_error(self, schema: list[str]) -> None:
+    def test_invalid_marker_sequences_raise_value_error(self, schema: list[str]) -> None:
         with pytest.raises(ValueError):
             to_parameter_list(schema)
 
@@ -435,7 +435,7 @@ class TestToParameterListStringGrammar:
             ["**bad-name"],
         ],
     )
-    def test_invalid_string_names_raise_schema_error(self, schema: list[str]) -> None:
+    def test_invalid_string_names_raise_value_error(self, schema: list[str]) -> None:
         with pytest.raises(ValueError):
             to_parameter_list(schema)
 

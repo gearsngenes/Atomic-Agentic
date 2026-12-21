@@ -11,7 +11,13 @@ def test_positive_numbers_become_floats(value, expected) -> None:
     assert isinstance(result, float)
 
 
-@pytest.mark.parametrize("value", [0, -1, float("nan"), True, "5", None, [1]])
-def test_invalid_values_raise_naming_the_parameter(value) -> None:
+@pytest.mark.parametrize("value", [0, -1, float("nan")])
+def test_non_positive_values_raise_value_error_naming_the_parameter(value) -> None:
     with pytest.raises(ValueError, match="my_timeout must be a positive number"):
+        normalize_timeout_seconds(value, "my_timeout")
+
+
+@pytest.mark.parametrize("value", [True, "5", None, [1]])
+def test_non_number_values_raise_type_error_naming_the_parameter(value) -> None:
+    with pytest.raises(TypeError, match="my_timeout must be a number"):
         normalize_timeout_seconds(value, "my_timeout")

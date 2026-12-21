@@ -60,7 +60,7 @@ class TestBasicAgentInstructions:
         agent = make_basic_agent()
         assert agent.instructions.template == DEFAULT_INSTRUCTIONS
 
-    def test_none_instructions_raise_tool_definition_error(self) -> None:
+    def test_none_instructions_raise_type_error(self) -> None:
         with pytest.raises(TypeError):
             make_basic_agent(instructions=None)
 
@@ -78,7 +78,7 @@ class TestBasicAgentInstructions:
         assert agent.instructions is config
         assert agent.instructions.template == "Act like {role}."
 
-    def test_invalid_instructions_type_raises_tool_definition_error(self) -> None:
+    def test_invalid_instructions_type_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
             make_basic_agent(instructions=123)
 

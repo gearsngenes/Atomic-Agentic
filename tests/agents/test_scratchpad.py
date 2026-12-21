@@ -444,7 +444,7 @@ class TestSystemMessage:
         assert calls(agent)[0][0]["content"] == DEFAULT_THINKING_INSTRUCTIONS
         assert calls(agent)[1][0]["content"] == DEFAULT_INSTRUCTIONS
 
-    def test_none_instructions_raise_tool_definition_error_and_blank_instructions_value_error(self) -> None:
+    def test_none_instructions_raise_type_error_and_blank_instructions_value_error(self) -> None:
         with pytest.raises(TypeError):
             make_agent(thinking_instructions=None)
         with pytest.raises(TypeError):

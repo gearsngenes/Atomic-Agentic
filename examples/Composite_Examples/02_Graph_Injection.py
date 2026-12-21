@@ -18,6 +18,7 @@ Run from the repo root:
 from __future__ import annotations
 
 from atomic_agentic.composites import Graph
+from atomic_agentic.exceptions import TraversalLimitError
 
 
 # ---------------------------------------------------------------------
@@ -96,8 +97,8 @@ def loop_demo() -> None:
     stuck.set_start("tick")
     try:
         stuck.invoke({})
-    except RuntimeError as exc:
-        print("RuntimeError:", exc)
+    except TraversalLimitError as exc:
+        print("TraversalLimitError:", exc, "| limit:", exc.limit, "| pending:", exc.pending)
 
 
 # ---------------------------------------------------------------------

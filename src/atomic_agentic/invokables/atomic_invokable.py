@@ -125,7 +125,7 @@ class AtomicInvokable(ABC):
 
         for p in parameters:
             if p.name == "return_atomic_result_object":
-                raise TypeError(
+                raise ValueError(
                     f"{type(self).__name__}: parameter name 'return_atomic_result_object' is "
                     "reserved for the __call__/async_call convenience API and cannot be used "
                     "as a declared parameter name."
@@ -134,7 +134,7 @@ class AtomicInvokable(ABC):
         # Validate indices are consistent with list position
         for i, p in enumerate(parameters):
             if p.index != i:
-                raise TypeError(
+                raise ValueError(
                     f"{type(self).__name__}: parameter at position {i} has mismatched index {p.index}"
                 )
 
@@ -183,7 +183,9 @@ class AtomicInvokable(ABC):
 
     @description.setter
     def description(self, value: str) -> None:
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str):
+            raise TypeError("description must be a string")
+        if not value.strip():
             raise ValueError("description must be a non-empty string")
         self._description = value.strip()
         self.__doc__ = self._description

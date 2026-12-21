@@ -110,10 +110,10 @@ class MCPProxyTool(Tool):
         return self._package(raw_result)
 
     def _package(self, raw_result: Any) -> Dict[str, Any]:
-        """Check the hub's result envelope (mapping, isError) and build the
-        proxy payload; shared by execute and async_execute."""
+        """Raise on an ``isError`` envelope, else build the proxy payload;
+        shared by execute and async_execute."""
         if bool(raw_result.get("isError")):
-            self._raise_mcp_tool_error(raw_result)
+            self._raise_remote_error(raw_result)
 
         return {
             "transport_mode": self.client_hub.transport_mode,
@@ -163,7 +163,7 @@ class MCPProxyTool(Tool):
             )
         return [_plain_mcp_value(block) for block in raw_result["content"]]
 
-    def _raise_mcp_tool_error(self, raw_result: Mapping[str, Any]) -> None:
+    def _raise_remote_error(self, raw_result: Mapping[str, Any]) -> None:
         # Prefer the structured error payload when present. Otherwise surface the
         # content blocks, and finally the whole envelope.
         if raw_result.get("structuredContent") is not None:

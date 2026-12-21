@@ -29,6 +29,10 @@ class TestValidateNameFilterNeverStripsNames:
         with pytest.raises(ValueError, match="overlap"):
             validate_name_filter(["a"], ["ａ"])
 
+    def test_non_list_raises_type_error(self) -> None:
+        with pytest.raises(TypeError, match="list of strings"):
+            validate_name_filter("a", None)  # type: ignore[arg-type]
+
     def test_blank_entries_still_rejected(self) -> None:
         with pytest.raises(ValueError, match="non-empty strings"):
             validate_name_filter(["  "], None)

@@ -1352,7 +1352,7 @@ class TestAgentAsyncInvoke:
         with pytest.raises(TypeError, match=r"writer_agent_pre_invoke.*dict"):
             asyncio.run(agent.async_invoke({"topic": "pytest"}))
 
-    def test_async_engine_non_string_response_raises_agent_invocation_error(self) -> None:
+    def test_async_engine_non_string_response_raises_value_error(self) -> None:
         agent = make_agent(engine=NonStringAsyncLLMEngine())
 
         with pytest.raises(ValueError, match="engine returned non-string"):
@@ -3264,7 +3264,7 @@ class TestPreInvokeStage:
         assert agent.invoke({"prompt": "go"}).result == "r"
 
     @pytest.mark.parametrize("bad", [None, 5, {"a": 1}])
-    def test_wrong_pre_types_raise_tool_definition_error(self, bad: Any) -> None:
+    def test_wrong_pre_types_raise_type_error(self, bad: Any) -> None:
         with pytest.raises(TypeError):
             make_value_agent("r", pre_invoke=bad)
 
@@ -3345,7 +3345,7 @@ class TestPostInvokeStage:
         assert asyncio.run(agent.async_invoke({"prompt": "q"})).result == "post-reply"
 
     @pytest.mark.parametrize("bad", [5, {"a": 1}])
-    def test_wrong_post_types_raise_tool_definition_error(self, bad: Any) -> None:
+    def test_wrong_post_types_raise_type_error(self, bad: Any) -> None:
         with pytest.raises(TypeError):
             make_value_agent("r", post_invoke=bad)
 

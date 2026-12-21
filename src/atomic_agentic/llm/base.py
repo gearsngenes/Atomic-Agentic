@@ -332,12 +332,13 @@ class LLMEngine(AtomicInvokable, ABC):
         Extract the result, token usage and model data from one provider
         response.
 
-        1. ``_extract_result(response, requested_structured)``; the value must
-           be a JSON-shaped type.
-        2. ``_extract_token_usage(response)``; must be a ``TokenUsage``.
-        3. ``_get_model_data()``; must be ``LLMModelData``.
+        1. ``_extract_result(response, requested_structured)``: a JSON-shaped
+           value.
+        2. ``_extract_token_usage(response)``: a ``TokenUsage``.
+        3. ``_get_model_data()``: an ``LLMModelData``.
         4. Return the three; a plain-call string result is stripped (a
-           structured result is returned as parsed).
+           structured result is returned as parsed). The hooks' return types
+           are their contract; ``LLMResult`` validates them on construction.
         """
         result = self._extract_result(response, requested_structured)
         token_usage = self._extract_token_usage(response)

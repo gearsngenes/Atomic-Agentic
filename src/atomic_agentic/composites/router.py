@@ -46,9 +46,8 @@ class Router(AtomicInvokable):
       raw response (any type) is the result.
     - A selector value with no matching route raises ``ValueError`` and an
       unhashable value raises ``ValueError`` too: both surface as the graph's
-      own error for an invalid router target, because an exception raised inside
-      the routing closure would be wrapped by the tool layer. The message names
-      the router and the offending value.
+      own error for an invalid router target. The message names the router and
+      the offending value.
     - The reserved state keys ``__route__`` and ``__result__`` belong to the
       router; user input keys with those names are the caller's problem.
     """

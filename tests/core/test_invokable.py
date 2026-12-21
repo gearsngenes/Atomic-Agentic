@@ -75,6 +75,10 @@ class TestAtomicInvokableConstruction:
         with pytest.raises(ValueError):
             make_invokable(description=bad_description)
 
+    def test_non_str_description_raises_type_error(self) -> None:
+        with pytest.raises(TypeError, match="description"):
+            make_invokable(description=5)  # type: ignore[arg-type]
+
     def test_non_list_parameters_raise(self) -> None:
         with pytest.raises(TypeError):
             EchoInvokable(
@@ -104,7 +108,7 @@ class TestAtomicInvokableConstruction:
     def test_mismatched_parameter_index_raises(self) -> None:
         params = [make_param("x", 1)]
 
-        with pytest.raises(TypeError):
+        with pytest.raises(ValueError, match="mismatched index"):
             make_invokable(parameters=params)
 
     def test_non_string_return_type_raises(self) -> None:
