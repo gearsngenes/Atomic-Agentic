@@ -301,6 +301,28 @@ place, attributes are read without calling). `agent.sandbox` is the agent's own;
 give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
+A `Sandbox` also vets and runs a CodeAct-style script on its own, with no agent
+(build it with `is_codeact=True`; the flag picks the builtin and attribute
+tables):
+
+```python
+from atomic_agentic.agents import Sandbox
+
+def add(a: float, b: float) -> float:
+    """Return the sum of two numbers."""
+    return a + b
+
+sandbox = Sandbox([add], is_codeact=True)
+print(sandbox.vet("x = add(1, 2)"))              # []: no problems
+namespace, attempt = sandbox.run("x = add(1, 2)")
+print(namespace["x"], attempt.error)             # 3 None
+```
+
+`vet` returns the problems, one `line N: ...` string each. `run` checks the
+script again, so an unvetted script never runs. A failed run does not raise: it
+returns an empty namespace and the error in `attempt.error`. `async_run` is the
+same call for async code.
+
 Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
 builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
 the default `0` raises instead -- a repair plan covers only what is left), and

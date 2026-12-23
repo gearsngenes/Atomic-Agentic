@@ -17,7 +17,11 @@ and the settings are then shared). It holds:
   (``None`` is the unknown-type box), each declared as an accessor, a mutator
   or an attribute (``TypeMembers``). They apply at every level; built-in types
   are owned by the attribute level and refused;
-- ``render()``: the text the model is shown for this sandbox.
+- ``render()``: the text the model is shown for this sandbox;
+- ``vet(script, context)``, ``run(script, context, ...)`` and ``async_run``:
+  check and run a CodeAct-style script under these settings (``is_codeact``
+  picks the builtin and attribute tables they use, so a standalone caller
+  wants ``is_codeact=True``).
 
 The derived read surfaces are what the gates and the parsers read: ``builtins``,
 the flat ``attr_table`` / ``unknown_attrs``, and the by-kind ``members`` /
@@ -31,7 +35,10 @@ construction.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import io
+import traceback
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from types import MappingProxyType
@@ -53,7 +60,10 @@ from ..constants.sandbox import (
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
 from ..models.agents.sandbox import TypeMembers
-from ..utils.core import normalize_name_key, validate_name
+from ..models.agents.script_models import ScriptAttempt
+from ..utils.codeact import check_script, gate_script
+from ..utils.codeact_runtime import build_namespace, execute_script
+from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
 from ..utils.script import check_script_tool_name
 from .statement_gates import make_attr_gate, make_builtin_gate
@@ -405,6 +415,118 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._unknown_attrs = unknown.names
         self._builtin_gate = make_builtin_gate(self)
         self._attr_gate = make_attr_gate(self)
+
+    # ------------------------------------------------------------------ #
+    # Vetting and running a script
+    # ------------------------------------------------------------------ #
+    def vet(self, script: str, context: Iterable[str] = ()) -> list[str]:
+        """
+        The problems with ``script`` under this sandbox, one ``line N: ...``
+        string each in line order; an empty list means it is clean. It runs
+        nothing and keeps nothing. ``script`` has no code fence; ``context`` is
+        an iterable of names (a mapping's keys count).
+
+        1. ``script`` must be a ``str`` and ``context`` neither a bare ``str``
+           nor ``bytes`` (it would read as characters): ``TypeError``.
+        2. ``check_script`` against this sandbox's tools and the context names.
+        3. A clean script is gated once and the result discarded: a script too
+           deep to gate is reported here, as a draft to regenerate, and never
+           reaches ``run``.
+        """
+        if not isinstance(script, str):
+            raise TypeError(f"Sandbox.vet: script must be a str, got {type(script).__name__}.")
+        if isinstance(context, (str, bytes)):
+            raise TypeError(f"Sandbox.vet: context must be an iterable of names, not a bare {type(context).__name__}.")
+        tree, issues = check_script(script, self, tool_names=self, context_names=context)
+        if not issues:
+            try:
+                gate_script(tree)
+            except ValueError as e:
+                issues = [str(e)]
+        return issues
+
+    def run(
+        self,
+        script: str,
+        context: Mapping[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+        stdout_limit: int | None = None,
+        trace: bool = False,
+    ) -> tuple[dict[str, Any], ScriptAttempt]:
+        """
+        Check and run ``script`` once; returns ``(namespace, attempt)``.
+
+        1. Validate the arguments (``TypeError`` / ``ValueError``): ``script`` a
+           ``str``; ``context`` a mapping or ``None``; ``timeout`` ``None`` or a
+           number above zero; ``stdout_limit`` ``None`` or an ``int >= 0``;
+           ``trace`` a ``bool``.
+        2. Check the script as ``vet`` does; any problem raises ``ValueError``
+           (the problems joined by newlines), so an unvetted script never runs.
+        3. Gate and compile it, build the namespace (each context value copied
+           with one memo, this sandbox's tools, a captured ``print`` capped at
+           ``stdout_limit``) and execute it under ``timeout``.
+        4. The ``ScriptAttempt`` holds the source, the traced tool calls (empty
+           when ``trace`` is off), the captured output, the error and its line.
+           Once the run ends the tools' wrappers record nothing more.
+        5. A failed run returns an empty namespace (its frames and globals are
+           cleared) and the error in ``attempt.error``, a deadline included. A
+           successful namespace is returned alive: a saved class's globals
+           point at it.
+
+        A ``BaseException`` that is neither a script error nor the deadline
+        propagates. The check at 2 repeats what ``vet`` does, so a sandbox or
+        context changed since an earlier ``vet`` can make ``run`` raise.
+        """
+        if not isinstance(script, str):
+            raise TypeError(f"Sandbox.run: script must be a str, got {type(script).__name__}.")
+        if context is None:
+            context = {}
+        elif not isinstance(context, Mapping):
+            raise TypeError(f"Sandbox.run: context must be a mapping or None, got {type(context).__name__}.")
+        if timeout is not None:
+            normalize_timeout_seconds(timeout, "Sandbox.run: timeout")
+        if stdout_limit is not None and type(stdout_limit) is not int:
+            raise TypeError(f"Sandbox.run: stdout_limit must be None or an int, got {stdout_limit!r}.")
+        if stdout_limit is not None and stdout_limit < 0:
+            raise ValueError(f"Sandbox.run: stdout_limit must be >= 0, got {stdout_limit!r}.")
+        if type(trace) is not bool:
+            raise TypeError(f"Sandbox.run: trace must be a bool, got {type(trace).__name__}.")
+
+        tree, issues = check_script(script, self, tool_names=self, context_names=context)
+        if issues:
+            raise ValueError("\n".join(issues))
+        code = gate_script(tree)
+
+        stdout = io.StringIO()
+        calls = [] if trace else None
+        namespace = build_namespace(
+            self, tools=self, context=context, stdout=stdout, stdout_limit=stdout_limit, calls=calls,
+        )
+        error, line = execute_script(code, namespace, timeout)
+        attempt = ScriptAttempt(
+            source=script, calls=tuple(calls or ()), stdout=stdout.getvalue(), error=error, error_line=line,
+        )
+        if calls is not None:
+            calls[:] = [None]  # the tools' wrappers see this and stop recording
+        if error is not None:
+            traceback.clear_frames(error.__traceback__)
+            namespace.clear()
+        return namespace, attempt
+
+    async def async_run(
+        self,
+        script: str,
+        context: Mapping[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+        stdout_limit: int | None = None,
+        trace: bool = False,
+    ) -> tuple[dict[str, Any], ScriptAttempt]:
+        """``run`` in a worker thread: a script calls every tool as a plain function, and cancelling the call does not stop a running script."""
+        return await asyncio.to_thread(
+            self.run, script, context, timeout=timeout, stdout_limit=stdout_limit, trace=trace,
+        )
 
     # ------------------------------------------------------------------ #
     # Rendering

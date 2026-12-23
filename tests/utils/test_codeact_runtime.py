@@ -13,7 +13,7 @@ import pytest
 from atomic_agentic.exceptions import ScriptTimeoutError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.tools import Tool
-from atomic_agentic.utils.codeact import rewrite_script, vet_script
+from atomic_agentic.utils.codeact import check_script, gate_script
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
 
 SUBCLASSED: list[str] = []
@@ -56,14 +56,16 @@ class Run:
     ) -> None:
         context, tools = context or {}, tools or {}
         sandbox = Sandbox(is_codeact=True) if sandbox is None else sandbox
-        tree = vet_script(source, sandbox, tool_names=tools, context_names=context)
+        tree, issues = check_script(source, sandbox, tool_names=tools, context_names=context)
+        if issues:
+            raise ValueError("\n".join(issues))
         self.stdout = io.StringIO()
         self.calls: list | None = [] if traced else None
         self.namespace = build_namespace(
             sandbox, tools=tools, context=context, stdout=self.stdout,
             stdout_limit=limit, calls=self.calls,
         )
-        self.error, self.line = execute_script(rewrite_script(tree), self.namespace, timeout)
+        self.error, self.line = execute_script(gate_script(tree), self.namespace, timeout)
 
     @property
     def result(self) -> Any:

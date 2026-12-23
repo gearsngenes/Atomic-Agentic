@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from collections.abc import Mapping
 
@@ -19,6 +20,8 @@ from atomic_agentic.constants.sandbox import (
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
+from atomic_agentic.exceptions import ScriptTimeoutError
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.tools import Tool
 
 from .conftest import add, multiply
@@ -613,3 +616,171 @@ class TestGatesFollowTheSettings:
 
         assert box.dispatch_tools[ATTR_ALIAS] is before[ATTR_ALIAS]
         assert box.dispatch_tools[PY_BUILTIN_ALIAS] is before[PY_BUILTIN_ALIAS]
+
+
+def _code_box(*tools) -> Sandbox:
+    return Sandbox(list(tools) or [add], is_codeact=True)
+
+
+class TestVet:
+    def test_a_clean_script_has_no_issues(self) -> None:
+        assert _code_box().vet("x = add(1, 2)") == []
+
+    @pytest.mark.parametrize(
+        ("script", "message"),
+        [
+            ("x = nope", "name 'nope' is not defined"),
+            ("import os", "Import syntax is not available"),
+            ("x = 'a'.format", "attribute 'format'"),
+            ("__attr__ = 1", "reserved by the framework"),
+        ],
+    )
+    def test_each_kind_of_problem_is_one_line_prefixed_issue(self, script: str, message: str) -> None:
+        issues = _code_box().vet(script)
+
+        assert len(issues) == 1 and issues[0].startswith("line 1: ") and message in issues[0]
+
+    @pytest.mark.parametrize("context", [{"x": 1}, ["x"], (name for name in ["x"])])
+    def test_context_is_any_iterable_of_names(self, context) -> None:
+        assert _code_box().vet("y = x", context) == []
+
+    def test_a_name_missing_from_the_context_is_an_issue(self) -> None:
+        assert _code_box().vet("y = x") == ["line 1: name 'x' is not defined."]
+
+    def test_arguments_are_checked(self) -> None:
+        box = _code_box()
+
+        with pytest.raises(TypeError, match="script must be a str"):
+            box.vet(1)
+        with pytest.raises(TypeError, match="not a bare str"):
+            box.vet("y = x", "x")
+
+    def test_it_runs_nothing(self) -> None:
+        calls: list[int] = []
+
+        def probe(n: int) -> int:
+            """Counts calls."""
+            calls.append(n)
+            return n
+
+        assert _code_box(probe).vet("x = probe(1)") == []
+        assert calls == []
+
+    def test_a_script_too_deep_to_gate_is_an_issue(self) -> None:
+        issues = _code_box().vet("x = " + "+".join(["1"] * 800))
+
+        assert len(issues) == 1 and "nested too deeply" in issues[0]
+
+
+class TestRun:
+    def test_a_script_runs_and_its_variables_come_back(self) -> None:
+        namespace, attempt = _code_box().run("print('hi')\nx = add(1, 2)")
+
+        assert namespace["x"] == 3
+        assert isinstance(attempt, ScriptAttempt)
+        assert attempt.source == "print('hi')\nx = add(1, 2)"
+        assert attempt.error is None and attempt.error_line is None
+        assert attempt.stdout == "hi\n"
+
+    def test_context_values_are_copied_in(self) -> None:
+        data = [1]
+
+        namespace, _ = _code_box().run("data.append(2)", {"data": data})
+
+        assert namespace["data"] == [1, 2] and data == [1]
+
+    def test_trace_records_the_tool_calls(self) -> None:
+        _, traced = _code_box().run("x = add(1, 2)\ny = add(x, 3)", trace=True)
+        _, untraced = _code_box().run("x = add(1, 2)")
+
+        assert [step.tool for step in traced.calls] == ["add", "add"]
+        assert untraced.calls == ()
+
+    def test_a_script_with_problems_raises_and_runs_nothing(self) -> None:
+        calls: list[int] = []
+
+        def probe(n: int) -> int:
+            """Counts calls."""
+            calls.append(n)
+            return n
+
+        with pytest.raises(ValueError, match="line 2: name 'nope' is not defined"):
+            _code_box(probe).run("x = probe(1)\ny = nope")
+
+        assert calls == []
+
+    def test_a_failed_run_returns_an_empty_namespace_and_the_error(self) -> None:
+        namespace, attempt = _code_box().run("print('before')\nx = 1\nraise ValueError('boom')")
+
+        assert namespace == {}
+        assert isinstance(attempt.error, ValueError) and str(attempt.error) == "boom"
+        assert attempt.error_line == 3 and attempt.stdout == "before\n"
+
+    def test_a_deadline_is_the_attempt_error(self) -> None:
+        namespace, attempt = _code_box().run("while True:\n    pass", timeout=0.2)
+
+        assert namespace == {} and isinstance(attempt.error, ScriptTimeoutError)
+
+    def test_stdout_is_capped(self) -> None:
+        _, attempt = _code_box().run("print('abcdefghij')", stdout_limit=4)
+
+        assert attempt.stdout == "abcd"
+
+    def test_a_successful_namespace_stays_alive_for_what_it_defined(self) -> None:
+        namespace, _ = _code_box().run(
+            "class Counter:\n    def __init__(self):\n        self.n = 0\n    def bump(self):\n        self.n += 1\n        return self.n\n"
+            "def later():\n    return add(2, 3)"
+        )
+
+        assert namespace["Counter"]().bump() == 1
+        assert namespace["later"]() == 5
+
+    def test_a_function_from_a_traced_run_still_works_after_it(self) -> None:
+        namespace, attempt = _code_box().run("def later():\n    return add(2, 3)", trace=True)
+
+        assert namespace["later"]() == 5 and attempt.calls == ()
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "message"),
+        [
+            ({"timeout": 0}, ValueError, "timeout"),
+            ({"timeout": -1}, ValueError, "timeout"),
+            ({"timeout": "x"}, TypeError, "timeout"),
+            ({"timeout": True}, TypeError, "timeout"),
+            ({"stdout_limit": -1}, ValueError, "stdout_limit"),
+            ({"stdout_limit": 1.5}, TypeError, "stdout_limit"),
+            ({"trace": "yes"}, TypeError, "trace"),
+            ({"context": [("x", 1)]}, TypeError, "context"),
+        ],
+    )
+    def test_arguments_are_checked(self, kwargs: dict, error: type[Exception], message: str) -> None:
+        with pytest.raises(error, match=f"Sandbox.run: .*{message}"):
+            _code_box().run("x = 1", **kwargs)
+
+    def test_a_non_str_script_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError, match="script must be a str"):
+            _code_box().run(1)
+
+    def test_a_statement_sandbox_can_run_a_plain_script_too(self) -> None:
+        namespace, attempt = Sandbox([add]).run("x = add(1, 2)")
+
+        assert namespace["x"] == 3 and attempt.error is None
+
+
+class TestAsyncRun:
+    def test_it_matches_run(self) -> None:
+        namespace, attempt = asyncio.run(_code_box().async_run("x = add(1, 2)", trace=True))
+
+        assert namespace["x"] == 3 and [step.tool for step in attempt.calls] == ["add"]
+
+    def test_a_script_may_await_at_top_level(self) -> None:
+        namespace, attempt = asyncio.run(
+            _code_box().async_run("async def f():\n    return 2\nx = await f()")
+        )
+
+        assert attempt.error is None and namespace["x"] == 2
+
+    def test_a_failed_run_is_not_raised(self) -> None:
+        namespace, attempt = asyncio.run(_code_box().async_run("raise ValueError('boom')"))
+
+        assert namespace == {} and isinstance(attempt.error, ValueError)

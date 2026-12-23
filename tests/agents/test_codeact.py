@@ -171,14 +171,15 @@ class TestThink:
 
 
 class TestVet:
-    def test_a_value_error_from_the_vetter_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
-        agent = make("__result__ = 1")
+    def test_issues_from_the_sandbox_are_the_draft_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make("__result__ = 1", "__result__ = 1", regeneration_limit=0)
         task = agent.create_task({"prompt": "go"})
-        monkeypatch.setattr("atomic_agentic.agents.codeact.vet_script", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
-        assert agent._vet("anything", task) == "rejected"
-        monkeypatch.setattr("atomic_agentic.agents.codeact.vet_script", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        monkeypatch.setattr(agent.sandbox, "vet", lambda *a, **k: ["line 1: rejected"])
+        with pytest.raises(RegenerationBudgetError, match="Last feedback: line 1: rejected"):
+            agent._draft(task)
+        monkeypatch.setattr(agent.sandbox, "vet", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
         with pytest.raises(TypeError, match="bug"):
-            agent._vet("anything", task)
+            agent._draft(task)
 
 
 class TestAct:

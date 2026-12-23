@@ -105,7 +105,7 @@ NEVER_ALLOWED_BUILTINS: frozenset[str] = frozenset({
 
 # Every Exception subclass in `builtins` (warnings included), derived so it follows the Python
 # version. The classes that derive from BaseException only (BaseException, BaseExceptionGroup,
-# GeneratorExit, KeyboardInterrupt, SystemExit) are never exposed: execute_script lets such an
+# GeneratorExit, KeyboardInterrupt, SystemExit) are never exposed: Sandbox.run (through execute_script) lets such an
 # error propagate out of the sandbox, and ScriptTimeoutError is one, so `except BaseException`
 # would swallow the deadline.
 _EXCEPTIONS: dict[str, type] = {

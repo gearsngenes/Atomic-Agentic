@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from types import CodeType
 from typing import Any, Optional
 
 from .script_models import ScriptAttempt
@@ -275,14 +274,10 @@ class CodeActTask(ToolAgentTask):
         The accepted draft staged for ``act``; ``""`` when none is staged.
         ``think`` sets it, ``act`` clears it.
 
-    code : CodeType | None
-        That draft rewritten and compiled; set and cleared with ``script``.
-
     attempts : list[ScriptAttempt]
         Every script run this invoke, failed ones included; ``act`` appends.
     """
     script: str = ""
-    code: Optional[CodeType] = None
     attempts: list[ScriptAttempt] = field(default_factory=list)
 
     @property

@@ -2,10 +2,10 @@
 CodeActAgent: the model writes one whole Python script, which runs in the
 sandbox with the registered tools as plain functions.
 
-The script is vetted and rewritten (``utils/codeact.py``) and run in a
-restricted namespace (``utils/codeact_runtime.py``). This is in-process
-execution with default-deny guards, not OS-level isolation. A failed script is
-discarded whole and, within ``rewrite_limit``, written again.
+The sandbox vets it and runs it in a restricted namespace (``Sandbox.vet``
+and ``Sandbox.run``, over ``utils/codeact.py`` and ``utils/codeact_runtime.py``).
+This is in-process execution with default-deny guards, not OS-level isolation.
+A failed script is discarded whole and, within ``rewrite_limit``, written again.
 
 ``think`` drafts one script, vets it (regenerating under ``regeneration_limit``)
 and stages it. ``act`` runs it in a fresh namespace. On success the answer is the
@@ -19,10 +19,7 @@ tool as a plain function; cancelling the call does not stop a running script.
 from __future__ import annotations
 
 import asyncio
-import io
-import traceback
 from collections.abc import Iterable
-from types import CodeType
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
 from .sandbox import Sandbox
@@ -41,14 +38,11 @@ from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..models.agents.records import CodeActAgentRecord, LLMRecord
-from ..models.agents.script_models import ScriptAttempt
-from ..models.agents.statement_models import Step
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import build_usage_report, strip_code_fence
 from ..utils.core import best_effort_copy, find_non_data
-from ..utils.codeact import render_script_failure, rewrite_script, vet_script
-from ..utils.codeact_runtime import build_namespace, execute_script
+from ..utils.codeact import render_script_failure
 from ..utils.script import script_reserved_context_names
 
 
@@ -212,13 +206,13 @@ class CodeActAgent(ToolAgent):
         Draft the script (the first, or a rewrite after a failed run); a no-op
         while one is staged or the task is complete.
 
-        1. Draft, vet and stage ``script`` and ``code``.
+        1. Draft, vet and stage ``script``.
         2. Clear ``task_messages`` for the next round.
         """
         if task.script or task.complete:
             return task
 
-        task.script, task.code = self._draft(task)  # STATE
+        task.script = self._draft(task)  # STATE
         task.task_messages.clear()  # STATE: the next round builds its own frame
         return task
 
@@ -227,12 +221,12 @@ class CodeActAgent(ToolAgent):
         if task.script or task.complete:
             return task
 
-        task.script, task.code = await self._adraft(task)  # STATE
+        task.script = await self._adraft(task)  # STATE
         task.task_messages.clear()  # STATE: the next round builds its own frame
         return task
 
-    def _draft(self, task: CodeActTask) -> tuple[str, CodeType]:
-        """Generate and vet, regenerating on rejection."""
+    def _draft(self, task: CodeActTask) -> str:
+        """Generate and vet, regenerating on rejection; returns the accepted source."""
         rejections = 0
         while True:
             messages = self.render_task(task)
@@ -241,13 +235,14 @@ class CodeActAgent(ToolAgent):
                 messages=list(task.task_messages), llm_result=engine_result,
             ))
 
-            outcome = self._vet(engine_result.result, task)
-            if isinstance(outcome, tuple):
-                return outcome
-            self._reject_draft(task, engine_result.result, outcome, rejections)
+            source = strip_code_fence(engine_result.result)  # not stripped further: indentation matters
+            issues = self._sandbox.vet(source, task.context)
+            if not issues:
+                return source
+            self._reject_draft(task, engine_result.result, "\n".join(issues), rejections)
             rejections += 1
 
-    async def _adraft(self, task: CodeActTask) -> tuple[str, CodeType]:
+    async def _adraft(self, task: CodeActTask) -> str:
         """Async mirror of ``_draft``."""
         rejections = 0
         while True:
@@ -257,25 +252,12 @@ class CodeActAgent(ToolAgent):
                 messages=list(task.task_messages), llm_result=engine_result,
             ))
 
-            outcome = self._vet(engine_result.result, task)
-            if isinstance(outcome, tuple):
-                return outcome
-            self._reject_draft(task, engine_result.result, outcome, rejections)
+            source = strip_code_fence(engine_result.result)
+            issues = self._sandbox.vet(source, task.context)
+            if not issues:
+                return source
+            self._reject_draft(task, engine_result.result, "\n".join(issues), rejections)
             rejections += 1
-
-    def _vet(self, raw_text: str, task: CodeActTask) -> tuple[str, CodeType] | str:
-        """The script and its compiled rewrite, or the issue text on rejection."""
-        source = strip_code_fence(raw_text)  # not stripped further: indentation matters
-        try:
-            tree = vet_script(
-                source, self._sandbox,
-                tool_names=self._sandbox, context_names=task.context,
-            )
-            return source, rewrite_script(tree)
-        except ValueError as e:
-            return str(e)
-        except RecursionError:
-            return "the script is nested too deeply (a very long expression or a very deep structure); write it flatter."
 
     # ------------------------------------------------------------------ #
     # Act: run the staged script
@@ -284,43 +266,30 @@ class CodeActAgent(ToolAgent):
         """
         Run the staged script once, then conclude or recover.
 
-        1. Run it in a fresh namespace under ``timeout``.
+        1. ``Sandbox.run`` runs it in a fresh namespace under ``timeout``.
         2. File the attempt and clear the staged script.
         3. Success: write the script's data variables and finish with
            ``__result__``, whatever it is (the answer need not be data; only
            the context is).
-        4. Failure: empty the namespace, then ``_recover``.
+        4. Failure: the sandbox has already emptied the namespace, then
+           ``_recover``.
         """
-        stdout = io.StringIO()
-        calls: Optional[list[Step]] = [] if self._trace_tool_calls else None
-        namespace = build_namespace(
-            self._sandbox,
-            tools=self._sandbox,
-            context={name: variable.value for name, variable in task.context.items()},
-            stdout=stdout,
+        namespace, attempt = self._sandbox.run(
+            task.script,
+            {name: variable.value for name, variable in task.context.items()},
+            timeout=self._timeout,
             stdout_limit=self._stdout_hint_limit,
-            calls=calls,
+            trace=self._trace_tool_calls,
         )
-        error, line = execute_script(task.code, namespace, self._timeout)
+        task.attempts.append(attempt)  # STATE
+        task.script = ""  # STATE: nothing stays staged
 
-        task.attempts.append(ScriptAttempt(  # STATE
-            source=task.script, calls=tuple(calls or ()), stdout=stdout.getvalue(),
-            error=error, error_line=line,
-        ))
-        task.script, task.code = "", None  # STATE: nothing stays staged
-        if calls is not None:
-            calls[:] = [None]  # the tools' wrappers see this and stop recording
-
-        if error is None:
+        if attempt.error is None:
             self._commit(task, namespace)
             task.generated_response = namespace.get(SCRIPT_RESULT_NAME)  # STATE
             task.complete = True  # STATE
             return task
 
-        # A failed run keeps nothing: drop the frames' locals and the globals.
-        # (A successful namespace is left alone; classes saved from it use it.)
-        traceback.clear_frames(error.__traceback__)
-        namespace.clear()
         self._recover(task)
         return task
 

@@ -1,8 +1,9 @@
 """
 Pure functions over one CodeAct script; nothing here executes it.
 
-``vet_script`` accepts a script or reports every problem; ``rewrite_script``
-routes its attribute access through the ``ATTR_ALIAS`` gate and compiles it.
+``check_script`` returns a script's parsed tree and every problem with it;
+``gate_script`` routes its attribute access through the ``ATTR_ALIAS`` gate and
+compiles it. ``Sandbox.vet`` and ``Sandbox.run`` call them.
 ``render_script_failure`` writes a failed run out for the model.
 Four vet checks protect that gate: the node allowlist, framework names (a script
 rebinding the gate would bypass it), the dunders a class may define, and ``match``
@@ -36,12 +37,16 @@ if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
     from ..models.agents.script_models import ScriptAttempt
 
-__all__ = ["vet_script", "rewrite_script", "render_script_failure"]
+__all__ = ["check_script", "gate_script", "render_script_failure"]
 
 _FILENAME = "<script>"
 _FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 # `__import__` and `__build_class__` sit in the script's builtins for the compiled code's own use
 _FRAMEWORK_NAMES = (RESERVED_SCRIPT_NAMES - {SCRIPT_RESULT_NAME}) | {"__import__", "__build_class__"}
+_TOO_DEEP = (
+    "the script is nested too deeply (a very long expression or a very deep "
+    "structure); write it flatter."
+)
 
 
 def _identifier(node: ast.AST) -> str | None:
@@ -135,27 +140,44 @@ def _local_result_lines(source: str) -> list[int]:
     return found
 
 
-def vet_script(
+def check_script(
     source: str,
     sandbox: Sandbox,
     *,
     tool_names: Iterable[str],
     context_names: Iterable[str],
-) -> ast.Module:
+) -> tuple[ast.Module | None, list[str]]:
     """
-    Return the parsed tree of ``source``, or raise ``ValueError``.
+    The parsed tree of ``source`` and every problem with it; no problems means
+    the script is clean.
 
-    A syntax or compile error is reported alone; every other problem is
-    reported together, one ``line N: ...`` each. ``source`` has no code fence.
+    A syntax or compile error, an empty script, or a script nested past the
+    recursion limit is reported alone, with no tree; every other problem is
+    reported together, one ``line N: ...`` each in line order, with the tree
+    (returned even when there are problems). ``source`` has no code fence.
+    Pure; raises nothing for a bad script.
     """
+    try:
+        return _find_problems(source, sandbox, tool_names, context_names)
+    except RecursionError:
+        return None, [_TOO_DEEP]
+
+
+def _find_problems(
+    source: str,
+    sandbox: Sandbox,
+    tool_names: Iterable[str],
+    context_names: Iterable[str],
+) -> tuple[ast.Module | None, list[str]]:
+    """``check_script`` without the recursion guard."""
     # 1. Parse and compile (compile rejects e.g. a top-level return)
     try:
         tree = ast.parse(source)
         compile(source, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
     except SyntaxError as e:
-        raise ValueError(f"line {e.lineno or 1}: {e.msg}") from e
+        return None, [f"line {e.lineno or 1}: {e.msg}"]
     if not tree.body:
-        raise ValueError("no code found in the reply; reply with one ```python block.")
+        return None, ["no code found in the reply; reply with one ```python block."]
 
     # 2. What the script defines, anywhere: a definition may sit below its use
     nodes = list(ast.walk(tree))
@@ -204,9 +226,7 @@ def vet_script(
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
 
-    if problems:
-        raise ValueError("\n".join(f"line {line}: {text}" for line, text in sorted(problems)))
-    return tree
+    return tree, [f"line {line}: {text}" for line, text in sorted(problems)]
 
 
 class _GateRewriter(ast.NodeTransformer):
@@ -250,11 +270,18 @@ class _GateRewriter(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def rewrite_script(tree: ast.Module) -> CodeType:
-    """Gate and compile a tree ``vet_script`` returned; the tree is changed in place."""
-    _GateRewriter().visit(tree)
-    ast.fix_missing_locations(tree)
-    return compile(tree, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+def gate_script(tree: ast.Module) -> CodeType:
+    """
+    Gate and compile a tree ``check_script`` returned; the tree is changed in
+    place. Unrelated to the agent's rewrite budget (``rewrite_limit``). A tree
+    nested past the recursion limit raises ``ValueError``.
+    """
+    try:
+        _GateRewriter().visit(tree)
+        ast.fix_missing_locations(tree)
+        return compile(tree, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+    except RecursionError:
+        raise ValueError(_TOO_DEEP) from None
 
 
 def _script_traceback(attempt: ScriptAttempt) -> str:

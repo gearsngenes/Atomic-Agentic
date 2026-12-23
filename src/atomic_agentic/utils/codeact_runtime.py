@@ -3,7 +3,7 @@ The run-time sandbox of one CodeAct script: its namespace, its attribute and
 class-creation gates, and the executor. Default-deny: a way out is a bug.
 
 The script holds only what ``build_namespace`` puts there, and reaches every
-attribute through the ``ATTR_ALIAS`` gate (``rewrite_script``). A script can
+attribute through the ``ATTR_ALIAS`` gate (``gate_script``). A script can
 build classes that lie about equality, ``__mro__`` and ``__class__``, so the
 gates compare classes by identity, read an MRO through ``type``'s own
 descriptor, and take an object's class from ``type(obj)``. A class namespace is
