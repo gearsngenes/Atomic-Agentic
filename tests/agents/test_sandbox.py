@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime
 import inspect
+import math
+import os
 from collections.abc import Mapping
 
 import pytest
@@ -12,7 +15,7 @@ import pytest
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.sandbox import (
-    ATTR_LEVELS,
+    MEMBER_LEVELS,
     BUILTIN_LEVELS,
     CODE_ATTRS,
     CODE_BUILTINS,
@@ -22,6 +25,7 @@ from atomic_agentic.constants.sandbox import (
     STATEMENT_BUILTINS,
 )
 from atomic_agentic.exceptions import ScriptTimeoutError
+from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.tools import Tool
 
@@ -193,7 +197,7 @@ class TestSettings:
     def test_defaults(self) -> None:
         box = Sandbox()
 
-        assert (box.is_codeact, box.builtin_level, box.attr_level) == (False, "standard", "read_mutate")
+        assert (box.is_codeact, box.builtin_level, box.member_level) == (False, "standard", "read_mutate")
 
     def test_is_codeact_is_read_only_and_must_be_a_bool(self) -> None:
         with pytest.raises(AttributeError):
@@ -201,12 +205,12 @@ class TestSettings:
         with pytest.raises(TypeError, match="bool"):
             Sandbox(is_codeact=1)  # type: ignore[arg-type]
 
-    @pytest.mark.parametrize("kwargs", [{"builtin_level": "high"}, {"attr_level": "write"}])
+    @pytest.mark.parametrize("kwargs", [{"builtin_level": "high"}, {"member_level": "write"}])
     def test_an_unknown_level_raises_value_error(self, kwargs: dict) -> None:
         with pytest.raises(ValueError, match="must be one of"):
             Sandbox(**kwargs)
 
-    @pytest.mark.parametrize("kwargs", [{"builtin_level": 1}, {"attr_level": None}])
+    @pytest.mark.parametrize("kwargs", [{"builtin_level": 1}, {"member_level": None}])
     def test_a_non_str_level_raises_type_error(self, kwargs: dict) -> None:
         with pytest.raises(TypeError, match="must be a str"):
             Sandbox(**kwargs)
@@ -258,7 +262,7 @@ class TestBuiltinLevels:
 
     def test_exception_attributes_follow_the_attribute_level(self) -> None:
         full = Sandbox(is_codeact=True).attr_table
-        read = Sandbox(is_codeact=True, attr_level="read_only").attr_table
+        read = Sandbox(is_codeact=True, member_level="read_only").attr_table
 
         assert full[BaseException] == {"args", "add_note"} and read[BaseException] == {"args"}
         assert full[ExceptionGroup] >= {"exceptions", "split"} and full[StopIteration] == {"value"}
@@ -271,20 +275,20 @@ class TestBuiltinLevels:
 
         assert code[OSError] == {"errno", "strerror", "filename", "filename2"}
         assert OSError not in statement
-        assert OSError not in Sandbox(is_codeact=True, builtin_level="file", attr_level="none").attr_table
+        assert OSError not in Sandbox(is_codeact=True, builtin_level="file", member_level="none").attr_table
 
 
-class TestAttrLevels:
+class TestMemberLevels:
     @pytest.mark.parametrize("is_codeact", [False, True])
     def test_none_has_no_entry_and_read_mutate_is_the_full_table(self, is_codeact: bool) -> None:
         tables = CODE_ATTRS if is_codeact else STATEMENT_ATTRS
 
-        assert dict(Sandbox(is_codeact=is_codeact, attr_level="none").attr_table) == {}
+        assert dict(Sandbox(is_codeact=is_codeact, member_level="none").attr_table) == {}
         assert dict(Sandbox(is_codeact=is_codeact).attr_table) == {t: m.names for t, m in tables["read_mutate"].items()}
 
     @pytest.mark.parametrize("is_codeact", [False, True])
     def test_read_only_drops_exactly_the_mutating_names(self, is_codeact: bool) -> None:
-        table = Sandbox(is_codeact=is_codeact, attr_level="read_only").attr_table
+        table = Sandbox(is_codeact=is_codeact, member_level="read_only").attr_table
         full = Sandbox(is_codeact=is_codeact).attr_table
 
         members = Sandbox(is_codeact=is_codeact).members
@@ -295,8 +299,8 @@ class TestAttrLevels:
 
     def test_property_extras_are_codeact_only_and_absent_at_none(self) -> None:
         assert Sandbox(is_codeact=True).attr_table[property] == {"setter", "deleter"}
-        assert Sandbox(is_codeact=True, attr_level="read_only").attr_table[property] == {"setter", "deleter"}
-        assert property not in Sandbox(is_codeact=True, attr_level="none").attr_table
+        assert Sandbox(is_codeact=True, member_level="read_only").attr_table[property] == {"setter", "deleter"}
+        assert property not in Sandbox(is_codeact=True, member_level="none").attr_table
         assert property not in Sandbox().attr_table
 
 
@@ -311,14 +315,14 @@ class TestFileLevel:
     def test_read_names_at_read_only_and_write_names_at_read_mutate(self) -> None:
         import io
 
-        read_only = Sandbox(builtin_level="file", attr_level="read_only").attr_table[io.TextIOWrapper]
+        read_only = Sandbox(builtin_level="file", member_level="read_only").attr_table[io.TextIOWrapper]
         mutate = Sandbox(builtin_level="file").attr_table[io.TextIOWrapper]
 
         assert "read" in read_only and "write" not in read_only
         assert {"read", "write", "truncate"} <= mutate
 
-    def test_nothing_is_added_at_attr_level_none(self) -> None:
-        assert dict(Sandbox(builtin_level="file", attr_level="none").attr_table) == {}
+    def test_nothing_is_added_at_member_level_none(self) -> None:
+        assert dict(Sandbox(builtin_level="file", member_level="none").attr_table) == {}
 
     def test_the_file_classes_are_what_open_returns(self, tmp_path) -> None:
         path = tmp_path / "f.bin"
@@ -339,9 +343,9 @@ class TestSettersTakeEffect:
         box.builtin_level = "standard"
         assert box.dispatch_tools[PY_BUILTIN_ALIAS].invoke({"name": "len", "args": ([1],), "kwargs": {}}).result == 1
 
-    def test_an_attr_level_change_updates_the_surfaces_and_the_gate(self) -> None:
+    def test_a_member_level_change_updates_the_surfaces_and_the_gate(self) -> None:
         box = Sandbox()
-        box.attr_level = "read_only"
+        box.member_level = "read_only"
 
         gate = box.dispatch_tools[ATTR_ALIAS]
         assert gate.invoke({"obj": [1], "attr_name": "count", "args": (1,), "kwargs": {}}).result == 1
@@ -351,7 +355,7 @@ class TestSettersTakeEffect:
     def test_an_earlier_gate_keeps_the_old_tables(self) -> None:
         box = Sandbox()
         old = box.dispatch_tools[ATTR_ALIAS]
-        box.attr_level = "none"
+        box.member_level = "none"
 
         assert old.invoke({"obj": [1], "attr_name": "count", "args": (1,), "kwargs": {}}).result == 1
         assert box.dispatch_tools[ATTR_ALIAS] is not old
@@ -361,106 +365,127 @@ class TestSettersTakeEffect:
         with pytest.raises(ValueError):
             box.builtin_level = "bogus"
         with pytest.raises(TypeError):
-            box.attr_level = 3  # type: ignore[assignment]
+            box.member_level = 3  # type: ignore[assignment]
 
-        assert (box.builtin_level, box.attr_level) == ("standard", "read_mutate")
+        assert (box.builtin_level, box.member_level) == ("standard", "read_mutate")
         assert box.builtins == STATEMENT_BUILTINS["standard"]
 
 
-class TestAllowAndRevoke:
-    def test_allow_adds_a_method_a_data_attribute_and_the_unknown_box(self) -> None:
+class TestAllowLists:
+    def test_an_accept_list_adds_names_for_a_type_and_the_unknown_box(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accessors=["grow"], attributes=["size"])
-        box.allow(_Box, attributes=["label"])
-        box.allow(None, attributes=["name"])
+        box.allow(_Widget, accept=["grow", "size"])
+        box.allow(_Box, accept=["label"])
+        box.allow(None, accept=["name"])
 
         assert box.attr_table[_Widget] == {"grow", "size"}
         assert box.attr_table[_Box] == {"label"}
         assert box.unknown_attrs == {"name"}
         assert None not in box.attr_table
+        assert box.user_access[_Widget].mode == "accept" and set(box.user_access) == {_Widget, _Box, None}
 
-    def test_user_types_apply_at_every_level(self) -> None:
-        box = Sandbox(builtin_level="none", attr_level="none")
-        box.allow(_Widget, accessors=["grow"])
-        box.allow(None, attributes=["name"])
+    def test_a_reject_list_allows_every_public_name_but_those(self) -> None:
+        box = Sandbox()
+        box.allow(_Widget, reject=["grow"])
+
+        rule = box.attr_rules[_Widget]
+        assert "size" in rule and "grow" not in rule and "_x" not in rule
+        assert box.attr_table[_Widget] == {"size"}
+        assert box.user_access[_Widget].mode == "reject"
+
+    def test_neither_list_allows_every_public_name_including_inherited_ones(self) -> None:
+        class _Child(_Widget):
+            extra = 1
+
+        box = Sandbox()
+        box.allow(_Child)
+
+        rule = box.attr_rules[_Child]
+        assert "grow" in rule and "extra" in rule and "anything_else" in rule and "_x" not in rule
+        assert {"grow", "extra", "size"} <= box.attr_table[_Child]
+        assert box.user_access[_Child].mode == "all"
+
+    def test_the_lists_apply_at_every_level(self) -> None:
+        box = Sandbox(builtin_level="none", member_level="none")
+        box.allow(_Widget, accept=["grow"])
+        box.allow(None, accept=["name"])
 
         assert dict(box.attr_table) == {_Widget: frozenset({"grow"})}
         assert box.unknown_attrs == {"name"}
 
     def test_allow_survives_a_level_change(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accessors=["grow"])
-        box.attr_level = "read_only"
+        box.allow(_Widget, accept=["grow"])
+        box.member_level = "read_only"
 
         assert box.attr_table[_Widget] == {"grow"}
 
-    def test_a_built_in_type_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="built-in type"):
-            Sandbox().allow(str, accessors=["format"])
+    def test_a_builtin_accept_list_adds_to_the_level_and_a_revoke_takes_it_back(self) -> None:
+        box = Sandbox(member_level="none")
+        box.allow(str, accept=["zfill"])
+
+        assert box.attr_table[str] == {"zfill"} and "zfill" in box.attr_rules[str]
+        box.member_level = "read_only"
+        assert "zfill" in box.attr_table[str] and "strip" in box.attr_table[str]
+        box.revoke(str)
+        assert "zfill" not in box.attr_table[str]
+
+    @pytest.mark.parametrize("name", ["format", "format_map"])
+    def test_a_builtin_accept_list_refuses_the_format_methods(self, name: str) -> None:
+        with pytest.raises(ValueError, match="format string"):
+            Sandbox().allow(str, accept=[name])
 
     @pytest.mark.parametrize(
-        "owner, names, error",
+        "owner, kwargs, error, match",
         [
-            (_Widget, ["_hidden"], ValueError),
-            (_Widget, ["not an id"], ValueError),
-            (_Widget, ["nope"], ValueError),
-            (_Widget, "grow", TypeError),
-            (_Widget, [1], TypeError),
-            ("widget", ["grow"], TypeError),
-            (None, ["_x"], ValueError),
-            (_Widget, ["size"], ValueError),  # a field is not a method
+            (str, {"reject": ["zfill"]}, ValueError, "accept list only"),
+            (str, {}, ValueError, "accept list only"),
+            (None, {"reject": ["x"]}, ValueError, "accept list only"),
+            (object, {"accept": ["x"]}, ValueError, "every type"),
+            (_Widget, {"accept": ["grow"], "reject": ["size"]}, ValueError, "not both"),
+            (_Widget, {"accept": []}, ValueError, "empty"),
+            (_Widget, {"reject": []}, ValueError, "empty"),
+            (_Widget, {"accept": ["_hidden"]}, ValueError, "never be allowed"),
+            (_Widget, {"accept": ["not an id"]}, ValueError, None),
+            (_Widget, {"accept": ["nope"]}, ValueError, "no attribute"),
+            (_Widget, {"reject": ["nope"]}, ValueError, "no attribute"),
+            (_Widget, {"accept": "grow"}, TypeError, "bare"),
+            (_Widget, {"accept": [1]}, TypeError, None),
+            ("widget", {"accept": ["grow"]}, TypeError, "type or None"),
+            (None, {"accept": ["_x"]}, ValueError, "never be allowed"),
+            (str, {"accept": ["nope"]}, ValueError, "no attribute"),
         ],
     )
-    def test_allow_rejects_bad_input_and_changes_nothing(self, owner: object, names: object, error: type) -> None:
+    def test_allow_rejects_bad_input_and_changes_nothing(self, owner, kwargs, error, match) -> None:
         box = Sandbox()
         before = dict(box.attr_table), box.unknown_attrs
-        with pytest.raises(error):
-            box.allow(owner, accessors=names)  # type: ignore[arg-type]
+        with pytest.raises(error, match=match):
+            box.allow(owner, **kwargs)
 
-        assert (dict(box.attr_table), box.unknown_attrs) == before
+        assert (dict(box.attr_table), box.unknown_attrs) == before and not box.user_access
 
-    def test_a_repeated_name_is_a_no_op(self) -> None:
+    def test_the_same_declaration_again_changes_nothing_and_another_replaces_it(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accessors=["grow"])
+        box.allow(_Widget, accept=["grow"])
         table = box.attr_table
-        box.allow(_Widget, accessors=["grow"])
-
+        box.allow(_Widget, accept=["grow"])
         assert box.attr_table is table
 
-    def test_revoke_removes_added_names_and_drops_an_empty_key(self) -> None:
-        box = Sandbox()
-        box.allow(_Widget, accessors=["grow"], attributes=["size"])
-        box.revoke(_Widget, ["size"])
-        assert box.attr_table[_Widget] == {"grow"}
-        box.revoke(_Widget, ["grow"])
+        box.allow(_Widget, reject=["grow"])
+        assert box.user_access[_Widget].mode == "reject" and "grow" not in box.attr_rules[_Widget]
 
-        assert _Widget not in box.attr_table
-
-    def test_revoke_without_names_clears_one_type_and_the_box(self) -> None:
+    def test_revoke_removes_a_declaration_and_an_unknown_one_raises(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accessors=["grow"])
-        box.allow(None, attributes=["name"])
+        box.allow(_Widget, accept=["grow"])
+        box.allow(None, accept=["name"])
         box.revoke(_Widget)
         box.revoke(None)
 
-        assert _Widget not in box.attr_table and box.unknown_attrs == frozenset()
-
-    def test_revoke_without_names_is_a_no_op_when_nothing_was_added(self) -> None:
-        box = Sandbox()
-        box.revoke(_Widget)
-        box.revoke(None)
-
-        assert dict(box.attr_table) == dict(Sandbox().attr_table)
-
-    def test_revoke_rejects_a_never_added_name_and_a_bare_string(self) -> None:
-        box = Sandbox()
-        with pytest.raises(ValueError, match="never added"):
-            box.revoke(_Widget, ["grow"])
-        with pytest.raises(ValueError, match="never added"):
-            box.revoke(list, ["append"])  # a built-in type never had anything added
-        with pytest.raises(TypeError, match="bare str"):
-            box.revoke(_Widget, "grow")
-        box.revoke(list)  # nothing to clear: a no-op
+        assert _Widget not in box.attr_table and box.unknown_attrs == frozenset() and not box.user_access
+        with pytest.raises(KeyError):
+            box.revoke(_Widget)
+        with pytest.raises(KeyError):
+            box.revoke(list)
 
     def test_a_keyword_name_is_refused_and_a_name_is_stored_nfkc_normalized(self) -> None:
         class _Ligature:
@@ -468,76 +493,55 @@ class TestAllowAndRevoke:
 
         box = Sandbox()
         with pytest.raises(ValueError, match="keyword"):
-            box.allow(None, accessors=["class"])
-        box.allow(_Ligature, attributes=["\ufb01le"])  # the "fi" ligature normalizes to "file"
+            box.allow(None, accept=["class"])
+        box.allow(_Ligature, accept=["\ufb01le"])  # the "fi" ligature normalizes to "file"
 
         assert box.attr_table[_Ligature] == {"file"}
-        box.revoke(_Ligature, ["\ufb01le"])
-        assert _Ligature not in box.attr_table
+
+    def test_a_defined_class_and_an_allowed_class_exclude_each_other(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        with pytest.raises(ValueError, match="define"):
+            box.allow(Ledger)
+        box.undefine("Ledger")
+        box.allow(Ledger, accept=["add"])
+        with pytest.raises(ValueError, match="allow"):
+            box.define(Ledger)
 
     def test_an_allowed_attribute_is_usable_through_the_gate(self) -> None:
         box = Sandbox()
         gate = box.dispatch_tools[ATTR_ALIAS]
         with pytest.raises(Exception, match="on ._Widget. values"):
             gate.invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}})
-        box.allow(_Widget, accessors=["grow"])
+        box.allow(_Widget, accept=["grow"])
 
         assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}}).result == 1
 
-
-class TestMemberKinds:
-    def test_allow_needs_at_least_one_kind(self) -> None:
-        with pytest.raises(ValueError, match="at least one"):
-            Sandbox().allow(_Widget)
-
-    def test_a_method_under_attributes_and_a_field_under_a_method_kind_are_refused(self) -> None:
+    def test_members_holds_only_the_builtin_tables(self) -> None:
         box = Sandbox()
-        with pytest.raises(ValueError, match="is a method"):
-            box.allow(_Widget, attributes=["grow"])
-        with pytest.raises(ValueError, match="not a method"):
-            box.allow(_Widget, mutators=["size"])
+        box.allow(_Widget, accept=["grow"])
+        box.allow(str, accept=["zfill"])
 
-    def test_a_name_under_two_kinds_is_refused_and_changes_nothing(self) -> None:
-        box = Sandbox()
-        box.allow(_Widget, accessors=["grow"])
-        with pytest.raises(ValueError, match="another kind"):
-            box.allow(_Widget, mutators=["grow"])
-        with pytest.raises(ValueError):
-            box.allow(_Widget, accessors=["grow"], mutators=["grow"])
-
-        assert box.members[_Widget].accessors == {"grow"} and not box.members[_Widget].mutators
-
-    def test_members_unknown_members_and_user_members_split_by_kind(self) -> None:
-        box = Sandbox()
-        box.allow(_Widget, mutators=["grow"], attributes=["size"])
-        box.allow(None, accessors=["name"])
-
-        assert box.members[_Widget].mutators == {"grow"} and box.members[_Widget].attributes == {"size"}
-        assert box.unknown_members.accessors == {"name"}
-        assert set(box.user_members) == {_Widget, None}
+        assert _Widget not in box.members and "zfill" not in box.members[str].names
         assert box.members[list].mutators >= {"append"}
-
-    def test_revoke_removes_a_name_from_whichever_kind_holds_it(self) -> None:
-        box = Sandbox()
-        box.allow(_Widget, mutators=["grow"], attributes=["size"])
-        box.revoke(_Widget, ["grow"])
-
-        assert box.members[_Widget].names == {"size"}
 
 
 class TestToDictAndSharing:
     def test_shape_and_follows_changes(self) -> None:
         box = Sandbox([add], is_codeact=True, builtin_level="file")
-        box.allow(_Widget, attributes=["size"], mutators=["grow"])
-        box.allow(None, attributes=["name"])
+        box.allow(_Widget, accept=["size", "grow"])
+        box.allow(None, accept=["name"])
+        box.allow(_Box, reject=["label"])
         d = box.to_dict()
 
         assert list(d["tools"]) == ["add"]
-        assert (d["is_codeact"], d["builtin_level"], d["attr_level"]) == (True, "file", "read_mutate")
-        assert d["user_types"] == {
-            "None": {"accessors": [], "mutators": [], "attributes": ["name"]},
-            f"{_Widget.__module__}.{_Widget.__qualname__}": {"accessors": [], "mutators": ["grow"], "attributes": ["size"]},
+        assert (d["is_codeact"], d["builtin_level"], d["member_level"]) == (True, "file", "read_mutate")
+        assert d["allowed"] == {
+            "None": {"accept": ["name"]},
+            f"{_Widget.__module__}.{_Widget.__qualname__}": {"accept": ["grow", "size"]},
+            f"{_Box.__module__}.{_Box.__qualname__}": {"reject": ["label"]},
         }
+        assert d["imports"] == {}
 
     def test_one_object_shared_by_two_holders_is_one_registry(self) -> None:
         box = Sandbox()
@@ -548,10 +552,10 @@ class TestToDictAndSharing:
 
     def test_two_sandboxes_do_not_share_settings(self) -> None:
         first, second = Sandbox(), Sandbox()
-        first.attr_level = "none"
-        first.allow(_Widget, accessors=["grow"])
+        first.member_level = "none"
+        first.allow(_Widget, accept=["grow"])
 
-        assert second.attr_level == "read_mutate" and _Widget not in second.attr_table
+        assert second.member_level == "read_mutate" and _Widget not in second.attr_table
         assert second.dispatch_tools[ATTR_ALIAS] is not first.dispatch_tools[ATTR_ALIAS]
 
 
@@ -573,7 +577,7 @@ class TestGatesFollowTheSettings:
         with pytest.raises(Exception, match="not in the currently available sandbox"):
             box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
 
-        box.allow(_Cfg, attributes=["level"])
+        box.allow(_Cfg, accept=["level"])
         assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"}).result == 2
 
         box.revoke(_Cfg)
@@ -594,8 +598,8 @@ class TestGatesFollowTheSettings:
         "change",
         [
             lambda b: setattr(b, "builtin_level", "file"),
-            lambda b: setattr(b, "attr_level", "read_only"),
-            lambda b: b.allow(_Widget, accessors=["grow"]),
+            lambda b: setattr(b, "member_level", "read_only"),
+            lambda b: b.allow(_Widget, accept=["grow"]),
         ],
     )
     def test_every_change_rebuilds_both_gates(self, change) -> None:
@@ -611,7 +615,7 @@ class TestGatesFollowTheSettings:
         box = Sandbox()
         before = box.dispatch_tools
         with pytest.raises(ValueError):
-            box.allow(_Widget, accessors=["nope"])
+            box.allow(_Widget, accept=["nope"])
         with pytest.raises(ValueError):
             box.builtin_level = "bogus"
 
@@ -936,3 +940,183 @@ class TestDefine:
         assert "exception class" in box.vet("class E(ValueError):\n    pass")[0]
         with pytest.raises(ValueError, match="exception class"):
             box.run("class E(ValueError):\n    pass")
+
+class TestAddImport:
+    def test_a_statement_string_registers_each_name_it_binds(self) -> None:
+        box = _code_box()
+
+        box.add_import("import math\nimport collections as c\nfrom datetime import date, timedelta as td")
+
+        assert list(box.imports) == ["c", "date", "math", "td"]
+        assert box.imports["math"].value is math and box.imports["td"].value is datetime.timedelta
+        assert box.imports["math"].clause.statement == "import math"
+        assert "sqrt" in box.imports["math"].names and "sqrt" in box.import_attrs
+        assert box.imports["date"].names == frozenset()
+
+    def test_a_clause_and_a_list_of_both_forms_work(self) -> None:
+        box = _code_box()
+
+        box.add_import(ImportClause("math"))
+        box.add_import([ImportClause("datetime", "date"), "import json"])
+
+        assert set(box.imports) == {"math", "date", "json"}
+
+    def test_a_from_import_falls_back_to_a_submodule(self) -> None:
+        box = _code_box()
+
+        box.add_import("from os import path")
+
+        assert box.imports["path"].value is os.path and "join" in box.imports["path"].names
+
+    def test_a_dotted_module_needs_as(self) -> None:
+        box = _code_box()
+
+        box.add_import("import os.path as osp")
+
+        assert box.imports["osp"].value is os.path
+        with pytest.raises(ValueError, match="binds 'os'"):
+            box.add_import("import os.path")
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("x = 1", "only import statements"),
+            ("import math\nx = 1", "line 2: only import statements"),
+            ("from math import *", "star imports"),
+            ("from . import x", "relative import"),
+            ("from .pkg import x", "relative import"),
+            ("import", "not valid Python"),
+            ("", "no import statement"),
+            ("from math import nope", "has no name 'nope'"),
+            ("import math as len", "builtin"),
+            ("import math as __attr__", "reserved"),
+        ],
+    )
+    def test_a_bad_statement_raises_and_registers_nothing(self, text: str, message: str) -> None:
+        box = _code_box()
+
+        with pytest.raises(ValueError, match=message):
+            box.add_import(text)
+
+        assert not box.imports
+
+    def test_a_missing_module_raises_import_error(self) -> None:
+        with pytest.raises(ImportError):
+            _code_box().add_import("import no_such_module_anywhere")
+
+    def test_a_statement_sandbox_and_a_bad_type_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="CodeAct sandbox"):
+            Sandbox([add]).add_import("import math")
+        with pytest.raises(TypeError):
+            _code_box().add_import([3])  # type: ignore[list-item]
+
+    def test_the_same_clause_again_is_a_no_op_and_a_different_one_under_the_name_raises(self) -> None:
+        box = _code_box()
+        box.add_import("import math")
+        before = box.imports
+
+        box.add_import("import math")
+        assert box.imports is before
+        with pytest.raises(ValueError, match="already bound"):
+            box.add_import("import json as math")
+
+    def test_a_failing_batch_registers_nothing(self) -> None:
+        box = _code_box()
+
+        with pytest.raises(ValueError):
+            box.add_import(["import math", "import json as math"])
+
+        assert not box.imports
+
+    def test_a_name_clash_with_a_tool_a_defined_class_or_a_later_registration_raises(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        with pytest.raises(ValueError, match="tool name"):
+            box.add_import("import json as add")
+        with pytest.raises(ValueError, match="defined class"):
+            box.add_import("import json as Ledger")
+
+        box.add_import("import json")
+        with pytest.raises(ValueError, match="imported name"):
+            box.register_tool(_tool("json"))
+        with pytest.raises(ValueError, match="imported name"):
+            box.define(type("json", (), {}))
+
+    def test_remove_import_removes_by_the_bound_name(self) -> None:
+        box = _code_box()
+        box.add_import("import numbers as n\nfrom datetime import date")
+
+        box.remove_import("n")
+
+        assert list(box.imports) == ["date"] and "Number" not in box.import_attrs
+        with pytest.raises(KeyError):
+            box.remove_import("numbers")
+
+    def test_to_dict_lists_the_import_statements(self) -> None:
+        box = _code_box()
+        box.add_import("import math\nfrom datetime import date as d")
+
+        assert box.to_dict()["imports"] == {"d": "from datetime import date as d", "math": "import math"}
+
+    def test_the_render_groups_from_imports_by_exact_module(self) -> None:
+        box = _code_box()
+        assert "# IMPORTS" not in box.render()
+
+        box.add_import("import math\nimport numbers as n\nfrom datetime import timedelta as td, date\nfrom os import path")
+
+        text = box.render()
+        section = text[text.index("# IMPORTS"):text.index("# BUILTIN-TYPE METHODS")]
+        assert section.splitlines()[2:] == [
+            "import math",
+            "import numbers as n",
+            "from datetime import date, timedelta as td",
+            "from os import path",
+            "",
+        ]
+        assert text.index("# TOOLS") < text.index("# IMPORTS") < text.index("# BUILTIN-TYPE METHODS")
+
+    def test_scripts_use_the_names_and_the_matching_import_is_stripped(self) -> None:
+        box = _code_box()
+        box.add_import("import math\nfrom datetime import date, timedelta as td")
+        script = "import math\nfrom datetime import date, timedelta as td\nout = (math.sqrt(16), str(date(2026, 1, 1) + td(days=2)))"
+
+        assert box.vet(script) == []
+        namespace, attempt = box.run(script)
+
+        assert attempt.error is None and namespace["out"] == (4.0, "2026-01-03")
+        assert "math" in namespace
+
+    def test_a_stripped_import_does_not_shift_the_line_numbers(self) -> None:
+        box = _code_box()
+        box.add_import("import math")
+
+        issues = box.vet("import math\nx = 1\ny = nope")
+
+        assert issues == ["line 3: name 'nope' is not defined."]
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "import os",
+            "import math as m",
+            "from math import sqrt",
+            "def f():\n    import math\nx = 1",
+            "import math, json",
+        ],
+    )
+    def test_any_other_import_is_an_issue_that_lists_what_is_available(self, script: str) -> None:
+        box = _code_box()
+        box.add_import("import math")
+
+        issues = box.vet(script)
+
+        assert len(issues) == 1 and "Already imported: math. Do not write imports." in issues[0]
+
+    def test_an_import_with_nothing_registered_keeps_the_old_message(self) -> None:
+        assert _code_box().vet("import os") == ["line 1: Import syntax is not available."]
+
+    def test_a_script_of_only_registered_imports_is_empty(self) -> None:
+        box = _code_box()
+        box.add_import("import math")
+
+        assert box.vet("import math")[0].startswith("no code found")

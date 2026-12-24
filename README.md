@@ -293,17 +293,19 @@ print(result.result)
 The `sandbox` argument takes a list of tools, as above, or a `Sandbox` you build
 yourself. A `Sandbox` holds the tools and the limits on what a script may do:
 `builtin_level` (`"none"` for tools only, `"standard"`, `"file"` which adds
-`open`) and `attr_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
+`open`) and `member_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
 for the methods a script may call on built-in types, and
-`allow(type_, accessors=..., mutators=..., attributes=...)` / `revoke(type_, names)`
-for your own classes (accessors return a value, mutators change the object in
-place, attributes are read without calling). `agent.sandbox` is the agent's own;
+`allow(type_, accept=[...])` / `allow(type_, reject=[...])` / `revoke(type_)`
+for the types a tool or an import hands back: an accept list names exactly what a
+script may use, a reject list allows every public name but those, and a type given
+neither allows every public name (names starting with an underscore never work). A
+built-in type or `None` (any type you did not list) takes an accept list only, which
+adds names to what `member_level` permits. `agent.sandbox` is the agent's own;
 give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
-`allow` is for types the model already knows from training (a library's own
-classes, with exactly the members you list). For a class of your own that the
-model has never seen, register it with `define(MyClass)` on a CodeAct sandbox
+`allow` is for types the model already knows from training. For a class of your
+own that the model has never seen, register it with `define(MyClass)` on a CodeAct sandbox
 (`Sandbox(..., is_codeact=True)`, or the agent's own `agent.sandbox`): scripts
 build it by name, the model is shown its source exactly as you wrote it, and
 an instance of it, like an instance of a class the script wrote, is used
@@ -313,6 +315,18 @@ and names inherited from a base you did not define as well are not available;
 vets none of it: what a method does is your responsibility, as with a tool. A
 script cannot subclass an exception class at any level, and a class with its
 own metaclass (a pydantic model, say) can be defined but not subclassed.
+
+On a CodeAct sandbox, `add_import("import math\nfrom datetime import date")` (or an
+`ImportClause(module, target, alias)`, or a list of either) gives a script those names
+without an import statement: they are imported on the host when you register them, and a
+script that writes the same import has it dropped (any other import is reported, with the
+list of what is imported). A registered module's public names work, and a module you did
+not register is never reachable through it (`from os import path` registers `os.path`).
+What an imported function returns follows the normal rules, so open a returned type with
+`allow(date)`. `remove_import(alias)` removes one. An import runs the module's own code with
+your permissions: register only modules you would let a script call. A call into an
+imported function, like a tool call, finishes before the script's time limit is
+checked (`time.sleep(60)` waits the full minute).
 
 A `Sandbox` also vets and runs a CodeAct-style script on its own, with no agent
 (build it with `is_codeact=True`; the flag picks the builtin and attribute

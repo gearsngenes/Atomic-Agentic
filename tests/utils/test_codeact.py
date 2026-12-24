@@ -16,6 +16,7 @@ from atomic_agentic.utils.codeact import (
     class_source_text,
     gate_script,
     render_script_failure,
+    type_attribute_names,
 )
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
 
@@ -361,3 +362,47 @@ class TestRenderScriptFailure:
         attempt = failed_attempt("while True:\n    pass", timeout=0.2)
 
         assert "ScriptTimeoutError: the script ran past its 0.2 second limit" in render_script_failure(attempt, 2000)
+
+class TestTypeAttributeNames:
+    def test_a_plain_class_gives_class_names_annotations_and_stores(self) -> None:
+        class Plain:
+            kind = 1
+            size: int
+
+            def __init__(self) -> None:
+                self.stored = 2
+
+            def go(self) -> None:
+                pass
+
+        assert {"kind", "size", "stored", "go"} <= type_attribute_names(Plain)
+        assert not any(name.startswith("_") for name in type_attribute_names(Plain))
+
+    def test_names_a_base_gives_are_included_and_a_builtin_base_adds_its_public_names(self) -> None:
+        class Base:
+            from_base = 1
+
+        class Child(Base, dict):
+            own = 2
+
+        names = type_attribute_names(Child)
+
+        assert {"from_base", "own", "get", "items"} <= names
+
+    def test_a_dataclass_gives_its_fields(self) -> None:
+        import dataclasses
+
+        @dataclasses.dataclass
+        class Row:
+            label: str
+            count: int = 0
+
+        assert {"label", "count"} <= type_attribute_names(Row)
+
+    def test_a_pydantic_model_gives_its_fields_and_inherited_methods(self) -> None:
+        pydantic = pytest.importorskip("pydantic")
+
+        class Item(pydantic.BaseModel):
+            name: str
+
+        assert {"name", "model_dump"} <= type_attribute_names(Item)

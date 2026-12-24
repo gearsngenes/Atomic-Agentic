@@ -11,12 +11,16 @@ and the settings are then shared). It holds:
   ``"replace"``) and every name is checked with ``check_script_tool_name``;
 - the immutable ``is_codeact`` flag, which picks the constant tables
   (``constants/sandbox.py``) read for the builtins and attributes;
-- ``builtin_level`` (``"none"``, ``"standard"``, ``"file"``) and ``attr_level``
-  (``"none"``, ``"read_only"``, ``"read_mutate"``), each a validated property;
-- your own types: ``allow`` / ``revoke`` names for a type you define
-  (``None`` is the unknown-type box), each declared as an accessor, a mutator
-  or an attribute (``TypeMembers``). They apply at every level; built-in types
-  are owned by the attribute level and refused;
+- ``builtin_level`` (``"none"``, ``"standard"``, ``"file"``) and ``member_level``
+  (``"none"``, ``"read_only"``, ``"read_mutate"``: the methods a script may call on
+  builtin types), each a validated property;
+- ``allow(type_, accept=... | reject=...)`` / ``revoke(type_)``: what a script may use
+  on values of a type (``TypeAccess``): an accept list, a reject list, or neither
+  (every public name). A builtin type or ``None`` (the unknown-type box) takes an
+  accept list only, which adds names to what the level permits;
+- imports registered with ``add_import`` (CodeAct only): names a script uses without
+  writing an import, resolved on the host and bound in its namespace
+  (``remove_import(alias)`` removes one);
 - ``render()``: the text the model is shown for this sandbox;
 - classes registered with ``define(cls)`` (CodeAct only): real classes a script
   uses by name, shown to the model with their source; an instance of one, like
@@ -28,9 +32,11 @@ and the settings are then shared). It holds:
   wants ``is_codeact=True``).
 
 The derived read surfaces are what the gates and the parsers read: ``builtins``,
-the flat ``attr_table`` / ``unknown_attrs``, and the by-kind ``members`` /
-``unknown_members`` / ``user_members``. Every change (a level or ``allow`` /
-``revoke``) replaces the underlying sets, never edits them, then rebuilds the
+the finite ``attr_table`` / ``unknown_attrs`` (names the static checks and the render
+know), the gates' ``attr_rules`` (a frozenset, or a ``TypeAccess`` that also admits
+names the type gains at run time), the by-kind ``members`` of the builtin tables and
+``user_access``. Every change (a level, ``allow`` / ``revoke`` or an import) replaces
+the underlying sets, never edits them, then rebuilds the
 two gates, so ``dispatch_tools`` always reflects the settings in force (a gate
 fetched earlier keeps its old tables). No name starting with ``_`` can ever be
 allowed, so dunder and private names are absent from every table by
@@ -39,7 +45,9 @@ construction.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import importlib
 import inspect
 import io
 import keyword
@@ -47,28 +55,29 @@ import logging
 import traceback
 import unicodedata
 import weakref
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from types import MappingProxyType
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from types import MappingProxyType, ModuleType
 from typing import Any, Literal, Optional
 
 from ..a2a import A2AClientHub
 from ..adapters import to_tool, to_tools
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, PY_BUILTIN_ALIAS
 from ..constants.sandbox import (
-    ATTR_LEVELS,
     BUILTIN_LEVELS,
     CODE_ATTRS,
     CODE_BUILTINS,
     CODE_FILE_ATTRS,
     FILE_ATTRS,
+    MEMBER_LEVELS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
+    UNSAFE_BUILTIN_MEMBERS,
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
-from ..models.agents.sandbox import DefinedClass, TypeMembers
+from ..models.agents.sandbox import BoundImport, DefinedClass, ImportClause, TypeAccess, TypeMembers
 from ..models.agents.script_models import ScriptAttempt
-from ..utils.codeact import check_script, class_attribute_names, class_source_text, gate_script
+from ..utils.codeact import check_script, class_attribute_names, class_source_text, gate_script, type_attribute_names
 from ..utils.codeact_runtime import build_namespace, execute_script
 from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
@@ -91,6 +100,17 @@ def _check_level(value: str, levels: tuple[str, ...], label: str) -> str:
     return value
 
 
+def _check_script_name(name: str, method: str) -> None:
+    """Raise ``ValueError`` for a name a script cannot bind (the tool-name rules, worded for a class or an import)."""
+    try:
+        check_script_tool_name(name)
+    except ValueError:
+        raise ValueError(
+            f"Sandbox.{method}: {name!r} cannot be used as a script name "
+            "(a reserved framework name, a '_SUB_' prefix or a Python builtin)."
+        ) from None
+
+
 class Sandbox(Mapping[str, AtomicInvokable]):
     """Tools plus the level settings that bound a script. Lookups match any NFKC-equivalent spelling. See the module docstring."""
 
@@ -100,7 +120,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         *,
         is_codeact: bool = False,
         builtin_level: str = "standard",
-        attr_level: str = "read_mutate",
+        member_level: str = "read_mutate",
     ) -> None:
         """
         1. ``is_codeact`` must be a ``bool``.
@@ -112,9 +132,10 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             raise TypeError(f"is_codeact must be a bool, got {type(is_codeact).__name__}.")
         self._is_codeact = is_codeact
         self._builtin_level = _check_level(builtin_level, BUILTIN_LEVELS, "builtin_level")
-        self._attr_level = _check_level(attr_level, ATTR_LEVELS, "attr_level")
+        self._member_level = _check_level(member_level, MEMBER_LEVELS, "member_level")
         self._tools: dict[str, AtomicInvokable] = {}
-        self._user_attrs: Mapping[type | None, TypeMembers] = MappingProxyType({})
+        self._user_access: Mapping[type | None, TypeAccess] = MappingProxyType({})
+        self._imports: Mapping[str, BoundImport] = MappingProxyType({})
         self._defined: Mapping[str, DefinedClass] = MappingProxyType({})
         self._warned_foreign: weakref.WeakSet[type] = weakref.WeakSet()
         self._refresh()
@@ -202,6 +223,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
                 check_script_tool_name(invokable.name)
                 if invokable.name in self._defined:
                     raise ValueError(f"Sandbox: {invokable.name!r} is a defined class name.")
+                if invokable.name in self._imports:
+                    raise ValueError(f"Sandbox: {invokable.name!r} is an imported name.")
                 if invokable.name in incoming:
                     raise ValueError(
                         f"Sandbox: duplicate tool name in incoming batch: {invokable.name!r}."
@@ -245,13 +268,13 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._refresh()
 
     @property
-    def attr_level(self) -> str:
-        """``"none"``, ``"read_only"`` (no in-place methods) or ``"read_mutate"``."""
-        return self._attr_level
+    def member_level(self) -> str:
+        """The methods a script may call on builtin types: ``"none"``, ``"read_only"`` (no in-place methods) or ``"read_mutate"``."""
+        return self._member_level
 
-    @attr_level.setter
-    def attr_level(self, value: str) -> None:
-        self._attr_level = _check_level(value, ATTR_LEVELS, "attr_level")
+    @member_level.setter
+    def member_level(self, value: str) -> None:
+        self._member_level = _check_level(value, MEMBER_LEVELS, "member_level")
         self._refresh()
 
     @property
@@ -261,22 +284,22 @@ class Sandbox(Mapping[str, AtomicInvokable]):
 
     @property
     def members(self) -> Mapping[type, TypeMembers]:
-        """Every type's members at the current levels (builtin, file-object and your own types), by kind."""
+        """The builtin and file-object types' members at the current levels, by kind (no ``allow`` additions)."""
         return self._members
 
     @property
-    def unknown_members(self) -> TypeMembers:
-        """The names allowed on a value whose type has no entry, by kind."""
-        return self._unknown_members
+    def user_access(self) -> Mapping[type | None, TypeAccess]:
+        """What ``allow`` declared, by type (``None`` is the unknown-type box)."""
+        return self._user_access
 
     @property
-    def user_members(self) -> Mapping[type | None, TypeMembers]:
-        """What ``allow`` added, by type (``None`` is the unknown-type box)."""
-        return self._user_attrs
+    def attr_rules(self) -> Mapping[type, Container[str]]:
+        """What the gates read: per type a frozenset of names or a ``TypeAccess``; ``name in rule`` decides."""
+        return self._attr_rules
 
     @property
     def attr_table(self) -> Mapping[type, frozenset[str]]:
-        """Type to allowed attribute names: the level's table plus your own types. No ``None`` key."""
+        """Type to the names the static checks and the render know: the level's table, a builtin type's additions and a custom type's ``known``. No ``None`` key."""
         return self._attr_table
 
     @property
@@ -288,107 +311,187 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self,
         type_: type | None,
         *,
-        mutators: Iterable[str] = (),
-        accessors: Iterable[str] = (),
-        attributes: Iterable[str] = (),
+        accept: Iterable[str] | None = None,
+        reject: Iterable[str] | None = None,
     ) -> None:
         """
-        Add names for one of your own types, each under the kind it is:
-        ``accessors`` (methods that return a value and leave the object
-        unchanged), ``mutators`` (methods that change it in place) and
-        ``attributes`` (read without calling). ``None`` addresses the
-        unknown-type box. Applies at every level. A subclass of a listed type
-        also gets that type's names, so it cannot be narrower than its parent.
+        Declare what a script may use on values of ``type_`` beyond the sandbox's
+        own tables. ``accept`` lists the allowed names; ``reject`` allows every
+        public name except those; neither allows every public name, including
+        ones the type inherits. One list at most. Calling again for the same type
+        replaces its declaration. ``None`` addresses the unknown-type box. A
+        subclass of a declared type also gets its names.
 
-        1. ``type_`` is ``None`` or a type that is not a built-in type (the
-           attribute level owns those); at least one name overall.
-        2. Each name passes ``validate_name`` (stored in its NFKC form), does
-           not start with ``_``, and, for a type, exists on it (a class
-           attribute or a field annotated along its MRO). Accessors and
-           mutators must be methods of the class; an attribute must not be.
-        3. A name already held under another kind for the type raises
-           (``revoke`` it first). Nothing new: return. Otherwise replace the
-           table and refresh.
+        1. ``type_`` is ``None`` or a class (``TypeError``); a bare ``str`` list is
+           a ``TypeError``; both lists, or an empty list, is a ``ValueError``.
+        2. ``object`` and a class registered with ``define`` are refused.
+        3. ``None`` and any builtin type take an accept list only (it adds names
+           to what the member level permits; lower the level to narrow).
+        4. Every name passes ``validate_name`` (NFKC) and does not start with ``_``;
+           a builtin type's names are not in ``UNSAFE_BUILTIN_MEMBERS``; for a type
+           each name must exist on it (a class attribute, or a field annotated
+           along its MRO).
+        5. Build the ``TypeAccess`` (``known`` is the accept list, or the type's
+           public names minus the reject list); the same declaration again
+           changes nothing; otherwise replace the table and refresh.
         """
-        if type_ is not None:
-            if not isinstance(type_, type):
-                raise TypeError(f"Sandbox: type_ must be a type or None, got {type(type_).__name__}.")
-            if type_.__module__ == "builtins":
-                raise ValueError(f"Sandbox: {type_.__name__} is a built-in type; set attr_level instead.")
-        kinds: dict[str, frozenset[str]] = {}
-        for kind, names in (("accessors", accessors), ("mutators", mutators), ("attributes", attributes)):
+        if type_ is not None and not isinstance(type_, type):
+            raise TypeError(f"Sandbox: type_ must be a type or None, got {type(type_).__name__}.")
+        lists: dict[str, frozenset[str]] = {}
+        for label, names in (("accept", accept), ("reject", reject)):
+            if names is None:
+                continue
             if isinstance(names, (str, bytes)):
-                raise TypeError(f"Sandbox: {kind} must be an iterable of names, not a bare {type(names).__name__}.")
-            kinds[kind] = frozenset(validate_name(name, "attribute name") for name in names)
-        if not any(kinds.values()):
-            raise ValueError("Sandbox.allow needs at least one of mutators, accessors, attributes.")
-        for kind, names in kinds.items():
+                raise TypeError(f"Sandbox: {label} must be an iterable of names, not a bare {type(names).__name__}.")
+            lists[label] = frozenset(validate_name(name, "attribute name") for name in names)
+            if not lists[label]:
+                raise ValueError(f"Sandbox: {label} is empty; leave it out to allow every public name.")
+        if len(lists) == 2:
+            raise ValueError("Sandbox.allow takes an accept list or a reject list, not both.")
+        label = "the unknown-type box" if type_ is None else type_.__name__
+        if type_ is object:
+            raise ValueError("Sandbox: object would open every type; use None for the unknown-type box.")
+        if type_ is not None and any(record.cls is type_ for record in self._defined.values()):
+            raise ValueError(f"Sandbox: {label} is registered with define; undefine it first.")
+        is_builtin = type_ is None or type_.__module__ == "builtins"
+        if is_builtin and "accept" not in lists:
+            raise ValueError(f"Sandbox: {label} takes an accept list only.")
+        for names in lists.values():
             for name in sorted(names):
                 if name.startswith("_"):
                     raise ValueError(f"Sandbox: {name!r} starts with '_' and can never be allowed.")
-                if type_ is None:
-                    continue
-                if not (
+                if is_builtin and name in UNSAFE_BUILTIN_MEMBERS:
+                    raise ValueError(f"Sandbox: {name!r} can never be allowed: a format string reads attributes the gate never sees.")
+                if type_ is not None and not (
                     hasattr(type_, name)
                     or any(name in inspect.get_annotations(base) for base in type_.__mro__)
                 ):
-                    raise ValueError(f"Sandbox: {type_.__name__} has no attribute {name!r}.")
-                is_method = callable(getattr(type_, name, None))
-                if kind == "attributes" and is_method:
-                    raise ValueError(
-                        f"Sandbox: {name!r} is a method of {type_.__name__}; declare it under accessors or mutators."
-                    )
-                if kind != "attributes" and not is_method:
-                    raise ValueError(
-                        f"Sandbox: {name!r} is not a method of {type_.__name__}; declare it under attributes."
-                    )
-        added = TypeMembers(**kinds)
-        current = self._user_attrs.get(type_, TypeMembers())
-        try:
-            merged = current | added
-        except ValueError:
-            held = sorted(
-                f"{name} ({kind})"
-                for kind in ("accessors", "mutators", "attributes")
-                for name in getattr(current, kind) & added.names - getattr(added, kind)
-            )
-            label = "the unknown-type box" if type_ is None else type_.__name__
-            raise ValueError(
-                f"Sandbox: already allowed under another kind for {label}: {', '.join(held)}; revoke it first."
-            ) from None
-        if merged == current:
-            return
-        self._user_attrs = MappingProxyType({**self._user_attrs, type_: merged})
-        self._refresh()
-
-    def revoke(self, type_: type | None, names: Optional[Iterable[str]] = None) -> None:
-        """
-        Remove names added through ``allow``, from whichever kind holds them;
-        ``names=None`` removes every addition for ``type_`` (a no-op when there
-        is none).
-
-        1. A name that was never added raises ``ValueError`` (so does any name
-           for a type that was never allowed).
-        2. Replace the table (dropping the key once empty) and refresh.
-        """
-        current = self._user_attrs.get(type_, TypeMembers())
-        if names is None:
-            removing = current.names
+                    raise ValueError(f"Sandbox: {label} has no attribute {name!r}.")
+        if "accept" in lists:
+            access = TypeAccess(accept=lists["accept"], known=lists["accept"])
         else:
-            if isinstance(names, (str, bytes)):
-                raise TypeError(f"Sandbox: names must be an iterable of names, not a bare {type(names).__name__}.")
-            removing = frozenset(unicodedata.normalize("NFKC", name) for name in names)
-        never_added = sorted(removing - current.names)
-        if never_added:
-            raise ValueError(f"Sandbox: attribute(s) were never added: {', '.join(never_added)}.")
-        if not removing:
+            known = type_attribute_names(type_)
+            if "reject" in lists:
+                access = TypeAccess(reject=lists["reject"], known=known - lists["reject"])
+            else:
+                access = TypeAccess(known=known)
+        if self._user_access.get(type_) == access:
             return
-        remaining = current.without(removing)
-        table = {**self._user_attrs, type_: remaining}
-        if not remaining:
-            del table[type_]
-        self._user_attrs = MappingProxyType(table)
+        self._user_access = MappingProxyType({**self._user_access, type_: access})
         self._refresh()
+
+    def revoke(self, type_: type | None) -> None:
+        """Remove ``type_``'s ``allow`` declaration; a type with none raises ``KeyError``. Refreshes."""
+        if type_ not in self._user_access:
+            raise KeyError(type_)
+        self._user_access = MappingProxyType({k: v for k, v in self._user_access.items() if k is not type_})
+        self._refresh()
+
+    @property
+    def imports(self) -> Mapping[str, BoundImport]:
+        """The registered imports by the name a script uses. Read-only."""
+        return self._imports
+
+    @property
+    def import_attrs(self) -> frozenset[str]:
+        """Every registered module's readable names together: what the draft-time check accepts."""
+        return self._import_attrs
+
+    def add_import(self, imports: str | ImportClause | Iterable[str | ImportClause]) -> None:
+        """
+        Register names a script may use without writing an import (CodeAct
+        sandboxes only). Each is imported on the host now, so a failure surfaces
+        here and module code never runs inside a script's deadline.
+
+        1. The sandbox must be a CodeAct one (``ValueError``); ``imports`` is an
+           import statement string, an ``ImportClause`` or an iterable of either
+           (``TypeError``).
+        2. A string must hold only ``import`` / ``from ... import`` statements; a
+           relative import or ``*`` is a ``ValueError``.
+        3. Each clause's bound name must be a name a tool could have and must not
+           be a tool, a defined class or another import (the same clause again
+           is skipped; a different clause under a used name raises).
+        4. Resolve it: ``importlib.import_module`` (``ImportError`` propagates),
+           then ``getattr`` for a target, falling back to the submodule.
+        5. Nothing is registered unless the whole batch passes; then replace the
+           table and refresh.
+        """
+        if not self._is_codeact:
+            raise ValueError("Sandbox.add_import: only a CodeAct sandbox (is_codeact=True) takes imports.")
+        items = [imports] if isinstance(imports, (str, ImportClause)) else list(imports)
+        clauses: list[ImportClause] = []
+        for item in items:
+            if isinstance(item, ImportClause):
+                clauses.append(item)
+            elif isinstance(item, str):
+                clauses.extend(self._parse_imports(item))
+            else:
+                raise TypeError(f"Sandbox.add_import: expected a str or ImportClause, got {type(item).__name__}.")
+        incoming: dict[str, BoundImport] = {}
+        for clause in clauses:
+            name = clause.bound
+            _check_script_name(name, "add_import")
+            if name in self._tools:
+                raise ValueError(f"Sandbox.add_import: {name!r} is a tool name.")
+            if name in self._defined:
+                raise ValueError(f"Sandbox.add_import: {name!r} is a defined class name.")
+            current = incoming.get(name) or self._imports.get(name)
+            if current is not None:
+                if current.clause == clause:
+                    continue
+                raise ValueError(f"Sandbox.add_import: {name!r} is already bound by {current.clause.statement!r}.")
+            value = self._resolve_import(clause)
+            module_names = (
+                frozenset(n for n in dir(value) if not n.startswith("_")) if isinstance(value, ModuleType) else frozenset()
+            )
+            incoming[name] = BoundImport(clause, value, module_names)
+        if incoming:
+            self._imports = MappingProxyType(dict(sorted({**self._imports, **incoming}.items())))
+            self._refresh()
+
+    def remove_import(self, alias: str) -> None:
+        """Remove the import a script uses under ``alias`` (NFKC-normalized); an unknown name raises ``KeyError``."""
+        key = unicodedata.normalize("NFKC", alias) if isinstance(alias, str) else alias
+        if key not in self._imports:
+            raise KeyError(alias)
+        self._imports = MappingProxyType({n: b for n, b in self._imports.items() if n != key})
+        self._refresh()
+
+    @staticmethod
+    def _parse_imports(text: str) -> list[ImportClause]:
+        """The clauses of a string of import statements; anything else is a ``ValueError``."""
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as e:
+            raise ValueError(f"Sandbox.add_import: not valid Python: {e.msg}.") from None
+        clauses: list[ImportClause] = []
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                clauses.extend(ImportClause(alias.name, alias=alias.asname) for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level or not node.module:
+                    raise ValueError(f"Sandbox.add_import: line {node.lineno}: a relative import has no package to be relative to.")
+                clauses.extend(ImportClause(node.module, alias.name, alias.asname) for alias in node.names)
+            else:
+                raise ValueError(f"Sandbox.add_import: line {node.lineno}: only import statements are allowed.")
+        if not clauses:
+            raise ValueError("Sandbox.add_import: no import statement found.")
+        return clauses
+
+    @staticmethod
+    def _resolve_import(clause: ImportClause) -> Any:
+        """The object ``clause`` binds: the module, or its target (an attribute, else a submodule)."""
+        module = importlib.import_module(clause.module)
+        if clause.target is None:
+            return module
+        try:
+            return getattr(module, clause.target)
+        except AttributeError:
+            pass
+        try:
+            return importlib.import_module(f"{clause.module}.{clause.target}")
+        except ImportError:
+            raise ValueError(f"Sandbox.add_import: module {clause.module!r} has no name {clause.target!r}.") from None
 
     @property
     def defined(self) -> Mapping[str, DefinedClass]:
@@ -419,13 +522,17 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         if not self._is_codeact:
             raise ValueError("Sandbox.define: only a CodeAct sandbox (is_codeact=True) takes defined classes.")
         if cls.__module__ == "builtins":
-            raise ValueError(f"Sandbox.define: {cls.__name__} is a built-in type; set attr_level instead.")
+            raise ValueError(f"Sandbox.define: {cls.__name__} is a built-in type; use allow(type, accept=...) instead.")
         name = unicodedata.normalize("NFKC", cls.__name__)
         if not name.isidentifier() or keyword.iskeyword(name) or DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
             raise ValueError(f"Sandbox.define: {name!r} is not a name a script can use for a class.")
-        check_script_tool_name(name)
+        _check_script_name(name, "define")
         if name in self._tools:
             raise ValueError(f"Sandbox.define: {name!r} is a tool name.")
+        if name in self._imports:
+            raise ValueError(f"Sandbox.define: {name!r} is an imported name.")
+        if cls in self._user_access:
+            raise ValueError(f"Sandbox.define: {cls.__name__} is declared with allow; revoke it first.")
         existing = self._defined.get(name)
         if existing is not None:
             if existing.cls is cls:
@@ -452,7 +559,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         qualname = f"{type_.__module__}.{type_.__qualname__}"
         logger.warning(
             f"a script was refused an attribute on {qualname}, a type this sandbox does not know; to permit it, "
-            f"call Sandbox.allow({qualname}, accessors=..., attributes=...) or, for a class you wrote, "
+            f"call Sandbox.allow({qualname}, accept=...) or, for a class you wrote, "
             f"Sandbox.define({qualname})."
         )
 
@@ -472,28 +579,36 @@ class Sandbox(Mapping[str, AtomicInvokable]):
 
         1. Builtins and the base member table come from the flag's tables at the current levels.
         2. At the ``"file"`` builtin level the file-object members join the table.
-        3. Your own types join it; the ``None`` key is the unknown box.
-        4. The flat views and the mutator set are derived (the defined classes'
-           attribute names too), and both gates are rebuilt.
+        3. ``allow`` declarations join the views: a builtin type's accept list adds names to
+           its entry, any other type gets its ``TypeAccess`` as the gate's rule and its
+           ``known`` names as the finite entry; the ``None`` key is the unknown box.
+        4. The defined classes' and imports' names are derived, and both gates are rebuilt.
         """
         builtins_by_level = CODE_BUILTINS if self._is_codeact else STATEMENT_BUILTINS
         attrs_by_level = CODE_ATTRS if self._is_codeact else STATEMENT_ATTRS
-        table: dict[type, TypeMembers] = dict(attrs_by_level[self._attr_level])
-        extras = [self._user_attrs]
+        table: dict[type, TypeMembers] = dict(attrs_by_level[self._member_level])
         if self._builtin_level == "file":
             file_attrs = CODE_FILE_ATTRS if self._is_codeact else FILE_ATTRS
-            extras.insert(0, file_attrs[self._attr_level])
-        for extra in extras:
-            for owner, members in extra.items():
-                if owner is not None:
-                    table[owner] = table.get(owner, TypeMembers()) | members
-        unknown = self._user_attrs.get(None, TypeMembers())
+            for owner, members in file_attrs[self._member_level].items():
+                table[owner] = table.get(owner, TypeMembers()) | members
+        names: dict[type, frozenset[str]] = {owner: members.names for owner, members in table.items()}
+        rules: dict[type, Container[str]] = dict(names)
+        unknown: frozenset[str] = frozenset()
+        for owner, access in self._user_access.items():
+            if owner is None:
+                unknown = access.known
+            elif owner.__module__ == "builtins":  # an accept list only: it adds to the level's names
+                names[owner] = rules[owner] = names.get(owner, frozenset()) | access.known
+            else:
+                names[owner] = access.known
+                rules[owner] = access
         self._builtins = builtins_by_level[self._builtin_level]
         self._members = MappingProxyType(table)
-        self._unknown_members = unknown
-        self._attr_table = MappingProxyType({owner: members.names for owner, members in table.items()})
-        self._unknown_attrs = unknown.names
+        self._attr_table = MappingProxyType(names)
+        self._attr_rules = MappingProxyType(rules)
+        self._unknown_attrs = unknown
         self._defined_attrs = frozenset().union(*(record.attrs for record in self._defined.values()))
+        self._import_attrs = frozenset().union(*(bound.names for bound in self._imports.values()))
         self._builtin_gate = make_builtin_gate(self)
         self._attr_gate = make_attr_gate(self)
 
@@ -621,19 +736,24 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     # Snapshot
     # ------------------------------------------------------------------ #
     def to_dict(self) -> dict[str, Any]:
-        """Debugging snapshot: each tool's snapshot by name, the flag, both levels and your own types."""
-        user_types = {
+        """Debugging snapshot: each tool's snapshot by name, the flag, both levels, what ``allow`` declared, the defined classes and the imports."""
+        allowed = {
             "None" if owner is None
             else owner.__qualname__ if owner.__module__ == "builtins"
-            else f"{owner.__module__}.{owner.__qualname__}": members.to_dict()
-            for owner, members in self._user_attrs.items()
+            else f"{owner.__module__}.{owner.__qualname__}": (
+                {"accept": sorted(access.accept)} if access.mode == "accept"
+                else {"reject": sorted(access.reject)} if access.mode == "reject"
+                else {"all": True}
+            )
+            for owner, access in self._user_access.items()
         }
         return {
             "tools": {name: tool.to_dict() for name, tool in self._tools.items()},
             "is_codeact": self._is_codeact,
             "builtin_level": self._builtin_level,
-            "attr_level": self._attr_level,
-            "user_types": dict(sorted(user_types.items())),
+            "member_level": self._member_level,
+            "allowed": dict(sorted(allowed.items())),
+            "imports": {alias: bound.clause.statement for alias, bound in self._imports.items()},
             "defined": {
                 name: f"{record.cls.__module__}.{record.cls.__qualname__}" for name, record in self._defined.items()
             },

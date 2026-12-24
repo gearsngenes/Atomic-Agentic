@@ -309,7 +309,7 @@ def _sandbox(*, unknown=(), **kwargs) -> Sandbox:
     """A statement sandbox at the given levels, with names added to the unknown-type box."""
     box = Sandbox(**kwargs)
     if unknown:
-        box.allow(None, accessors=unknown)
+        box.allow(None, accept=unknown)
     return box
 
 
@@ -829,8 +829,8 @@ class TestParserReadsSandbox:
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement("z = r.other()", box)
 
-    def test_an_attr_level_of_none_leaves_only_the_unknown_box(self) -> None:
-        box = _sandbox(attr_level="none")
+    def test_a_member_level_of_none_leaves_only_the_unknown_box(self) -> None:
+        box = _sandbox(member_level="none")
 
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             parse_statement("z = s.upper()", box)

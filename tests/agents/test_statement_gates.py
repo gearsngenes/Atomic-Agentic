@@ -121,7 +121,7 @@ class TestAttrCallTool:
 
     def test_method_with_a_keyword_named_obj_dispatches(self) -> None:
         box = Sandbox()
-        box.allow(_Node, accessors=["attach"])
+        box.allow(_Node, accept=["attach"])
 
         assert _attr_on(box.dispatch_tools[ATTR_ALIAS], _Node(), "attach", obj=5) == 5
 
@@ -220,7 +220,7 @@ class TestGatesFollowTheSandboxSettings:
     def test_a_method_added_is_per_sandbox(self) -> None:
         box, other = Sandbox(), Sandbox()
 
-        box.allow(_Point, accessors=["move"])
+        box.allow(_Point, accept=["move"])
 
         assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
@@ -230,7 +230,7 @@ class TestGatesFollowTheSandboxSettings:
         box = Sandbox()
         before = _attr_gate(box)
 
-        box.allow(_Point, accessors=["move"])
+        box.allow(_Point, accept=["move"])
 
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(before, _Point(), "move")
@@ -241,7 +241,7 @@ class TestGatesFollowTheSandboxSettings:
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(_attr_gate(box), _Plain(), "state")
 
-        box.allow(None, accessors=["state"])
+        box.allow(None, accept=["state"])
         value = _Plain()
         value.state = lambda: "instance"  # type: ignore[method-assign]
         gate = _attr_gate(box)
@@ -252,7 +252,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_a_method_that_exists_only_through_getattr_is_not_found_in_the_box(self) -> None:
         box = Sandbox()
-        box.allow(None, accessors=["run"])
+        box.allow(None, accept=["run"])
 
         with pytest.raises(AttributeError):
             _attr_on(_attr_gate(box), _Proxy(), "run")
@@ -261,7 +261,7 @@ class TestGatesFollowTheSandboxSettings:
         box = Sandbox()
         assert _attr_on(_attr_gate(box), _MyDict(a=1), "get", "a") == 1
 
-        box.allow(_MyDict, accessors=["extra"])
+        box.allow(_MyDict, accept=["extra"])
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "extra") == "extra"
@@ -269,7 +269,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_a_subclass_entry_composed_from_the_parents_keeps_both(self) -> None:
         box = Sandbox()
-        box.allow(_MyDict, accessors=[*box.members[dict].accessors, "extra"], mutators=box.members[dict].mutators)
+        box.allow(_MyDict, accept=[*box.members[dict].names, "extra"])
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
@@ -277,7 +277,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_revoking_a_subclass_entry_restores_inheritance(self) -> None:
         box = Sandbox()
-        box.allow(_MyDict, accessors=["extra"])
+        box.allow(_MyDict, accept=["extra"])
 
         box.revoke(_MyDict)
         gate = _attr_gate(box)
@@ -314,8 +314,7 @@ class _Other:
 def _read_gate(extra: dict | None = None) -> Any:
     box = Sandbox()
     for owner, names in (extra or {}).items():
-        methods = [n for n in names if owner is None or callable(getattr(owner, n, None))]
-        box.allow(owner, accessors=methods, attributes=[n for n in names if n not in methods])
+        box.allow(owner, accept=names)
     return make_attr_gate(box)
 
 
@@ -326,6 +325,20 @@ def _read(gate: Any, target: Any, name: str) -> Any:
 class TestAttrGateRead:
     def test_the_gate_carries_the_attr_sentinel_name(self) -> None:
         assert _read_gate().name == ATTR_ALIAS
+
+    def test_a_type_with_no_list_reads_through_its_rule_and_a_reject_list_refuses_its_names(self) -> None:
+        box = Sandbox()
+        box.allow(_Point)
+        gate = make_attr_gate(box)
+        assert _read(gate, _Point(), "x") == 3 and _read(gate, _Point(), "move")() == "moved"
+
+        box.allow(_Point, reject=["x"])
+        gate = make_attr_gate(box)
+        assert _read(gate, _Point(), "move")() == "moved"
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
+            _read(gate, _Point(), "x")
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
+            _read(gate, _Point(), "_private")
 
     def test_a_listed_data_attribute_reads_its_value(self) -> None:
         gate = _read_gate({_Point: frozenset({"x"})})

@@ -11,12 +11,15 @@ from ..constants.agents import FRAME_SUBJECTS
 from ..constants.prompts import (
     CODEACT_SANDBOX_PREAMBLE,
     CONTEXT_PREAMBLE,
+    SANDBOX_BUILTIN_EXTRA,
     SANDBOX_BUILTINS,
     SANDBOX_DEFINED_CLASSES,
     SANDBOX_EXCEPTION_ARGS,
     SANDBOX_EXCEPTIONS,
     SANDBOX_FILE_OBJECTS,
+    SANDBOX_IMPORTS,
     SANDBOX_KIND_LINE,
+    SANDBOX_NAMES_LINE,
     SANDBOX_NO_BUILTINS,
     SANDBOX_NO_TOOLS,
     SANDBOX_NO_TYPES,
@@ -258,11 +261,11 @@ def _render_type_blocks(
 
 
 def _builtin_type_rows(sandbox: Sandbox) -> list[tuple[str, TypeMembers]]:
-    """The rows of the builtin-type section: types the sandbox did not get from ``allow``,
-    never an exception class or ``property``; rows with equal members share one block."""
+    """The rows of the builtin-type section (the level's tables; ``allow`` additions are
+    listed apart), never an exception class or ``property``; rows with equal members share one block."""
     groups: list[tuple[list[type], TypeMembers]] = []
     for owner, members in sandbox.members.items():
-        if owner in sandbox.user_members or owner is property or issubclass(owner, BaseException):
+        if owner is property or issubclass(owner, BaseException):
             continue
         for group_types, group_members in groups:
             if group_members == members:
@@ -279,6 +282,27 @@ def _builtin_type_rows(sandbox: Sandbox) -> list[tuple[str, TypeMembers]]:
     ]
 
 
+def _names_text(owner: type | None, names: Iterable[str]) -> str:
+    """``names`` sorted, a method written ``name()`` (judged on ``owner``), an attribute bare."""
+    return ", ".join(
+        f"{name}()" if owner is not None and callable(getattr(owner, name, None)) else name
+        for name in sorted(names)
+    )
+
+
+def _render_imports(sandbox: Sandbox) -> str:
+    """The statements that make the registered imports: ``import`` lines, then one ``from`` line per exact module."""
+    plain = sorted(b.clause.statement for b in sandbox.imports.values() if b.clause.target is None)
+    grouped: dict[str, list[str]] = {}
+    for bound in sandbox.imports.values():
+        clause = bound.clause
+        if clause.target is not None:
+            grouped.setdefault(clause.module, []).append(
+                clause.target + (f" as {clause.alias}" if clause.alias else "")
+            )
+    return "\n".join(plain + [f"from {module} import {', '.join(sorted(names))}" for module, names in sorted(grouped.items())])
+
+
 def render_sandbox(sandbox: Sandbox) -> str:
     """
     The body of the ``PYTHON SANDBOX`` frame for ``sandbox``; ``Sandbox.render`` calls it.
@@ -287,13 +311,15 @@ def render_sandbox(sandbox: Sandbox) -> str:
     2. ``# BUILTINS``: the functions and types, then the exception classes on their own
        list; ``SANDBOX_NO_BUILTINS`` when there are none.
     3. ``# TOOLS``: the registered tools, or ``SANDBOX_NO_TOOLS``.
-    4. ``# BUILTIN-TYPE METHODS``: accessor and mutator lines per builtin type (equal rows
+    4. ``# IMPORTS``, only when ``add_import`` added something: the import statements.
+    5. ``# BUILTIN-TYPE METHODS``: accessor and mutator lines per builtin type (equal rows
        share a block); no exception or ``property`` rows; ``SANDBOX_NO_TYPES`` when the
-       attribute level is ``none``.
-    5. ``# USER-DEFINED TYPES``, only when ``allow`` added something.
-    6. ``# DEFINED CLASSES``, only when ``define`` added something: each class's
+       member level is ``none``. Names ``allow`` added to a builtin type follow, one line each.
+    6. ``# USER-DEFINED TYPES``, only when ``allow`` declared a custom type or the unknown-type
+       box: one ``names`` line each (the declared accept list, or the type's public names).
+    7. ``# DEFINED CLASSES``, only when ``define`` added something: each class's
        source (or stub), in name order.
-    7. The parts joined by a blank line. Pure text; the caller frames it.
+    8. The parts joined by a blank line. Pure text; the caller frames it.
     """
     preamble = CODEACT_SANDBOX_PREAMBLE if sandbox.is_codeact else SANDBOX_PREAMBLE
 
@@ -318,21 +344,35 @@ def render_sandbox(sandbox: Sandbox) -> str:
 
     rows = _builtin_type_rows(sandbox)
     if rows:
-        template = SANDBOX_TYPES_READ_ONLY if sandbox.attr_level == "read_only" else SANDBOX_TYPES
+        template = SANDBOX_TYPES_READ_ONLY if sandbox.member_level == "read_only" else SANDBOX_TYPES
         types_part = template.format(blocks=_render_type_blocks(rows))
     else:
         types_part = SANDBOX_NO_TYPES
 
-    parts = [preamble, builtins_part, tools_part, types_part]
-    user_rows = [
-        (owner.__qualname__, members) for owner, members in sandbox.user_members.items() if owner is not None
+    extras = [
+        SANDBOX_BUILTIN_EXTRA.format(type=owner.__name__, names=_names_text(owner, access.known))
+        for owner, access in sandbox.user_access.items()
+        if owner is not None and owner.__module__ == "builtins"
     ]
-    if None in sandbox.user_members:
-        user_rows.append((SANDBOX_OTHER_VALUES, sandbox.user_members[None]))
-    if user_rows:
-        parts.append(
-            SANDBOX_USER_TYPES.format(blocks=_render_type_blocks(user_rows, ("attributes", "accessors", "mutators")))
+    if extras:
+        types_part += "\n" + "\n".join(extras)
+
+    parts = [preamble, builtins_part, tools_part]
+    if sandbox.imports:
+        parts.append(SANDBOX_IMPORTS.format(lines=_render_imports(sandbox)))
+    parts.append(types_part)
+    user_blocks = [
+        f"{owner.__qualname__}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, access.known))
+        for owner, access in sandbox.user_access.items()
+        if owner is not None and owner.__module__ != "builtins"
+    ]
+    if None in sandbox.user_access:
+        user_blocks.append(
+            f"{SANDBOX_OTHER_VALUES}\n"
+            + SANDBOX_NAMES_LINE.format(names=_names_text(None, sandbox.user_access[None].known))
         )
+    if user_blocks:
+        parts.append(SANDBOX_USER_TYPES.format(blocks="\n".join(user_blocks)))
     if sandbox.defined:
         parts.append(SANDBOX_DEFINED_CLASSES.format(
             blocks="\n\n".join(record.source for record in sandbox.defined.values()),

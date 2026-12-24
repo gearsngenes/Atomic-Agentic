@@ -95,25 +95,39 @@ SANDBOX_TYPES_READ_ONLY = (
     "value and leaves the object as it is (`s.strip()`); methods that change "
     "an object in place are not available.\n{blocks}"
 )
-"""BUILTIN-TYPE METHODS section at attribute level ``read_only``."""
+"""BUILTIN-TYPE METHODS section at member level ``read_only``."""
 
 SANDBOX_NO_TYPES = (
     "# BUILTIN-TYPE METHODS\n"
     "Python's builtin values have no methods or attributes here; use builtins "
     "and operators."
 )
-"""BUILTIN-TYPE METHODS section when the attribute level is ``none``."""
+"""BUILTIN-TYPE METHODS section when the member level is ``none``."""
 
 SANDBOX_USER_TYPES = (
     "# USER-DEFINED TYPES\n"
     "Types specific to this task, such as what a tool returns, and what you can "
-    "use on a value of each. Attributes are read without calling "
-    "(`loan.due_day`); accessors and mutators are called like the builtin-type "
-    "methods. A subclass of a listed type also gets that type's names.\n{blocks}"
+    "use on a value of each. Methods are written `name()`; attributes are read "
+    "without calling (`loan.due_day`). A subclass of a listed type also gets "
+    "that type's names.\n{blocks}"
 )
 """USER-DEFINED TYPES section (only when the sandbox has any)."""
 
 SANDBOX_OTHER_VALUES = "Other values (any type not listed)"
+"""Label of the unknown-type box in USER-DEFINED TYPES."""
+
+SANDBOX_NAMES_LINE = "  names: {names}"
+"""The names line of a user-defined type block."""
+
+SANDBOX_BUILTIN_EXTRA = "Also allowed on {type}: {names}"
+"""A builtin type's added names, after the BUILTIN-TYPE METHODS blocks."""
+
+SANDBOX_IMPORTS = (
+    "# IMPORTS\n"
+    "These names are already imported: use them directly and do not write import statements.\n"
+    "{lines}"
+)
+"""IMPORTS section (only when the sandbox has any); ``{lines}`` is the import statements."""
 
 SANDBOX_DEFINED_CLASSES = (
     "# DEFINED CLASSES\n"
@@ -121,7 +135,7 @@ SANDBOX_DEFINED_CLASSES = (
     "attributes as in ordinary Python. Names that start with an underscore are not available.\n\n"
     "{blocks}"
 )
-"""Label of the unknown-type box in USER-DEFINED TYPES."""
+"""DEFINED CLASSES section (only when ``define`` added something); ``{blocks}`` is each class's source or stub."""
 
 SANDBOX_FILE_OBJECTS = "file objects (from open)"
 """Label of the file-object block in BUILTIN-TYPE METHODS."""
@@ -223,7 +237,8 @@ only with a failed script you are asked to rewrite. A script that runs past
 its time limit is stopped and counts as failed.
 
 # NOT AVAILABLE
-- imports, `super`, metaclasses, and `match` class or dotted-name patterns
+- imports, except the names listed under IMPORTS; `super`, metaclasses, and
+  `match` class or dotted-name patterns
 - exceptions that are not `Exception` subclasses (`SystemExit`,
   `KeyboardInterrupt`, `BaseException`)
 - attributes of a value other than those BUILTIN-TYPE METHODS or USER-DEFINED
@@ -730,6 +745,9 @@ __all__ = [
     "SANDBOX_NO_TYPES",
     "SANDBOX_USER_TYPES",
     "SANDBOX_OTHER_VALUES",
+    "SANDBOX_NAMES_LINE",
+    "SANDBOX_BUILTIN_EXTRA",
+    "SANDBOX_IMPORTS",
     "SANDBOX_DEFINED_CLASSES",
     "SANDBOX_FILE_OBJECTS",
     "SANDBOX_KIND_LINE",

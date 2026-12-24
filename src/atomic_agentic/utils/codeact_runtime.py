@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Mapping
-from types import CodeType, GenericAlias
+from types import CodeType, GenericAlias, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
@@ -94,7 +94,8 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
     They share its script-class registry (classes built this run) and the
     sandbox's defined classes; an object of either kind is "own".
     """
-    table = {id(cls): names for cls, names in sandbox.attr_table.items()}
+    table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
+    modules = {id(b.value) for b in sandbox.imports.values() if isinstance(b.value, ModuleType)}
     unknown = sandbox.unknown_attrs
     script: dict[int, type] = {}  # classes this script created
     base_types = [
@@ -168,6 +169,15 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
             listed_by = listing(obj, name)[0]
             if listed_by is not None:
                 return getattr(listed_by, name)
+
+        # 3b. A registered module: its public names, never a module nobody registered
+        if type(obj) is ModuleType and id(obj) in modules:
+            if name.startswith("_"):
+                _refuse(what)
+            value = getattr(obj, name)
+            if type(value) is ModuleType and id(value) not in modules:
+                _refuse(what)
+            return value
 
         # 4. Any other object: its type's entries along the MRO, else the unknown-type names
         base, has_entry = listing(type(obj), name)
@@ -284,6 +294,8 @@ def build_namespace(
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
     for name, record in sandbox.defined.items():  # a plain class: not wrapped, not traced
         namespace[name] = record.cls
+    for name, bound in sandbox.imports.items():  # a plain object: a registered import is not traced either
+        namespace[name] = bound.value
     return namespace
 
 

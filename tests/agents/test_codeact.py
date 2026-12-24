@@ -347,7 +347,7 @@ class TestContext:
         remember(agent, ContextVariable(name="Cart", value=None))
         agent.invoke({"prompt": "go"})
 
-        agent.sandbox.allow(held(agent)["Cart"], accessors=["total"])
+        agent.sandbox.allow(held(agent)["Cart"], accept=["total"])
 
         assert agent.invoke({"prompt": "go"}).result == 6
 

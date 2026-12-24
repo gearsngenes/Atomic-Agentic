@@ -86,7 +86,7 @@ def make_attr_gate(sandbox: Sandbox) -> Tool:
     effective table is merged once here, not on every call. ``Sandbox`` owns
     the gate and appears in its dispatch map under the ``ATTR_ALIAS`` sentinel.
     """
-    table = sandbox.attr_table
+    table = sandbox.attr_rules
     unknown_names = sandbox.unknown_attrs
 
     def attr(

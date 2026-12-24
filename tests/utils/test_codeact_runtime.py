@@ -152,17 +152,17 @@ class TestGates:
 
     def test_a_subclass_with_its_own_entry_also_gets_its_parents_names(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accessors=["total"], attributes=["balance"])
-        box.allow(SecuredLoan, attributes=["collateral"])
+        box.allow(Loan, accept=["total", "balance"])
+        box.allow(SecuredLoan, accept=["collateral"])
         source = "__result__ = (s.collateral, s.balance, s.total())"
 
         assert Run(source, context={"s": SecuredLoan()}, sandbox=box).result == ("house", 5, 7)
 
     def test_a_name_no_class_along_the_chain_lists_is_refused(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accessors=["total"])
-        box.allow(SecuredLoan, attributes=["collateral"])
-        box.allow(None, attributes=["balance"])  # the unknown box does not apply: the chain has entries
+        box.allow(Loan, accept=["total"])
+        box.allow(SecuredLoan, accept=["collateral"])
+        box.allow(None, accept=["balance"])  # the unknown box does not apply: the chain has entries
 
         assert Run("__result__ = s.balance", context={"s": SecuredLoan()}, sandbox=box).error is not None
 
@@ -461,8 +461,8 @@ class TestDefinedClasses:
 
         refused(source, sandbox=defined_box(Ledger))
 
-    def test_attr_level_none_does_not_touch_defined_instances(self) -> None:
-        box = defined_box(Ledger, attr_level="none")
+    def test_member_level_none_does_not_touch_defined_instances(self) -> None:
+        box = defined_box(Ledger, member_level="none")
 
         assert Run("l = Ledger(1)\nl.add(2)\n__result__ = l.total", sandbox=box).result == 3
         with pytest.raises(ValueError, match="attribute 'append'"):
@@ -519,3 +519,117 @@ class TestDefinedClasses:
             Run("x = 1")
 
         assert not caplog.records
+
+class Dyn:
+    """Sets an attribute in a method; nothing at class level names it."""
+
+    def __init__(self) -> None:
+        self.dyn = 4
+
+    def twice(self) -> int:
+        return self.dyn * 2
+
+
+def imports_box(text: str, **kwargs: Any) -> Sandbox:
+    box = Sandbox(is_codeact=True, **kwargs)
+    box.add_import(text)
+    return box
+
+
+class TestImports:
+    def test_a_registered_module_is_readable_and_callable(self) -> None:
+        assert Run("__result__ = (math.sqrt(9), math.pi > 3)", sandbox=imports_box("import math")).result == (3.0, True)
+
+    def test_a_from_imported_function_and_an_aliased_name_work(self) -> None:
+        box = imports_box("from math import floor as fl\nimport json as j")
+
+        assert Run("__result__ = (fl(2.7), j.dumps([1]))", sandbox=box).result == (2, "[1]")
+
+    def test_the_namespace_binds_the_objects_themselves(self) -> None:
+        import math
+
+        run = Run("x = 1", sandbox=imports_box("import math\nfrom math import floor"))
+
+        assert run.namespace["math"] is math and run.namespace["floor"] is math.floor
+
+    def test_an_import_beats_a_context_variable_of_its_name(self) -> None:
+        run = Run("__result__ = math.pi > 3", context={"math": 5}, sandbox=imports_box("import math"))
+
+        assert run.result is True
+
+    def test_a_module_nobody_registered_is_refused_even_as_an_attribute(self) -> None:
+        refused("x = os.path", sandbox=imports_box("import os"))
+
+    def test_a_registered_submodule_is_reachable_through_its_parent(self) -> None:
+        box = imports_box("import os\nfrom os import path")
+
+        assert Run("__result__ = os.path.basename('a/b')", sandbox=box).result == "b"
+
+    @pytest.mark.parametrize("source", ["x = math.__name__", "math.pi = 3"])
+    def test_a_class_name_dunder_or_a_write_on_a_module_is_refused_at_run_time(self, source: str) -> None:
+        refused(source, sandbox=imports_box("import math"))
+
+    def test_a_module_dunder_is_a_vet_issue(self) -> None:
+        with pytest.raises(ValueError, match="attribute '__dict__'"):
+            Run("x = math.__dict__", sandbox=imports_box("import math"))
+
+    def test_a_value_an_imported_function_returns_follows_the_type_table(self, caplog) -> None:
+        box = imports_box("from datetime import date")
+
+        with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
+            refused("x = date(2026, 1, 1).strip", sandbox=box)  # `strip` is a known name, but not a date's
+        assert any("date" in r.getMessage() for r in caplog.records)
+
+        import datetime
+
+        with pytest.raises(ValueError, match="attribute 'isoformat'"):  # the draft-time check never saw it
+            Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box)
+        box.allow(datetime.date, accept=["isoformat"])
+        assert Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box).result == "2026-01-01"
+
+
+class TestAllowedTypesAtTheGate:
+    def test_a_type_with_no_list_allows_every_public_name_it_has_or_gains(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Dyn)
+
+        assert Run("__result__ = (d.dyn, d.twice())", context={"d": Dyn()}, sandbox=box).result == (4, 8)
+
+    def test_a_subclass_of_an_allowed_type_gets_the_names_the_type_has(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan)
+
+        assert Run("__result__ = (s.balance, s.total())", context={"s": SecuredLoan()}, sandbox=box).result == (5, 7)
+        box.allow(SecuredLoan)
+        assert Run("__result__ = s.collateral", context={"s": SecuredLoan()}, sandbox=box).result == "house"
+
+    def test_a_reject_list_refuses_its_names_and_allows_the_rest(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan, reject=["total"])
+
+        assert Run("__result__ = s.balance", context={"s": Loan()}, sandbox=box).result == 5
+        with pytest.raises(ValueError, match="attribute 'total'"):
+            Run("__result__ = s.total()", context={"s": Loan()}, sandbox=box)
+
+    def test_an_accept_list_allows_only_its_names(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan, accept=["total"])
+
+        assert Run("__result__ = s.total()", context={"s": Loan()}, sandbox=box).result == 7
+        with pytest.raises(ValueError, match="attribute 'balance'"):
+            Run("__result__ = s.balance", context={"s": Loan()}, sandbox=box)
+
+    def test_a_name_that_starts_with_an_underscore_is_never_allowed(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Dyn)
+
+        with pytest.raises(ValueError, match="attribute '_hidden'"):
+            Run("x = d._hidden", context={"d": Dyn()}, sandbox=box)
+
+    def test_a_builtin_accept_list_adds_a_method_the_level_lacks(self) -> None:
+        box = Sandbox(is_codeact=True, member_level="none")
+        box.allow(str, accept=["zfill"])
+
+        assert Run("__result__ = 'ab'.zfill(4)", sandbox=box).result == "00ab"
+        with pytest.raises(ValueError, match="attribute 'strip'"):
+            Run("__result__ = 'ab'.strip()", sandbox=box)

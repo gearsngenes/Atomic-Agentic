@@ -36,6 +36,10 @@ orchestration  A library's late-fee report. One tool lists overdue loans, one gi
 class          A class you write in Python (``LateFees``) and give the sandbox with
                ``sandbox.define``. The model is shown its source, builds it by name
                and uses its methods in one script.
+imports        Date arithmetic with the standard library. ``sandbox.add_import`` hands
+               the script ``date`` and ``timedelta`` without an import statement, and
+               ``sandbox.allow`` opens the methods and attributes of the values they
+               produce. Prints the sandbox's text, which lists what is imported.
 """
 import logging
 import sys
@@ -176,7 +180,32 @@ def defined_class() -> None:
     print(f"\nRESULT: {result.result}")
 
 
-CASES = {"story": story, "orchestration": orchestration, "class": defined_class}
+# ---------------------------------------------------------------------- #
+# imports
+# ---------------------------------------------------------------------- #
+def imports() -> None:
+    sandbox = Sandbox([list_loans], is_codeact=True)
+    sandbox.add_import("from datetime import date, timedelta")
+    sandbox.allow(date)  # a date's methods and attributes
+    sandbox.allow(timedelta)
+    agent = CodeActAgent(
+        name="Library_Calendar",
+        description="Answers calendar questions about the library's overdue loans.",
+        llm_engine=llm_engine,
+        sandbox=sandbox,
+        rewrite_limit=2,
+    )
+    print(sandbox.render())
+
+    result = agent.invoke({"prompt": (
+        "Today is 2026-12-24. Each overdue loan's days_late counts back from today. "
+        "For each member, give the ISO date their oldest overdue book was due."
+    )})
+    show_attempts(agent, result)
+    print(f"\nRESULT: {result.result}")
+
+
+CASES = {"story": story, "orchestration": orchestration, "class": defined_class, "imports": imports}
 
 if __name__ == "__main__":
     run_cases(CASES, "story")

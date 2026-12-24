@@ -520,7 +520,7 @@ class TestReActVetProfile:
         source = "z = 'ab'.zfill(5)"
 
         assert isinstance(agent._vet(source, new_task(agent)), str)
-        agent.sandbox.allow(None, accessors=["zfill"])
+        agent.sandbox.allow(None, accept=["zfill"])
 
         assert isinstance(agent._vet(source, new_task(agent)), Statement)
         assert isinstance(other._vet(source, new_task(other)), str)

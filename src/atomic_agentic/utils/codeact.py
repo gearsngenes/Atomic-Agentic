@@ -10,7 +10,9 @@ rebinding the gate would bypass it), the dunders a class may define, and ``match
 patterns that read attributes (they have nothing to rewrite). Every other check is
 early feedback, deliberately loose, and the run-time gates are the authority. A class
 registered with ``Sandbox.define`` counts as a known name and its attribute names as
-known attributes.
+known attributes. A registered import (``Sandbox.add_import``) is already done: a matching
+top-level import statement is dropped from the tree, any other import is a problem that lists
+what is available.
 """
 
 from __future__ import annotations
@@ -35,13 +37,21 @@ from ..constants.prompts import (
     SANDBOX_REFUSAL,
 )
 from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
+from ..models.agents.sandbox import ImportClause
 from .script import attr_name_possible
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
     from ..models.agents.script_models import ScriptAttempt
 
-__all__ = ["check_script", "class_attribute_names", "class_source_text", "gate_script", "render_script_failure"]
+__all__ = [
+    "check_script",
+    "class_attribute_names",
+    "class_source_text",
+    "gate_script",
+    "render_script_failure",
+    "type_attribute_names",
+]
 
 _FILENAME = "<script>"
 _FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
@@ -218,6 +228,38 @@ def class_attribute_names(cls: type, source: str) -> frozenset[str]:
     return frozenset(name for name in names if not name.startswith("_"))
 
 
+def type_attribute_names(cls: type) -> frozenset[str]:
+    """
+    The public names a draft-time check should know on an instance of ``cls``:
+    ``dir(cls)`` names plus, for each class along its MRO outside ``builtins``,
+    that class's own names (``class_attribute_names``: attributes, annotations and
+    ``self.x`` stores in its source). Names starting with ``_`` are dropped.
+    """
+    names = {name for name in dir(cls) if not name.startswith("_")}
+    for base in cls.__mro__:
+        if base.__module__ != "builtins":
+            names |= class_attribute_names(base, class_source_text(base))
+    return frozenset(names)
+
+
+def _registered_import(node: ast.stmt, sandbox: Sandbox) -> bool:
+    """Whether ``node`` is an import statement whose every alias is registered exactly as written."""
+    if isinstance(node, ast.Import):
+        parts = [(alias.name, None, alias.asname) for alias in node.names]
+    elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+        parts = [(node.module, alias.name, alias.asname) for alias in node.names]
+    else:
+        return False
+    try:
+        clauses = [ImportClause(*part) for part in parts]
+    except ValueError:  # a star import, or a dotted module without `as`
+        return False
+    return all(
+        (bound := sandbox.imports.get(clause.bound)) is not None and bound.clause == clause
+        for clause in clauses
+    )
+
+
 def check_script(
     source: str,
     sandbox: Sandbox,
@@ -254,6 +296,8 @@ def _find_problems(
         compile(source, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
     except SyntaxError as e:
         return None, [f"line {e.lineno or 1}: {e.msg}"]
+    # 1b. Registered imports are already done: drop them (the other lines keep their numbers)
+    tree.body = [node for node in tree.body if not _registered_import(node, sandbox)]
     if not tree.body:
         return None, ["no code found in the reply; reply with one ```python block."]
 
@@ -264,8 +308,12 @@ def _find_problems(
         node.attr for node in nodes
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
-    known_names = defined.union(sandbox.builtins, tool_names, context_names, sandbox.defined, {"__name__"})
-    known_attrs = defined | assigned_attrs | sandbox.defined_attrs | {"__name__"}  # a class's name is readable
+    known_names = defined.union(
+        sandbox.builtins, tool_names, context_names, sandbox.defined, sandbox.imports, {"__name__"},
+    )
+    known_attrs = (
+        defined | assigned_attrs | sandbox.defined_attrs | sandbox.import_attrs | {"__name__"}  # a class's name is readable
+    )
 
     # 3. Check each node
     problems: set[tuple[int, str]] = set()
@@ -274,7 +322,12 @@ def _find_problems(
         kind = type(node).__name__
         if kind == "alias":
             continue  # reported through its Import
-        if kind not in CODE_NODES:
+        if kind in ("Import", "ImportFrom") and sandbox.imports:
+            text = (
+                f"this import is {SANDBOX_REFUSAL}. Already imported: "
+                f"{', '.join(sorted(sandbox.imports))}. Do not write imports."
+            )
+        elif kind not in CODE_NODES:
             text = f"{kind} syntax is not available."
         elif _reads_in_pattern(node):
             text = "dotted-name patterns are not available in match."

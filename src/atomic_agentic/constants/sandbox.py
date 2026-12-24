@@ -3,7 +3,7 @@ Level tables for the ``Sandbox`` (``agents/sandbox.py``): literals only.
 
 A sandbox picks one table per flag (``is_codeact``) and per level. The builtin
 levels are cumulative: ``"file"`` holds everything ``"standard"`` does. The
-attribute levels decide which methods a script may call on built-in types;
+the member level decides which methods a script may call on built-in types;
 every table maps a type to a ``TypeMembers`` (accessors, mutators, attributes),
 and ``"read_only"`` is the full table without the mutators (it limits methods,
 not ``d[k] = 1`` or ``+=``).
@@ -96,7 +96,7 @@ def _levels(table: dict[type, TypeMembers]) -> dict[str, dict[type, TypeMembers]
 ALIAS_RETURNING_ATTR_METHODS: frozenset[str] = frozenset({"get", "pop", "setdefault"})
 
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")
-ATTR_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
+MEMBER_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
 
 NEVER_ALLOWED_BUILTINS: frozenset[str] = frozenset({
     "eval", "exec", "getattr", "setattr", "delattr", "vars", "globals", "locals", "__import__",
@@ -133,8 +133,12 @@ CODE_BUILTINS: dict[str, frozenset[str]] = {
 method decorators and every ``Exception`` subclass; the ``OSError`` family joins at
 ``"file"``, where file errors can happen."""
 
+UNSAFE_BUILTIN_MEMBERS: frozenset[str] = frozenset({"format", "format_map"})
+"""Builtin-type methods ``Sandbox.allow`` can never add: a format string reads attributes the
+attribute gate never sees (``"{0.__globals__}".format(f)``), so the tables leave them out."""
+
 STATEMENT_ATTRS: dict[str, dict[type, TypeMembers]] = _levels(BUILTIN_TYPE_MEMBERS)
-"""Attribute level -> {built-in type: members}, for PlanAct and ReAct sandboxes."""
+"""Member level -> {built-in type: members}, for PlanAct and ReAct sandboxes."""
 
 _CODE_ONLY_MEMBERS: dict[type, TypeMembers] = {property: TypeMembers(accessors=frozenset({"deleter", "setter"}))}
 
@@ -154,7 +158,7 @@ _OS_MEMBERS: dict[type, TypeMembers] = {
 CODE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels(
     {**BUILTIN_TYPE_MEMBERS, **_CODE_ONLY_MEMBERS, **_EXCEPTION_MEMBERS}
 )
-"""Attribute level -> {type: members}, for CodeAct sandboxes: the statement table plus
+"""Member level -> {type: members}, for CodeAct sandboxes: the statement table plus
 ``property``'s ``setter``/``deleter`` so a script's own class can define a writable property,
 and the data attributes of the exception classes."""
 
@@ -172,7 +176,7 @@ FILE_WRITE_ATTRS: frozenset[str] = frozenset({"flush", "truncate", "writable", "
 _FILE_MEMBERS = TypeMembers(accessors=FILE_READ_ATTRS, mutators=FILE_WRITE_ATTRS)
 
 FILE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels({t: _FILE_MEMBERS for t in FILE_TYPES})
-"""Attribute level -> file-object members, added only when the builtin level is ``"file"``."""
+"""Member level -> file-object members, added only when the builtin level is ``"file"``."""
 
 CODE_FILE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels({**{t: _FILE_MEMBERS for t in FILE_TYPES}, **_OS_MEMBERS})
 """``FILE_ATTRS`` for CodeAct sandboxes: plus the ``OSError`` family's attributes."""
@@ -256,7 +260,8 @@ __all__ = [
     "BUILTIN_TYPE_MEMBERS",
     "ALIAS_RETURNING_ATTR_METHODS",
     "BUILTIN_LEVELS",
-    "ATTR_LEVELS",
+    "MEMBER_LEVELS",
+    "UNSAFE_BUILTIN_MEMBERS",
     "NEVER_ALLOWED_BUILTINS",
     "STATEMENT_BUILTINS",
     "CODE_BUILTINS",

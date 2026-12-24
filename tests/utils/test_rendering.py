@@ -479,7 +479,7 @@ class TestRenderSandbox:
 
     def test_each_section_opens_with_a_preamble_line(self) -> None:
         box = Sandbox([_tool()])
-        box.allow(_Loan, attributes=["book"])
+        box.allow(_Loan, accept=["book"])
         body = render_sandbox(box)
 
         assert "builtin functions and types you can call" in _section(body, "# BUILTINS", "# TOOLS")
@@ -525,33 +525,46 @@ class TestRenderSandbox:
         assert SANDBOX_FILE_OBJECTS not in render_sandbox(Sandbox())
 
     def test_read_only_uses_its_own_preamble_and_lists_no_mutators(self) -> None:
-        body = render_sandbox(Sandbox(attr_level="read_only"))
+        body = render_sandbox(Sandbox(member_level="read_only"))
 
         assert "are not available" in body and "mutators:" not in body
         lines = body.splitlines()
         assert lines[lines.index("list") + 1] == "  accessors: copy(), count(), index()"
 
     def test_attribute_level_none_is_one_sentence(self) -> None:
-        body = render_sandbox(Sandbox(attr_level="none"))
+        body = render_sandbox(Sandbox(member_level="none"))
 
         assert SANDBOX_NO_TYPES in body
         assert "accessors:" not in body
 
-    def test_your_own_type_lists_its_three_kinds(self) -> None:
+    def test_your_own_type_lists_its_names_methods_with_brackets(self) -> None:
         box = Sandbox()
-        box.allow(_Loan, attributes=["due_day", "book"], accessors=["days_late"], mutators=["renew"])
+        box.allow(_Loan, accept=["due_day", "book", "days_late", "renew"])
         user = _section(render_sandbox(box), "# USER-DEFINED TYPES", None)
 
-        assert user.splitlines()[-4:] == [
-            "_Loan",
-            "  attributes: book, due_day",
-            "  accessors: days_late()",
-            "  mutators: renew()",
-        ]
+        assert user.splitlines()[-2:] == ["_Loan", "  names: book, days_late(), due_day, renew()"]
+
+    def test_a_type_with_no_list_shows_its_public_names_and_a_reject_list_leaves_one_out(self) -> None:
+        box = Sandbox()
+        box.allow(_Loan)
+        names = _section(render_sandbox(box), "# USER-DEFINED TYPES", None).splitlines()[-1]
+        assert "days_late()" in names and "renew()" in names
+
+        box.allow(_Loan, reject=["renew"])
+        names = _section(render_sandbox(box), "# USER-DEFINED TYPES", None).splitlines()[-1]
+        assert "days_late()" in names and "renew()" not in names
+
+    def test_names_added_to_a_builtin_type_follow_the_builtin_blocks(self) -> None:
+        box = Sandbox(member_level="none")
+        box.allow(str, accept=["zfill"])
+        body = render_sandbox(box)
+
+        assert "Also allowed on str: zfill()" in _section(body, "# BUILTIN-TYPE METHODS", None)
+        assert "# USER-DEFINED TYPES" not in body
 
     def test_your_own_types_apply_with_no_builtin_attributes(self) -> None:
-        box = Sandbox(attr_level="none")
-        box.allow(_Loan, accessors=["days_late"])
+        box = Sandbox(member_level="none")
+        box.allow(_Loan, accept=["days_late"])
         body = render_sandbox(box)
 
         assert SANDBOX_NO_TYPES in body and "days_late()" in body
@@ -560,13 +573,9 @@ class TestRenderSandbox:
         box = Sandbox()
         assert SANDBOX_OTHER_VALUES not in render_sandbox(box)
 
-        box.allow(None, accessors=["zfill"], attributes=["name", "id"])
+        box.allow(None, accept=["zfill", "name", "id"])
 
-        assert render_sandbox(box).splitlines()[-3:] == [
-            SANDBOX_OTHER_VALUES,
-            "  attributes: id, name",
-            "  accessors: zfill()",
-        ]
+        assert render_sandbox(box).splitlines()[-2:] == [SANDBOX_OTHER_VALUES, "  names: id, name, zfill"]
 
     def test_no_tools_gives_the_no_tools_section(self) -> None:
         body = render_sandbox(Sandbox())
@@ -594,7 +603,7 @@ class TestRenderSandbox:
         assert "add_note()" not in body and "errno" not in body
 
     def test_the_exceptions_note_needs_the_exception_attributes(self) -> None:
-        body = render_sandbox(Sandbox(is_codeact=True, attr_level="none"))
+        body = render_sandbox(Sandbox(is_codeact=True, member_level="none"))
 
         assert "Exception classes, for `raise` and `except`:" in body.splitlines()
 

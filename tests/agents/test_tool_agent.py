@@ -750,14 +750,14 @@ class TestSystemMessageRendering:
         before = agent._render_tools()
 
         agent.sandbox.builtin_level = "file"
-        agent.sandbox.attr_level = "read_only"
-        agent.sandbox.allow(None, accessors=["zfill"])
+        agent.sandbox.member_level = "read_only"
+        agent.sandbox.allow(None, accept=["zfill"])
 
         after = agent._render_tools()
         assert after != before
         assert "open" in after.split("# BUILTINS")[1].split("# TOOLS")[0]
         assert "append" not in after
-        assert "Other values (any type not listed)" in after and "zfill()" in after
+        assert "Other values (any type not listed)" in after and "names: zfill" in after
         assert other._render_tools() == before
 
     def test_empty_tool_list_leaves_no_blank_run_in_the_tools_frame(self) -> None:
@@ -1192,7 +1192,7 @@ class TestSandboxArgument:
     def test_none_and_a_list_build_a_default_sandbox_for_the_family(self) -> None:
         assert len(make_stub_tool_agent().sandbox) == 0
         assert make_stub_tool_agent().sandbox.is_codeact is False
-        assert (make_stub_tool_agent().sandbox.builtin_level, make_stub_tool_agent().sandbox.attr_level) == (
+        assert (make_stub_tool_agent().sandbox.builtin_level, make_stub_tool_agent().sandbox.member_level) == (
             "standard", "read_mutate",
         )
 
@@ -1223,9 +1223,9 @@ class TestSandboxArgument:
         first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
 
         first.sandbox.register_tool(add)
-        second.sandbox.attr_level = "none"
+        second.sandbox.member_level = "none"
 
-        assert "add" in second.sandbox and first.sandbox.attr_level == "none"
+        assert "add" in second.sandbox and first.sandbox.member_level == "none"
 
     def test_a_default_sandbox_is_never_shared_between_agents(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
@@ -1258,7 +1258,7 @@ class TestSandboxArgument:
 
     def test_a_change_reaches_only_its_own_gates_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        first.sandbox.allow(None, accessors=["zfill"])
+        first.sandbox.allow(None, accept=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
         statement = parse_first_statement(source, first.sandbox)[0]
