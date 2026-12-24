@@ -14,6 +14,12 @@ and the settings are then shared). It holds:
 - ``builtin_level`` (``"none"``, ``"standard"``, ``"file"``) and ``member_level``
   (``"none"``, ``"read_only"``, ``"read_mutate"``: the methods a script may call on
   builtin types), each a validated property;
+- ``instance_level`` (``"forget"``, ``"remember"``, ``"retain"``): whether an instance of
+  a class a script wrote may leave its run. ``forget`` (the default, the only value a
+  statement sandbox takes) fails a run that ends holding one; ``remember`` lets it be
+  saved; ``retain`` saves it and turns its class (and the script classes it builds on),
+  taken from the script's top-level ``class`` statements, into defined classes, so
+  later runs use them like any ``define``d class (``undefine`` removes one);
 - ``allow(type_, accept=... | reject=...)`` / ``revoke(type_)``: what a script may use
   on values of a type (``TypeAccess``): an accept list, a reject list, or neither
   (every public name). A builtin type or ``None`` (the unknown-type box) takes an
@@ -52,6 +58,7 @@ import inspect
 import io
 import keyword
 import logging
+import textwrap
 import traceback
 import unicodedata
 import weakref
@@ -68,17 +75,19 @@ from ..constants.sandbox import (
     CODE_BUILTINS,
     CODE_FILE_ATTRS,
     FILE_ATTRS,
+    INSTANCE_LEVELS,
     MEMBER_LEVELS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
     UNSAFE_BUILTIN_MEMBERS,
 )
+from ..exceptions import ScriptContainmentError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
 from ..models.agents.sandbox import BoundImport, DefinedClass, ImportClause, TypeAccess, TypeMembers
 from ..models.agents.script_models import ScriptAttempt
 from ..utils.codeact import check_script, class_attribute_names, class_source_text, gate_script, type_attribute_names
-from ..utils.codeact_runtime import build_namespace, execute_script
+from ..utils.codeact_runtime import build_namespace, execute_script, find_script_instances, scrub_error
 from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
 from ..utils.script import check_script_tool_name
@@ -121,10 +130,12 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         is_codeact: bool = False,
         builtin_level: str = "standard",
         member_level: str = "read_mutate",
+        instance_level: str = "forget",
     ) -> None:
         """
         1. ``is_codeact`` must be a ``bool``.
-        2. Validate both levels.
+        2. Validate the three levels; a statement sandbox (``is_codeact=False``)
+           takes ``instance_level="forget"`` only (``ValueError``).
         3. Start with no tools and no user types, compute the derived tables.
         4. Seed ``tools`` under the ``"raise"`` policy.
         """
@@ -133,6 +144,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._is_codeact = is_codeact
         self._builtin_level = _check_level(builtin_level, BUILTIN_LEVELS, "builtin_level")
         self._member_level = _check_level(member_level, MEMBER_LEVELS, "member_level")
+        self._instance_level = "forget"
+        self.instance_level = instance_level
         self._tools: dict[str, AtomicInvokable] = {}
         self._user_access: Mapping[type | None, TypeAccess] = MappingProxyType({})
         self._imports: Mapping[str, BoundImport] = MappingProxyType({})
@@ -276,6 +289,19 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     def member_level(self, value: str) -> None:
         self._member_level = _check_level(value, MEMBER_LEVELS, "member_level")
         self._refresh()
+
+    @property
+    def instance_level(self) -> str:
+        """``"forget"``, ``"remember"`` or ``"retain"``: what happens to an instance of a class a script wrote when its run ends."""
+        return self._instance_level
+
+    @instance_level.setter
+    def instance_level(self, value: str) -> None:
+        """Validate; a statement sandbox takes ``"forget"`` only. Classes ``"retain"`` already turned into defined ones stay."""
+        value = _check_level(value, INSTANCE_LEVELS, "instance_level")
+        if not self._is_codeact and value != "forget":
+            raise ValueError(f"instance_level {value!r} needs a CodeAct sandbox (is_codeact=True); a statement sandbox takes 'forget' only.")
+        self._instance_level = value
 
     @property
     def builtins(self) -> frozenset[str]:
@@ -519,29 +545,37 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         """
         if not isinstance(cls, type):
             raise TypeError(f"Sandbox.define: cls must be a class, got {type(cls).__name__}.")
-        if not self._is_codeact:
-            raise ValueError("Sandbox.define: only a CodeAct sandbox (is_codeact=True) takes defined classes.")
-        if cls.__module__ == "builtins":
-            raise ValueError(f"Sandbox.define: {cls.__name__} is a built-in type; use allow(type, accept=...) instead.")
-        name = unicodedata.normalize("NFKC", cls.__name__)
-        if not name.isidentifier() or keyword.iskeyword(name) or DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
-            raise ValueError(f"Sandbox.define: {name!r} is not a name a script can use for a class.")
-        _check_script_name(name, "define")
-        if name in self._tools:
-            raise ValueError(f"Sandbox.define: {name!r} is a tool name.")
-        if name in self._imports:
-            raise ValueError(f"Sandbox.define: {name!r} is an imported name.")
-        if cls in self._user_access:
-            raise ValueError(f"Sandbox.define: {cls.__name__} is declared with allow; revoke it first.")
-        existing = self._defined.get(name)
-        if existing is not None:
-            if existing.cls is cls:
-                return
-            raise ValueError(f"Sandbox.define: {name!r} is already defined as a different class.")
+        name = self._definable_name(cls, "define")
+        if name is None:
+            return
         source = class_source_text(cls)
         record = DefinedClass(name=name, cls=cls, source=source, attrs=class_attribute_names(cls, source))
         self._defined = MappingProxyType(dict(sorted({**self._defined, name: record}.items())))
         self._refresh()
+
+    def _definable_name(self, cls: type, method: str) -> str | None:
+        """The name ``cls`` would be defined under, after the checks of ``define`` steps 1 to 3
+        (``ValueError`` worded for ``method``); ``None`` when this very class is already defined."""
+        if not self._is_codeact:
+            raise ValueError(f"Sandbox.{method}: only a CodeAct sandbox (is_codeact=True) takes defined classes.")
+        if cls.__module__ == "builtins":
+            raise ValueError(f"Sandbox.{method}: {cls.__name__} is a built-in type; use allow(type, accept=...) instead.")
+        name = unicodedata.normalize("NFKC", cls.__name__)
+        if not name.isidentifier() or keyword.iskeyword(name) or DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
+            raise ValueError(f"Sandbox.{method}: {name!r} is not a name a script can use for a class.")
+        _check_script_name(name, method)
+        if name in self._tools:
+            raise ValueError(f"Sandbox.{method}: {name!r} is a tool name.")
+        if name in self._imports:
+            raise ValueError(f"Sandbox.{method}: {name!r} is an imported name.")
+        if cls in self._user_access:
+            raise ValueError(f"Sandbox.{method}: {cls.__name__} is declared with allow; revoke it first.")
+        existing = self._defined.get(name)
+        if existing is not None:
+            if existing.cls is cls:
+                return None
+            raise ValueError(f"Sandbox.{method}: {name!r} is already defined as a different class.")
+        return name
 
     def undefine(self, name: str) -> None:
         """Remove one defined class (``name`` is NFKC-normalized); an unknown name raises ``KeyError``."""
@@ -662,10 +696,18 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         3. Gate and compile it, build the namespace (each context value copied
            with one memo, this sandbox's tools, a captured ``print`` capped at
            ``stdout_limit``) and execute it under ``timeout``.
-        4. The ``ScriptAttempt`` holds the source, the traced tool calls (empty
+        4. A failed run's error is first made safe to print: a script-class
+           instance in its arguments, chain or group becomes a placeholder
+           (``scrub_error``). A run that ended well is then checked by
+           ``instance_level``: ``forget`` turns an instance of a class the
+           script wrote in any variable (``__result__`` included; in a
+           collection or a defined-class instance's raw ``__dict__`` too) into
+           a ``ScriptContainmentError``; ``retain`` turns those classes into
+           defined classes (see ``define``); ``remember`` does nothing.
+        5. The ``ScriptAttempt`` holds the source, the traced tool calls (empty
            when ``trace`` is off), the captured output, the error and its line.
            Once the run ends the tools' wrappers record nothing more.
-        5. A failed run returns an empty namespace (its frames and globals are
+        6. A failed run returns an empty namespace (its frames and globals are
            cleared) and the error in ``attempt.error``, a deadline included. A
            successful namespace is returned alive: a saved class's globals
            point at it.
@@ -696,10 +738,18 @@ class Sandbox(Mapping[str, AtomicInvokable]):
 
         stdout = io.StringIO()
         calls = [] if trace else None
+        script_classes: dict[int, type] = {}
         namespace = build_namespace(
             self, tools=self, context=context, stdout=stdout, stdout_limit=stdout_limit, calls=calls,
+            script_classes=script_classes,
         )
         error, line = execute_script(code, namespace, timeout)
+        if error is not None:
+            scrub_error(error, script_classes, self)
+        elif self._instance_level != "remember":
+            error = self._contain(namespace, script_classes, script, tree)
+            if error is not None:
+                line = None
         attempt = ScriptAttempt(
             source=script, calls=tuple(calls or ()), stdout=stdout.getvalue(), error=error, error_line=line,
         )
@@ -709,6 +759,56 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             traceback.clear_frames(error.__traceback__)
             namespace.clear()
         return namespace, attempt
+
+    def _contain(
+        self, namespace: dict[str, Any], script_classes: dict[int, type], script: str, tree: ast.Module,
+    ) -> ScriptContainmentError | None:
+        """
+        After a run that ended well: under ``forget`` the error for the first variable
+        holding an instance of a class the script wrote (``None`` if there is none).
+        Under ``retain`` the classes of those instances, and the script classes along
+        their MRO, become defined classes (``None``), each shown with the text of its
+        top-level ``class`` statement; an error, and nothing defined, when one has no
+        such statement (built inside a function or by ``type``) or its name is taken.
+        """
+        found: dict[int, type] = {}
+        for name, value in namespace.items():
+            if name == "__builtins__":
+                continue
+            for instance in find_script_instances(value, script_classes, self):
+                cls = type(instance)
+                if self._instance_level == "forget":
+                    return ScriptContainmentError(
+                        f"variable {name!r} holds an instance of {cls.__name__}, a class this script wrote; "
+                        "instances cannot leave the run (instance_level='forget'). Keep plain data "
+                        "(dicts, lists, tuples) in variables and in __result__."
+                    )
+                found.update({id(c): c for c in cls.__mro__ if script_classes.get(id(c)) is c})
+        if not found:
+            return None
+
+        statements = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+        lines = script.splitlines()
+        records: dict[str, DefinedClass] = {}
+        for cls in found.values():
+            node = statements.get(cls.__name__)
+            if node is None:
+                return ScriptContainmentError(
+                    f"class {cls.__name__} cannot be kept (instance_level='retain'): write it with a "
+                    "top-level class statement, not inside a function or with type()."
+                )
+            try:
+                name = self._definable_name(cls, "retain")
+            except ValueError as problem:
+                return ScriptContainmentError(f"{problem} Use another class name.")
+            if name is None:
+                continue
+            start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+            text = textwrap.dedent("\n".join(lines[start - 1:node.end_lineno]))
+            records[name] = DefinedClass(name=name, cls=cls, source=text, attrs=class_attribute_names(cls, text))
+        self._defined = MappingProxyType(dict(sorted({**self._defined, **records}.items())))
+        self._refresh()
+        return None
 
     async def async_run(
         self,
@@ -736,7 +836,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     # Snapshot
     # ------------------------------------------------------------------ #
     def to_dict(self) -> dict[str, Any]:
-        """Debugging snapshot: each tool's snapshot by name, the flag, both levels, what ``allow`` declared, the defined classes and the imports."""
+        """Debugging snapshot: each tool's snapshot by name, the flag, the levels, what ``allow`` declared, the defined classes and the imports."""
         allowed = {
             "None" if owner is None
             else owner.__qualname__ if owner.__module__ == "builtins"
@@ -752,6 +852,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             "is_codeact": self._is_codeact,
             "builtin_level": self._builtin_level,
             "member_level": self._member_level,
+            "instance_level": self._instance_level,
             "allowed": dict(sorted(allowed.items())),
             "imports": {alias: bound.clause.statement for alias, bound in self._imports.items()},
             "defined": {

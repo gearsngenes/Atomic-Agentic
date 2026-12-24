@@ -30,7 +30,7 @@ class ContextVariable:
 
     value : Any
         Runtime value bound to this name. Data only (``TypeError`` otherwise):
-        no callable except a class, no coroutine, no iterator or async iterator
+        no callable, no class, no coroutine, no iterator or async iterator
         that is not a collection, also inside a list, tuple, set, frozenset or
         dict (``utils.core.find_non_data``). Checked at construction, so a value
         mutated later is not re-checked.

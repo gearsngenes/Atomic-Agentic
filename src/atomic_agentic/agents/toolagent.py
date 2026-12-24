@@ -481,9 +481,8 @@ class ToolAgent(Agent, ABC):
         """
         for i, turn in enumerate(task.turns):
             value = turn.generated_response
-            # RULE: context is data only, so no task result carries a function or
-            # other capability into a later turn; that turn gets no entry (a class
-            # a script saves into context is still passed on: see README "Limits")
+            # RULE: context is data only, so no task result carries a function, a
+            # class or other capability into a later turn; that turn gets no entry
             if find_non_data(value) is not None:
                 continue
             name = f"{TASK_RESULT_PREFIX}{i}"

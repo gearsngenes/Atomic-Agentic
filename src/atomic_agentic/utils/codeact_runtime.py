@@ -19,7 +19,7 @@ import io
 import sys
 import time
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from types import CodeType, GenericAlias, ModuleType
 from typing import TYPE_CHECKING, Any
 
@@ -36,10 +36,11 @@ if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
     from ..agents.sandbox import Sandbox
 
-__all__ = ["build_namespace", "execute_script"]
+__all__ = ["build_namespace", "execute_script", "find_script_instances", "scrub_error"]
 
 _mro = type.__dict__["__mro__"].__get__
 _class_name = type.__dict__["__name__"].__get__
+_SCALARS = frozenset({str, bytes, int, float, bool, complex, type(None)})
 _AUTOMATIC_DUNDERS = frozenset({"__dict__", "__weakref__"})  # on every class, never the script's own
 
 
@@ -88,16 +89,17 @@ def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
     return _Meta("type", (), {})
 
 
-def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., type], type]:
+def _make_gates(
+    sandbox: Sandbox, script: dict[int, type],
+) -> tuple[Callable[..., Any], Callable[..., type], type]:
     """
     The attribute gate, the class-creation hook and the ``type`` of one namespace.
-    They share its script-class registry (classes built this run) and the
-    sandbox's defined classes; an object of either kind is "own".
+    They share its script-class registry ``script`` (the classes built this run) and the sandbox's defined
+    classes; an object of either kind is "own".
     """
     table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
     modules = {id(b.value) for b in sandbox.imports.values() if isinstance(b.value, ModuleType)}
     unknown = sandbox.unknown_attrs
-    script: dict[int, type] = {}  # classes this script created
     base_types = [
         value for name in sandbox.builtins
         if isinstance(value := getattr(builtins, name), type) and value is not type
@@ -258,6 +260,7 @@ def build_namespace(
     stdout: io.StringIO,
     stdout_limit: int | None,
     calls: list[Step] | None,
+    script_classes: dict[int, type] | None = None,
 ) -> dict[str, Any]:
     """
     The globals one script runs in: approved builtins and the gates under
@@ -265,7 +268,9 @@ def build_namespace(
     script: an object that cannot be copied is shared, never the containers
     around it) and each tool, callable as it is. ``print`` writes to
     ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
-    ``calls`` collects tool calls, ``None`` for no tracing.
+    ``calls`` collects tool calls, ``None`` for no tracing. ``script_classes``,
+    when given, is the registry the run fills with the classes the script
+    writes (``Sandbox.run`` reads it afterwards); a fresh one otherwise.
     """
 
     def script_print(*args: Any, **kwargs: Any) -> None:
@@ -279,7 +284,7 @@ def build_namespace(
     allowed = {name: getattr(builtins, name) for name in sandbox.builtins}
     if "print" in allowed:
         allowed["print"] = script_print
-    attr, build_class, script_type = _make_gates(sandbox)
+    attr, build_class, script_type = _make_gates(sandbox, {} if script_classes is None else script_classes)
     if "type" in allowed:
         allowed["type"] = script_type
     allowed.update({ATTR_ALIAS: attr, "__build_class__": build_class, "__import__": _guarded_import})
@@ -361,3 +366,97 @@ def execute_script(
             if frame.f_code.co_filename == _FILENAME:
                 line = number
     return error, line
+
+
+_CONTAINERS = (dict, list, tuple, set, frozenset)
+
+
+def find_script_instances(value: Any, script: Mapping[int, type], sandbox: Sandbox) -> Iterator[Any]:
+    """
+    Yield each instance, found in ``value``, of a class the script wrote
+    (``script[id(cls)] is cls``). Never runs script code.
+
+    1. A stack walk with a visited set of ids; a scalar is skipped at once.
+    2. An item of a script class is yielded and not looked into.
+    3. A dict, list, tuple, set or frozenset is read through its base type's own
+       iterators (an override never runs): its items, a dict's keys and values.
+    4. A builtin exception is read through its ``args``, ``__cause__`` and
+       ``__context__``.
+    5. An instance of a defined class (one along its MRO, read through ``type``'s
+       descriptor) is read through its raw instance dictionary,
+       ``object.__getattribute__(item, "__dict__")``, so no attribute hook runs.
+       Nothing else is read: not ``__slots__``, properties or C-level state.
+    """
+    defined = {id(record.cls) for record in sandbox.defined.values()}
+    stack: list[Any] = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        cls = type(item)
+        if cls in _SCALARS or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if script.get(id(cls)) is cls:
+            yield item
+            continue
+        if isinstance(item, BaseException):  # a script cannot subclass one: a builtin error holds what it was given
+            stack.extend(BaseException.__getattribute__(item, "args"))
+            stack.extend(
+                linked for linked in (item.__cause__, item.__context__) if linked is not None
+            )
+            continue
+        for base in _CONTAINERS:
+            if isinstance(item, base):
+                if base is dict:
+                    for pair in dict.items(item):
+                        stack.extend(pair)
+                else:
+                    stack.extend(base.__iter__(item))
+                break
+        else:
+            if any(id(c) in defined for c in _mro(cls)):
+                try:
+                    fields = object.__getattribute__(item, "__dict__")
+                except AttributeError:
+                    continue
+                if type(fields) is dict:
+                    stack.extend(dict.values(fields))
+
+
+def scrub_error(error: BaseException, script: Mapping[int, type], sandbox: Sandbox) -> None:
+    """
+    Make ``error`` safe to print or log: rewrite, in place, every ``args`` entry
+    that is or holds an instance of a script-written class, in ``error``, its
+    ``__cause__`` / ``__context__`` chain and an ``ExceptionGroup``'s members
+    (a visited set ends cycles). No script code runs.
+
+    1. An entry that is itself such an instance: ``<instance of Name>``.
+    2. An entry that holds one: ``<list holding an instance of Name>``.
+    3. Any entry changed: ``error.args`` is set to the new tuple.
+    """
+    stack: list[BaseException] = [error]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        args = BaseException.__getattribute__(current, "args")
+        replaced = []
+        for entry in args:
+            found = next(find_script_instances(entry, script, sandbox), None)
+            if found is None:
+                replaced.append(entry)
+                continue
+            name = _class_name(type(found))
+            if found is entry:
+                replaced.append(f"<instance of {name}>")
+            else:
+                replaced.append(f"<{type(entry).__name__} holding an instance of {name}>")
+        if any(new is not old for new, old in zip(replaced, args)):
+            current.args = tuple(replaced)
+        stack.extend(
+            linked for linked in (current.__cause__, current.__context__) if linked is not None
+        )
+        if isinstance(current, BaseExceptionGroup):
+            stack.extend(current.exceptions)

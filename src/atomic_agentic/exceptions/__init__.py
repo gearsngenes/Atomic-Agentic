@@ -3,6 +3,7 @@ from .core import (
     RegenerationBudgetError,
     ReplanningBudgetError,
     RewriteBudgetError,
+    ScriptContainmentError,
     ScriptTimeoutError,
     TraversalLimitError,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "RegenerationBudgetError",
     "ReplanningBudgetError",
     "RewriteBudgetError",
+    "ScriptContainmentError",
     "ScriptTimeoutError",
     "TraversalLimitError",
 ]

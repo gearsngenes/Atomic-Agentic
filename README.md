@@ -394,7 +394,7 @@ Neither agent needs tools to be useful: allowed Python builtins such as
 planners, a story builder, builtin-only planning, concurrent statements,
 repair rounds), `02_ReActAgent.py` (a build and review loop, incident
 response, math), `03_CodeActAgent.py` (a story script, orchestration with a
-rewrite, a saved class) and `04_cross_turn_chat.py` (a chat with any of the
+rewrite, a defined class, imports, a retained class) and `04_cross_turn_chat.py` (a chat with any of the
 three tool agents). Pick cases by name on the command line; shared pieces live
 in `examples/shared_helpers.py` and `examples/story_agents.py`. Plus
 `examples/MCP_Examples/` for MCP tools.
@@ -437,8 +437,20 @@ print(result.result)
 
 Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
 successful run, the script's data variables are written back to the names the
-conversation already holds or the agent declares (read-only ones excepted). To give the model a
+conversation already holds or the agent declares (read-only ones excepted). A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
 class of your own, register it with `agent.sandbox.define`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a defined class).
+
+`sandbox.instance_level` decides whether an instance of a class the script wrote may leave its run:
+
+| Value | Meaning |
+| --- | --- |
+| `"forget"` (default) | None may: a run that ends with one in any variable (`__result__` included), or in a list, tuple, set or dict inside one, or in the attributes of an instance of a `define`d class, fails with a `ScriptContainmentError` and the model rewrites with plain data. The only value a statement sandbox (`is_codeact=False`) takes |
+| `"remember"` | Saved like any data. The class is not trusted later: a later script that uses the instance's attributes is refused |
+| `"retain"` | Saved, and its class (with the script classes it builds on) becomes a defined class, as if you had called `define`: later scripts use it by name, the model is shown the text of its top-level `class` statement, and `sandbox.undefine(name)` removes it. A class written inside a function or with `type()`, or whose name a tool or another defined class already has, fails the attempt with a message to rewrite. Classes already defined stay when you leave `retain` |
+
+The check looks only through containers, a builtin exception's arguments and a defined-class instance's own `__dict__`; it does not read `__slots__`, properties, a bound method's receiver (a returned function is already a documented limit) or a reference a tool keeps elsewhere. Under `remember` and `retain` a saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Whatever the level, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
+
+**Tool arguments are untrusted.** An instance of a script's class (or a `str` subclass) passes a tool's `str` annotation; a tool that needs a real `str` should check `type(x) is str`.
 
 ### Limits
 
@@ -452,7 +464,7 @@ not treat it as a boundary against a hostile author.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
-- A saved class or a returned function keeps access to the tools of its run, also in another agent that
+- A saved instance (`instance_level` `"remember"` or `"retain"`) or a returned function keeps access to the tools of its run, also in another agent that
   receives it through context; those later calls are not counted in that agent's `usage_report`.
 - No family interrupts a tool call that is slow. `PlanActAgent` and `ReActAgent` run no loops of the
   model's own, so only a tool, or a constant the parser folds (`10**10**7`), can make them wait.
@@ -462,7 +474,7 @@ not treat it as a boundary against a hostile author.
   is used: your own `str(result)` or `result.method()`, and the history render of the next turn (a
   `__str__` that loops or raises there hangs or fails that turn).
 - A context object that cannot be deep-copied is shared with the script, not
-  copied (the lists, dicts and sets around it are still copies).
+  copied (the lists, dicts and sets around it are still copies); a script's own variable that cannot be copied is not saved.
 - With tracing on, tool outputs stay in memory as long as the record does.
 
 ------------------------------------------------------------------------

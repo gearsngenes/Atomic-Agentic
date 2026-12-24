@@ -98,6 +98,11 @@ ALIAS_RETURNING_ATTR_METHODS: frozenset[str] = frozenset({"get", "pop", "setdefa
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")
 MEMBER_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
 
+# What happens to an instance of a class a script wrote when its run ends:
+# "forget" (it may not leave: the attempt fails), "remember" (it is saved as
+# data), "retain" (also its class becomes a defined class, so later runs use it).
+INSTANCE_LEVELS: tuple[str, ...] = ("forget", "remember", "retain")
+
 NEVER_ALLOWED_BUILTINS: frozenset[str] = frozenset({
     "eval", "exec", "getattr", "setattr", "delattr", "vars", "globals", "locals", "__import__",
 })
@@ -261,6 +266,7 @@ __all__ = [
     "ALIAS_RETURNING_ATTR_METHODS",
     "BUILTIN_LEVELS",
     "MEMBER_LEVELS",
+    "INSTANCE_LEVELS",
     "UNSAFE_BUILTIN_MEMBERS",
     "NEVER_ALLOWED_BUILTINS",
     "STATEMENT_BUILTINS",

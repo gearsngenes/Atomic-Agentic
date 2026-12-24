@@ -40,6 +40,10 @@ imports        Date arithmetic with the standard library. ``sandbox.add_import``
                the script ``date`` and ``timedelta`` without an import statement, and
                ``sandbox.allow`` opens the methods and attributes of the values they
                produce. Prints the sandbox's text, which lists what is imported.
+retain         ``instance_level="retain"``: one invoke has the script write a class
+               and save an instance of it; the class then becomes a defined class
+               (the printed sandbox lists it) and a second invoke uses the instance's
+               methods. Under the default ``forget`` the first run would fail.
 """
 import logging
 import sys
@@ -205,7 +209,35 @@ def imports() -> None:
     print(f"\nRESULT: {result.result}")
 
 
-CASES = {"story": story, "orchestration": orchestration, "class": defined_class, "imports": imports}
+# ---------------------------------------------------------------------- #
+# retain
+# ---------------------------------------------------------------------- #
+def retained() -> None:
+    sandbox = Sandbox([list_loans], is_codeact=True, instance_level="retain")
+    agent = CodeActAgent(
+        name="Library_Keeper",
+        description="Keeps a small tally object between turns.",
+        llm_engine=llm_engine,
+        sandbox=sandbox,
+        rewrite_limit=2,
+    )
+
+    first = agent.invoke({"prompt": (
+        "Write a class Tally with an add(amount) method and a total() method, make an instance in a "
+        "variable called tally, add 5 and 7 to it, and return its total()."
+    )})
+    show_attempts(agent, first)
+    print(f"\nFIRST: {first.result}  defined: {sorted(sandbox.defined)}")
+
+    second = agent.invoke({"prompt": "Add 10 to the variable tally and return its total()."})
+    show_attempts(agent, second)
+    print(f"\nSECOND: {second.result}")
+
+
+CASES = {
+    "story": story, "orchestration": orchestration, "class": defined_class, "imports": imports,
+    "retain": retained,
+}
 
 if __name__ == "__main__":
     run_cases(CASES, "story")

@@ -14,7 +14,9 @@ from atomic_agentic.exceptions import ScriptTimeoutError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.codeact import check_script, gate_script
-from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
+from atomic_agentic.utils.codeact_runtime import (
+    build_namespace, execute_script, find_script_instances, scrub_error,
+)
 
 SUBCLASSED: list[str] = []
 
@@ -633,3 +635,130 @@ class TestAllowedTypesAtTheGate:
         assert Run("__result__ = 'ab'.zfill(4)", sandbox=box).result == "00ab"
         with pytest.raises(ValueError, match="attribute 'strip'"):
             Run("__result__ = 'ab'.strip()", sandbox=box)
+
+
+class Shelf:
+    """A class a test defines in the sandbox."""
+
+    def __init__(self) -> None:
+        self.items: list = []
+        self.hooked = 0
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError("a walk must not read attributes through hooks")
+
+
+class TestFindScriptInstances:
+    def _script_class(self) -> tuple[type, dict[int, type]]:
+        class Mine:
+            pass
+
+        return Mine, {id(Mine): Mine}
+
+    def test_it_finds_an_instance_directly_and_inside_every_container_kind(self) -> None:
+        Mine, script = self._script_class()
+        box, sandbox = Mine(), Sandbox(is_codeact=True)
+        for value in (box, [box], (1, box), {box}, frozenset([box]), {"k": box}, {box: 1}, [[{"k": (box,)}]]):
+            assert list(find_script_instances(value, script, sandbox)) == [box]
+
+    def test_plain_data_and_foreign_instances_have_none(self) -> None:
+        Mine, script = self._script_class()
+        sandbox = Sandbox(is_codeact=True)
+
+        assert list(find_script_instances([1, "a", {"k": (2.5, None)}, Loan()], script, sandbox)) == []
+
+    def test_a_cycle_ends(self) -> None:
+        Mine, script = self._script_class()
+        loop: list = [Mine()]
+        loop.append(loop)
+
+        assert len(list(find_script_instances(loop, script, Sandbox(is_codeact=True)))) == 1
+
+    def test_an_overridden_container_method_never_runs(self) -> None:
+        Mine, script = self._script_class()
+
+        class Spy(list):
+            def __iter__(self):
+                raise AssertionError("iter ran")
+
+        spy = Spy([Mine()])
+
+        assert len(list(find_script_instances(spy, script, Sandbox(is_codeact=True)))) == 1
+
+    def test_a_stored_exception_is_read_through_its_args_and_chain(self) -> None:
+        Mine, script = self._script_class()
+        box, sandbox = Mine(), Sandbox(is_codeact=True)
+        error = ValueError("x")
+        error.__cause__ = KeyError(box)
+
+        assert list(find_script_instances(ValueError(box), script, sandbox)) == [box]
+        assert list(find_script_instances([error], script, sandbox)) == [box]
+
+    def test_a_defined_instance_is_read_through_its_raw_dict_without_hooks(self) -> None:
+        Mine, script = self._script_class()
+        sandbox = Sandbox(is_codeact=True)
+        sandbox.define(Shelf)
+        shelf = Shelf()
+        shelf.items.append(Mine())
+
+        assert len(list(find_script_instances(shelf, script, sandbox))) == 1
+
+    def test_an_undefined_foreign_object_is_not_opened(self) -> None:
+        Mine, script = self._script_class()
+        holder = Loan()
+        holder.inner = Mine()
+
+        assert list(find_script_instances(holder, script, Sandbox(is_codeact=True))) == []
+
+
+class TestScrubError:
+    def _setup(self):
+        class Bad:
+            def __str__(self) -> str:
+                raise AssertionError("str ran")
+
+        return Bad, {id(Bad): Bad}, Sandbox(is_codeact=True)
+
+    def test_an_instance_argument_is_replaced_and_a_container_is_replaced_whole(self) -> None:
+        Bad, script, sandbox = self._setup()
+        error = ValueError(Bad(), "ok", [1, Bad()], {"k": 2})
+
+        scrub_error(error, script, sandbox)
+
+        assert error.args == (
+            "<instance of Bad>", "ok", "<list holding an instance of Bad>", {"k": 2},
+        )
+
+    def test_a_clean_error_keeps_its_args_object(self) -> None:
+        Bad, script, sandbox = self._setup()
+        error = ValueError("a", 1)
+        before = error.args
+
+        scrub_error(error, script, sandbox)
+
+        assert error.args is before
+
+    def test_cause_context_and_group_members_are_scrubbed_and_a_cycle_ends(self) -> None:
+        Bad, script, sandbox = self._setup()
+        inner, middle = KeyError(Bad()), OSError(Bad())
+        error = ExceptionGroup("g", [ValueError(Bad())])
+        error.__cause__, error.__context__ = inner, middle
+        inner.__context__ = error  # a cycle
+
+        scrub_error(error, script, sandbox)
+
+        assert inner.args == ("<instance of Bad>",) and middle.args == ("<instance of Bad>",)
+        assert error.exceptions[0].args == ("<instance of Bad>",)
+
+
+class TestBuildNamespaceRegistry:
+    def test_the_registry_collects_the_classes_the_script_writes(self) -> None:
+        sandbox, registry = Sandbox(is_codeact=True), {}
+        tree, _ = check_script("class Box:\n    pass", sandbox, tool_names={}, context_names={})
+        namespace = build_namespace(
+            sandbox, tools={}, context={}, stdout=io.StringIO(), stdout_limit=None, calls=None,
+            script_classes=registry,
+        )
+        execute_script(gate_script(tree), namespace, 2)
+
+        assert [cls.__name__ for cls in registry.values()] == ["Box"]

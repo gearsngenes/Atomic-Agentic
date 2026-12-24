@@ -19,6 +19,8 @@ tool as a plain function; cancelling the call does not stop a running script.
 from __future__ import annotations
 
 import asyncio
+import copy
+import logging
 from collections.abc import Iterable
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
@@ -41,9 +43,11 @@ from ..models.agents.records import CodeActAgentRecord, LLMRecord
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import build_usage_report, strip_code_fence
-from ..utils.core import best_effort_copy, find_non_data
+from ..utils.core import find_non_data
 from ..utils.codeact import render_script_failure
 from ..utils.script import script_reserved_context_names
+
+logger = logging.getLogger(__name__)
 
 
 class CodeActAgent(ToolAgent):
@@ -302,9 +306,11 @@ class CodeActAgent(ToolAgent):
         names (dunders, tools, reserved names); readonly ones are skipped by
         the write.
 
-        Each value is copied (``best_effort_copy``, one memo) before it is
+        Each value is copied (``copy.deepcopy``, one memo) before it is
         written, so the context never holds an object the namespace can still
-        reach (a saved class instance, a returned function's closure). The
+        reach (a saved class instance, a returned function's closure). A value
+        that cannot be copied is not saved: a warning names it and nothing is
+        shared. A class or function is not data and is left out. The
         ``timeout`` covers running the script only: this copy has no deadline,
         so a script class's own ``__getattr__``, ``__new__`` or ``__hash__``
         can run during it (a documented limit)."""
@@ -318,7 +324,18 @@ class CodeActAgent(ToolAgent):
             and find_non_data(value) is None
         }
         memo: dict[int, Any] = {}
-        copies = {name: best_effort_copy(name, value, memo) for name, value in bound.items()}
+        copies: dict[str, Any] = {}
+        for name, value in bound.items():
+            before = len(memo)
+            try:
+                copies[name] = copy.deepcopy(value, memo)
+            except Exception as error:
+                for key in list(memo)[before:]:  # a half-built object is never reused
+                    del memo[key]
+                logger.warning(
+                    f"{type(self).__name__}.{self.name}: variable {name!r} was not saved: "
+                    f"it could not be copied ({type(error).__name__})."
+                )
         self._write_context(task, copies, create=True)
 
     def _recover(self, task: CodeActTask) -> None:

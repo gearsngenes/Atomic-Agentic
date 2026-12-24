@@ -241,11 +241,17 @@ class TestContextVariableDataOnly:
         finally:
             coroutine.close()
 
-    @pytest.mark.parametrize(
-        "value", [int, _Holder, type(1), range(3), {1: 2}.items(), _Holder(), "text", None]
-    )
-    def test_classes_and_plain_values_are_accepted(self, value: Any) -> None:
+    @pytest.mark.parametrize("value", [range(3), {1: 2}.items(), _Holder(), "text", None])
+    def test_plain_values_are_accepted(self, value: Any) -> None:
         assert ContextVariable(name="x", value=value).value is value
+
+    @pytest.mark.parametrize("value", [int, _Holder, type(1), [1, _Holder], {"k": (_Holder,)}])
+    def test_a_class_is_not_data_alone_or_inside_a_container(self, value: Any) -> None:
+        with pytest.raises(TypeError, match="a class"):
+            ContextVariable(name="x", value=value)
+
+    def test_a_working_variable_still_holds_a_class(self) -> None:
+        assert WorkingVariable(name="x", value=int).value is int
 
     def test_a_self_containing_list_ends(self) -> None:
         value: list[Any] = [1]

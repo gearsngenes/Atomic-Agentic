@@ -8,6 +8,7 @@ import datetime
 import inspect
 import math
 import os
+import traceback
 from collections.abc import Mapping
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.constants.sandbox import (
+    INSTANCE_LEVELS,
     MEMBER_LEVELS,
     BUILTIN_LEVELS,
     CODE_ATTRS,
@@ -24,7 +26,7 @@ from atomic_agentic.constants.sandbox import (
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
 )
-from atomic_agentic.exceptions import ScriptTimeoutError
+from atomic_agentic.exceptions import ScriptContainmentError, ScriptTimeoutError
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.tools import Tool
@@ -770,6 +772,213 @@ class TestRun:
         namespace, attempt = Sandbox([add]).run("x = add(1, 2)")
 
         assert namespace["x"] == 3 and attempt.error is None
+
+
+class _Shelf:
+    """A class a test defines in the sandbox."""
+
+    def __init__(self) -> None:
+        self.items = []
+
+    def put(self, item) -> None:
+        self.items.append(item)
+
+
+class TestInstanceLevel:
+    def test_the_default_is_forget_and_the_constructor_takes_each_level(self) -> None:
+        assert Sandbox().instance_level == "forget"
+        for level in INSTANCE_LEVELS:
+            assert Sandbox(is_codeact=True, instance_level=level).instance_level == level
+
+    def test_the_setter_validates(self) -> None:
+        box = Sandbox(is_codeact=True)
+        with pytest.raises(ValueError, match="instance_level must be one of"):
+            box.instance_level = "keep"
+        with pytest.raises(TypeError, match="instance_level must be a str"):
+            box.instance_level = 1
+        assert box.instance_level == "forget"
+
+    @pytest.mark.parametrize("level", ["remember", "retain"])
+    def test_a_statement_sandbox_takes_forget_only(self, level: str) -> None:
+        with pytest.raises(ValueError, match="CodeAct sandbox"):
+            Sandbox(instance_level=level)
+        box = Sandbox()
+        with pytest.raises(ValueError, match="CodeAct sandbox"):
+            box.instance_level = level
+        box.instance_level = "forget"
+
+    def test_to_dict_reports_the_level(self) -> None:
+        assert Sandbox(is_codeact=True, instance_level="retain").to_dict()["instance_level"] == "retain"
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "class Box:\n    pass\nbox = Box()",
+            "class Box:\n    pass\n__result__ = Box()",
+            "class Box:\n    pass\nitems = [Box()]",
+            "class Box:\n    pass\nitems = {'k': (1, Box())}",
+            "class Box:\n    pass\nitems = {1: {2: [Box()]}}",
+            "class Box:\n    pass\nitems = {Box()}",
+            "class Box:\n    pass\nitems = frozenset([Box()])",
+            "class Box:\n    pass\nclass Sub(Box):\n    pass\nsub = Sub()",
+        ],
+    )
+    def test_forget_fails_a_run_that_ends_holding_an_instance(self, script: str) -> None:
+        namespace, attempt = _code_box().run(script)
+
+        assert isinstance(attempt.error, ScriptContainmentError)
+        assert "instance_level='forget'" in str(attempt.error) and "Box" in str(attempt.error).replace("Sub", "Box")
+        assert attempt.status == "failed" and attempt.error_line is None
+        assert namespace == {}
+
+    def test_the_message_names_the_variable_and_the_class(self) -> None:
+        _, attempt = _code_box().run("class Box:\n    pass\nmine = [Box()]")
+
+        assert "variable 'mine'" in str(attempt.error) and "instance of Box" in str(attempt.error)
+
+    def test_an_instance_inside_a_defined_instance_is_found_without_running_script_code(self) -> None:
+        box = _code_box()
+        box.define(_Shelf)
+        _, attempt = box.run("class Box:\n    pass\nshelf = _Shelf()\nshelf.put(Box())")
+
+        assert isinstance(attempt.error, ScriptContainmentError) and "variable 'shelf'" in str(attempt.error)
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "x = 1\nitems = [1, 'a', (2, 3)]\n__result__ = items",
+            "class Box:\n    pass\nkind = Box",
+            "def helper():\n    return 1",
+            "shelf = _Shelf()\nshelf.put([1, 2])\n__result__ = shelf",
+        ],
+    )
+    def test_forget_passes_plain_data_classes_functions_and_defined_instances(self, script: str) -> None:
+        box = _code_box()
+        box.define(_Shelf)
+
+        _, attempt = box.run(script)
+
+        assert attempt.error is None
+
+    def test_remember_saves_the_instance_without_defining_its_class(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="remember")
+        namespace, attempt = box.run("class Box:\n    def __init__(self):\n        self.n = 4\nbox = Box()")
+
+        assert attempt.error is None and namespace["box"].n == 4
+        assert box.defined == {}
+        with pytest.raises(ValueError, match="n"):
+            box.run("__result__ = box.n", {"box": namespace["box"]})
+
+    def test_retain_turns_the_class_and_its_script_bases_into_defined_classes(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="retain")
+        namespace, attempt = box.run(
+            "class Base:\n    def twice(self):\n        return self.n * 2\n"
+            "class Box(Base):\n    def __init__(self):\n        self.n = 4\nbox = Box()"
+        )
+
+        assert attempt.error is None and set(box.defined) == {"Base", "Box"}
+        assert box.defined["Box"].source == "class Box(Base):\n    def __init__(self):\n        self.n = 4"
+        assert {"twice", "n"} <= box.defined_attrs
+        assert "class Box(Base):" in box.render() and "# DEFINED CLASSES" in box.render()
+        later, attempt = box.run("__result__ = box.twice() + box.n", {"box": namespace["box"]})
+        assert attempt.error is None and later["__result__"] == 12
+
+    def test_a_retained_class_can_be_used_by_name_and_removed_like_any_defined_class(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="retain")
+        box.run("class Box:\n    def __init__(self):\n        self.n = 4\nbox = Box()")
+
+        later, attempt = box.run("__result__ = Box().n")
+        assert attempt.error is None and later["__result__"] == 4
+        box.undefine("Box")
+        assert box.defined == {}
+
+    def test_a_retained_instance_in_a_later_run_is_not_a_script_instance(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="retain")
+        namespace, _ = box.run("class Box:\n    pass\nbox = Box()")
+
+        _, attempt = box.run("__result__ = box", {"box": namespace["box"]})
+
+        assert attempt.error is None
+
+    def test_a_class_without_a_top_level_statement_cannot_be_retained(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="retain")
+        _, attempt = box.run("def make():\n    class Inner:\n        pass\n    return Inner()\nitem = make()")
+
+        assert isinstance(attempt.error, ScriptContainmentError) and "top-level class statement" in str(attempt.error)
+        assert box.defined == {}
+
+    def test_a_name_that_is_taken_by_another_class_cannot_be_retained(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="retain")
+        box.define(_Shelf)
+
+        _, attempt = box.run("class _Shelf:\n    pass\nitem = _Shelf()")
+
+        assert isinstance(attempt.error, ScriptContainmentError) and "Use another class name" in str(attempt.error)
+        assert list(box.defined) == ["_Shelf"] and box.defined["_Shelf"].cls is _Shelf
+
+    def test_leaving_retain_keeps_the_classes_it_defined(self) -> None:
+        box = Sandbox([add], is_codeact=True, instance_level="retain")
+        box.run("class Box:\n    pass\nbox = Box()")
+
+        box.instance_level = "forget"
+
+        assert list(box.defined) == ["Box"]
+
+
+class TestErrorScrubbing:
+    def _failed(self, script: str, level: str = "forget") -> BaseException:
+        _, attempt = Sandbox([add], is_codeact=True, instance_level=level).run(script)
+        assert attempt.error is not None
+        return attempt.error
+
+    def test_a_script_instance_in_the_arguments_becomes_a_placeholder(self) -> None:
+        error = self._failed("class Bad:\n    def __str__(self):\n        return str(len([1]))\nraise ValueError(Bad(), 'ok')")
+
+        assert error.args == ("<instance of Bad>", "ok") and str(error) == "('<instance of Bad>', 'ok')"
+
+    def test_a_container_holding_one_is_replaced_whole(self) -> None:
+        error = self._failed("class Bad:\n    pass\nraise ValueError([1, Bad()])")
+
+        assert error.args == ("<list holding an instance of Bad>",)
+
+    @pytest.mark.parametrize("level", INSTANCE_LEVELS)
+    def test_every_level_scrubs_a_failed_run(self, level: str) -> None:
+        error = self._failed("class Bad:\n    pass\nraise ValueError(Bad())", level) if level == "forget" else None
+        if level != "forget":
+            _, attempt = Sandbox([add], is_codeact=True, instance_level=level).run(
+                "class Bad:\n    pass\nraise ValueError(Bad())"
+            )
+            error = attempt.error
+        assert error.args == ("<instance of Bad>",)
+
+    def test_the_cause_and_context_chain_is_scrubbed(self) -> None:
+        script = (
+            "class Bad:\n    pass\n"
+            "try:\n    raise KeyError(Bad())\nexcept KeyError as e:\n    raise ValueError('outer') from e"
+        )
+        error = self._failed(script)
+
+        assert error.args == ("outer",) and error.__cause__.args == ("<instance of Bad>",)
+
+    def test_an_exception_group_is_scrubbed(self) -> None:
+        error = self._failed("class Bad:\n    pass\nraise ExceptionGroup('g', [ValueError(Bad())])")
+
+        assert error.exceptions[0].args == ("<instance of Bad>",)
+
+    def test_a_clean_error_is_left_as_it_was(self) -> None:
+        error = self._failed("raise ValueError('plain', 3)")
+
+        assert error.args == ("plain", 3)
+
+    def test_the_hostile_str_never_runs_when_the_error_is_rendered(self) -> None:
+        script = (
+            "class Bad:\n    def __str__(self):\n        while True:\n            pass\n"
+            "raise ValueError(Bad())"
+        )
+        error = self._failed(script)
+
+        assert str(error) == "<instance of Bad>"
+        assert "Bad" in "".join(traceback.format_exception(error))
 
 
 class TestAsyncRun:
