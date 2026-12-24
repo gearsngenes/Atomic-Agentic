@@ -10,8 +10,19 @@ import pytest
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
-from atomic_agentic.utils.codeact import check_script, gate_script, render_script_failure
+from atomic_agentic.utils.codeact import (
+    check_script,
+    class_attribute_names,
+    class_source_text,
+    gate_script,
+    render_script_failure,
+)
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
+
+
+class _BadStr(Exception):
+    def __str__(self) -> str:
+        raise Exception()
 
 
 def vet(source: str, *, tools=(), context=()) -> ast.Module:
@@ -119,6 +130,69 @@ class TestCheckScript:
 
         with pytest.raises(ValueError, match="nested too deeply"):
             gate_script(tree)
+
+
+class Stock:
+    """Counts items."""
+
+    count: int
+    label = "stock"
+
+    def __init__(self, count):
+        self.count = count
+        self.note = "n"
+
+    def restock(self, n):
+        """Add n."""
+        self.count += n
+
+
+class TestDefinedClassHelpers:
+    def box(self) -> Sandbox:
+        box = Sandbox(is_codeact=True)
+        box.define(Stock)
+        return box
+
+    def test_defined_names_and_attributes_are_known(self) -> None:
+        _, issues = check_script(
+            "s = Stock(1)\ns.restock(2)\nx = (s.count, s.note, s.label)",
+            self.box(), tool_names=(), context_names=(),
+        )
+
+        assert issues == []
+
+    def test_an_attribute_no_defined_class_has_is_still_refused(self) -> None:
+        _, issues = check_script("x = Stock(1).nope", self.box(), tool_names=(), context_names=())
+
+        assert issues == ["line 1: attribute 'nope' is not in the currently available sandbox, try a different strategy."]
+
+    def test_an_exception_base_is_reported_with_its_line(self) -> None:
+        _, issues = check_script(
+            "x = 1\nclass E(ValueError):\n    pass", Sandbox(is_codeact=True), tool_names=(), context_names=(),
+        )
+
+        assert issues == ["line 2: a base of class 'E' that is an exception class is not in the currently available sandbox, try a different strategy."]
+
+    def test_attribute_names_come_from_vars_annotations_and_self_stores(self) -> None:
+        names = class_attribute_names(Stock, class_source_text(Stock))
+
+        assert names == {"count", "label", "note", "restock"}
+
+    def test_source_text_is_the_source_as_written(self) -> None:
+        import inspect
+
+        assert class_source_text(Stock) == inspect.getsource(Stock).rstrip("\n")
+        assert class_source_text(Stock).startswith("class Stock:\n    \"\"\"Counts items.\"\"\"")
+
+    def test_a_class_with_no_source_gets_a_stub(self) -> None:
+        namespace: dict = {}
+        exec("class Dyn:\n    \"\"\"Dynamic.\"\"\"\n    def go(self, x: int) -> int:\n        \"\"\"Goes.\"\"\"\n        return x\n", namespace)
+
+        text = class_source_text(namespace["Dyn"])
+
+        assert text.splitlines()[0] == "class Dyn:" and '"""Dynamic."""' in text
+        assert "def __init__(self):" in text and "def go(self, x: int) -> int:" in text and '"""Goes."""' in text
+        assert class_attribute_names(namespace["Dyn"], text) == {"go"}
 
 
 class TestVetClassDunders:
@@ -276,9 +350,12 @@ class TestRenderScriptFailure:
         assert len(text.splitlines()) < 30
 
     def test_a_failing_str_does_not_break_the_view(self) -> None:
-        source = "class E(Exception):\n    def __str__(self):\n        raise Exception()\nraise E()"
+        try:
+            raise _BadStr()
+        except _BadStr as error:
+            attempt = ScriptAttempt("raise E()", (), "", error, 1)
 
-        assert "E: <its message could not be read>" in render_script_failure(failed_attempt(source), 2000)
+        assert "_BadStr: <its message could not be read>" in render_script_failure(attempt, 2000)
 
     def test_the_timeout_reads_as_an_error(self) -> None:
         attempt = failed_attempt("while True:\n    pass", timeout=0.2)

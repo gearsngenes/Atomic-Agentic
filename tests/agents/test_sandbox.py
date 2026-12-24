@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 from collections.abc import Mapping
 
 import pytest
@@ -784,3 +785,154 @@ class TestAsyncRun:
         namespace, attempt = asyncio.run(_code_box().async_run("raise ValueError('boom')"))
 
         assert namespace == {} and isinstance(attempt.error, ValueError)
+
+
+class Ledger:
+    """Keeps a running total."""
+
+    def __init__(self, start: int = 0) -> None:
+        self.total = start
+
+    def add(self, amount: int) -> int:
+        """Add and return the total."""
+        self.total += amount
+        return self.total
+
+
+@dataclasses.dataclass
+class Entry:
+    label: str
+    amount: int = 0
+
+
+class TestDefine:
+    def test_a_plain_class_is_stored_with_its_source_as_written(self) -> None:
+        box = _code_box()
+
+        box.define(Ledger)
+
+        record = box.defined["Ledger"]
+        assert record.cls is Ledger and record.name == "Ledger"
+        assert record.source == inspect.getsource(Ledger).rstrip("\n")
+        assert record.attrs == {"total", "add"}
+
+    def test_a_dataclass_keeps_its_decorator_and_gives_its_fields(self) -> None:
+        box = _code_box()
+
+        box.define(Entry)
+
+        assert box.defined["Entry"].source.startswith("@dataclasses.dataclass\nclass Entry:")
+        assert box.defined["Entry"].attrs == {"label", "amount"}
+
+    def test_a_pydantic_model_is_defined_by_its_fields(self) -> None:
+        pydantic = pytest.importorskip("pydantic")
+
+        class Item(pydantic.BaseModel):
+            name: str
+            price: float = 0.0
+
+        box = _code_box()
+        box.define(Item)
+
+        assert {"name", "price"} <= box.defined["Item"].attrs
+
+    def test_defining_twice_changes_nothing(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        before = box.defined["Ledger"]
+
+        box.define(Ledger)
+
+        assert box.defined["Ledger"] is before and len(box.defined) == 1
+
+    def test_the_view_is_read_only_and_sorted(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        box.define(Entry)
+
+        assert list(box.defined) == ["Entry", "Ledger"]
+        with pytest.raises(TypeError):
+            box.defined["X"] = None  # type: ignore[index]
+
+    @pytest.mark.parametrize("bad", [1, "Ledger", None, Ledger()])
+    def test_a_non_class_is_a_type_error(self, bad) -> None:
+        with pytest.raises(TypeError, match="cls must be a class"):
+            _code_box().define(bad)
+
+    def test_a_statement_sandbox_refuses(self) -> None:
+        with pytest.raises(ValueError, match="CodeAct sandbox"):
+            Sandbox([add]).define(Ledger)
+
+    def test_a_builtin_type_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="built-in type"):
+            _code_box().define(dict)
+
+    @pytest.mark.parametrize("name", ["len", "__attr__", "__x__", "_SUB_a", "add"])
+    def test_a_name_a_script_cannot_use_is_refused(self, name: str) -> None:
+        with pytest.raises(ValueError):
+            _code_box().define(type(name, (), {}))
+
+    def test_a_different_class_under_a_used_name_is_refused(self) -> None:
+        box = _code_box()
+        box.define(type("Dup", (), {}))
+
+        with pytest.raises(ValueError, match="already defined as a different class"):
+            box.define(type("Dup", (), {}))
+
+    def test_a_tool_cannot_take_a_defined_classes_name(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+
+        with pytest.raises(ValueError, match="defined class name"):
+            box.register_tool(_tool("Ledger"))
+
+    def test_undefine_removes_one_and_an_unknown_name_raises(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        box.define(Entry)
+
+        box.undefine("Ledger")
+
+        assert list(box.defined) == ["Entry"] and "total" not in box.defined_attrs
+        with pytest.raises(KeyError):
+            box.undefine("Ledger")
+
+    def test_to_dict_lists_the_defined_classes(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+
+        assert box.to_dict()["defined"] == {"Ledger": f"{Ledger.__module__}.Ledger"}
+
+    def test_render_shows_the_source_only_when_something_is_defined(self) -> None:
+        box = _code_box()
+        assert "DEFINED CLASSES" not in box.render()
+
+        box.define(Ledger)
+
+        text = box.render()
+        assert "# DEFINED CLASSES" in text and inspect.getsource(Ledger).rstrip("\n") in text
+
+    def test_scripts_vet_and_run_with_a_defined_class(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        script = "ledger = Ledger(1)\nledger.add(2)\nresult = ledger.total"
+
+        assert box.vet(script) == []
+        namespace, attempt = box.run(script)
+
+        assert attempt.error is None and namespace["result"] == 3
+
+    def test_an_attribute_no_defined_class_has_is_a_vet_issue(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+
+        issues = box.vet("x = Ledger().nope")
+
+        assert len(issues) == 1 and "attribute 'nope'" in issues[0]
+
+    def test_an_exception_base_is_a_vet_issue_and_a_run_error(self) -> None:
+        box = _code_box()
+
+        assert "exception class" in box.vet("class E(ValueError):\n    pass")[0]
+        with pytest.raises(ValueError, match="exception class"):
+            box.run("class E(ValueError):\n    pass")

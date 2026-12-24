@@ -387,3 +387,135 @@ class TestAttackReview:
         run = Run("\uff45val = 1\n__result__ = eval")
 
         assert run.result == 1
+
+
+class Ledger:
+    def __init__(self, start=0):
+        self.total = start
+
+    def add(self, amount):
+        self.total += amount
+        return self.total
+
+
+class Animal:
+    legs = 4
+
+    def speak(self):
+        return "..."
+
+
+class Dog(Animal):
+    def bark(self):
+        return "woof"
+
+
+class _Meta(type):
+    pass
+
+
+class WithMeta(metaclass=_Meta):
+    pass
+
+
+class Foreign:
+    secret = 1
+
+
+def defined_box(*classes: type, **kwargs: Any) -> Sandbox:
+    box = Sandbox(is_codeact=True, **kwargs)
+    for cls in classes:
+        box.define(cls)
+    return box
+
+
+class TestDefinedClasses:
+    def test_a_script_builds_reads_and_writes_a_defined_instance(self) -> None:
+        box = defined_box(Ledger)
+
+        run = Run("l = Ledger(2)\nl.add(3)\nl.total = 10\n__result__ = l.total", sandbox=box)
+
+        assert run.result == 10
+
+    def test_a_defined_class_is_a_plain_name_not_a_wrapped_tool(self) -> None:
+        run = Run("x = 1", sandbox=defined_box(Ledger))
+
+        assert run.namespace["Ledger"] is Ledger
+
+    def test_a_script_class_may_subclass_a_defined_class(self) -> None:
+        source = "class Big(Ledger):\n    def double(self):\n        return self.total * 2\n__result__ = Big(4).double()"
+
+        assert Run(source, sandbox=defined_box(Ledger)).result == 8
+
+    def test_class_attributes_work_on_a_defined_class(self) -> None:
+        assert Run("__result__ = Animal.legs", sandbox=defined_box(Animal)).result == 4
+
+    def test_a_name_from_an_undefined_base_is_refused_until_the_base_is_defined(self) -> None:
+        source = "class Z:\n    speak = 1\n__result__ = Dog().speak()"
+
+        refused(source, sandbox=defined_box(Dog))
+        assert Run(source, sandbox=defined_box(Animal, Dog)).result == "..."
+
+    def test_a_dunder_of_a_defined_class_is_refused(self) -> None:
+        source = "class Z:\n    def __init__(self):\n        pass\nx = Ledger().__init__"
+
+        refused(source, sandbox=defined_box(Ledger))
+
+    def test_attr_level_none_does_not_touch_defined_instances(self) -> None:
+        box = defined_box(Ledger, attr_level="none")
+
+        assert Run("l = Ledger(1)\nl.add(2)\n__result__ = l.total", sandbox=box).result == 3
+        with pytest.raises(ValueError, match="attribute 'append'"):
+            Run("x = [1]\nx.append(2)", sandbox=box)
+
+    @pytest.mark.parametrize("source", [
+        "Animal.legs = 3",
+        "Animal.speak = 1",
+        "del Animal.legs",
+        "Animal.legs += 1",
+    ])
+    def test_a_script_cannot_write_or_delete_on_a_defined_class_object(self, source: str) -> None:
+        box = defined_box(Animal)
+
+        refused(source, sandbox=box)
+
+        assert Animal.legs == 4 and callable(Animal.speak)
+
+    def test_instances_and_script_subclasses_of_a_defined_class_may_be_written(self) -> None:
+        source = (
+            "a = Animal()\na.legs = 2\n"
+            "class Bird(Animal):\n    pass\nBird.legs = 2\n__result__ = (a.legs, Bird.legs, Animal.legs)"
+        )
+
+        assert Run(source, sandbox=defined_box(Animal)).result == (2, 2, 4)
+        assert Animal.legs == 4
+
+    def test_a_defined_class_wins_over_a_context_variable_of_its_name(self) -> None:
+        run = Run("__result__ = Ledger(1).total", context={"Ledger": 5}, sandbox=defined_box(Ledger))
+
+        assert run.result == 1
+
+    def test_a_defined_class_with_a_metaclass_is_refused_as_a_base(self) -> None:
+        refused("class S(WithMeta):\n    pass", sandbox=defined_box(WithMeta))
+
+    def test_an_exception_base_is_refused_by_the_class_statement_and_by_type(self) -> None:
+        with pytest.raises(ValueError, match="exception class"):
+            Run("class E(ValueError):\n    pass")
+        assert "an exception class as a base" in refused("E = type('E', (ValueError,), {})")
+
+    def test_a_foreign_type_refusal_warns_once_per_type(self, caplog) -> None:
+        box = defined_box()
+        source = "class Z:\n    secret = 1\nx = thing.secret"
+
+        with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
+            refused(source, context={"thing": Foreign()}, sandbox=box)
+            refused(source, context={"thing": Foreign()}, sandbox=box)
+
+        messages = [r.getMessage() for r in caplog.records if "Foreign" in r.getMessage()]
+        assert len(messages) == 1 and "Sandbox.allow" in messages[0] and "Sandbox.define" in messages[0]
+
+    def test_a_builtin_type_refusal_does_not_warn(self, caplog) -> None:
+        with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
+            Run("x = 1")
+
+        assert not caplog.records

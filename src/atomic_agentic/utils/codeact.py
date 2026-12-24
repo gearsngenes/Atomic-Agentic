@@ -8,14 +8,18 @@ compiles it. ``Sandbox.vet`` and ``Sandbox.run`` call them.
 Four vet checks protect that gate: the node allowlist, framework names (a script
 rebinding the gate would bypass it), the dunders a class may define, and ``match``
 patterns that read attributes (they have nothing to rewrite). Every other check is
-early feedback, deliberately loose, and the run-time gates are the authority.
+early feedback, deliberately loose, and the run-time gates are the authority. A class
+registered with ``Sandbox.define`` counts as a known name and its attribute names as
+known attributes.
 """
 
 from __future__ import annotations
 
 import ast
+import inspect
 import symtable
 import builtins
+import textwrap
 import traceback
 from collections.abc import Iterable, Iterator
 from itertools import groupby
@@ -37,7 +41,7 @@ if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
     from ..models.agents.script_models import ScriptAttempt
 
-__all__ = ["check_script", "gate_script", "render_script_failure"]
+__all__ = ["check_script", "class_attribute_names", "class_source_text", "gate_script", "render_script_failure"]
 
 _FILENAME = "<script>"
 _FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
@@ -140,6 +144,80 @@ def _local_result_lines(source: str) -> list[int]:
     return found
 
 
+def class_source_text(cls: type) -> str:
+    """
+    The text the model is shown for a defined class.
+
+    1. The class's own source, dedented, when ``inspect`` can find it.
+    2. Otherwise (a REPL or ``exec`` class, a C extension) a stub: ``class
+       Name:``, its docstring, ``def __init__`` from ``inspect.signature(cls)``
+       (generated dataclass and pydantic constructors included), then one
+       ``def`` line with its docstring for each public function, classmethod
+       or staticmethod in ``vars(cls)``. A signature that cannot be read
+       prints ``(...)``.
+    """
+    try:
+        return textwrap.dedent(inspect.getsource(cls)).rstrip("\n")
+    except (OSError, TypeError):
+        pass
+
+    class _Text(str):
+        """An annotation kept as written (a string annotation prints without quotes)."""
+
+        def __repr__(self) -> str:
+            return str(self)
+
+    def signature(target: object, receiver: bool = False) -> str:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return "(...)"
+        params = [
+            p.replace(annotation=_Text(p.annotation)) if isinstance(p.annotation, str) else p
+            for p in sig.parameters.values()
+        ]
+        if receiver:  # the constructor's signature has no self
+            params.insert(0, inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD))
+        ret = sig.return_annotation
+        return str(sig.replace(parameters=params, return_annotation=_Text(ret) if isinstance(ret, str) else ret))
+
+    def line(name: str, target: object, doc: str | None, receiver: bool = False, indent: str = "    ") -> list[str]:
+        out = [f"{indent}def {name}{signature(target, receiver)}:"]
+        out.append(f'{indent}    """{doc.strip().splitlines()[0]}"""' if doc and doc.strip() else f"{indent}    ...")
+        return out
+
+    lines = [f"class {cls.__name__}:"]
+    if cls.__doc__ and cls.__doc__.strip():
+        lines.append(f'    """{inspect.cleandoc(cls.__doc__)}"""')
+    lines += line("__init__", cls, None, receiver=True)
+    for name, value in vars(cls).items():
+        if name.startswith("_"):
+            continue
+        target = value.__func__ if isinstance(value, (staticmethod, classmethod)) else value
+        if inspect.isfunction(target):
+            lines += line(name, target, target.__doc__)
+    return "\n".join(lines)
+
+
+def class_attribute_names(cls: type, source: str) -> frozenset[str]:
+    """
+    The public attribute names the draft-time check accepts for ``cls``: the
+    names in ``vars(cls)``, its own annotations and every ``x.name = ...``
+    store target found by parsing ``source`` (a stub that does not parse adds
+    none). Names starting with ``_`` are dropped. Only ``cls`` is read, never
+    its bases: a base counts only when it is defined too.
+    """
+    names = set(vars(cls)) | set(inspect.get_annotations(cls))
+    try:
+        names |= {
+            node.attr for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+        }
+    except SyntaxError:
+        pass
+    return frozenset(name for name in names if not name.startswith("_"))
+
+
 def check_script(
     source: str,
     sandbox: Sandbox,
@@ -186,8 +264,8 @@ def _find_problems(
         node.attr for node in nodes
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
-    known_names = defined.union(sandbox.builtins, tool_names, context_names, {"__name__"})
-    known_attrs = defined | assigned_attrs | {"__name__"}  # a class's name is readable
+    known_names = defined.union(sandbox.builtins, tool_names, context_names, sandbox.defined, {"__name__"})
+    known_attrs = defined | assigned_attrs | sandbox.defined_attrs | {"__name__"}  # a class's name is readable
 
     # 3. Check each node
     problems: set[tuple[int, str]] = set()
@@ -225,6 +303,12 @@ def _find_problems(
     for node, name in _class_body_bindings(tree):
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                found = getattr(builtins, base.id, None) if isinstance(base, ast.Name) else None
+                if isinstance(found, type) and issubclass(found, BaseException):
+                    problems.add((node.lineno, f"a base of class {node.name!r} that is an exception class is {SANDBOX_REFUSAL}."))
 
     return tree, [f"line {line}: {text}" for line, text in sorted(problems)]
 

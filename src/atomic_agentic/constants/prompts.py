@@ -114,6 +114,13 @@ SANDBOX_USER_TYPES = (
 """USER-DEFINED TYPES section (only when the sandbox has any)."""
 
 SANDBOX_OTHER_VALUES = "Other values (any type not listed)"
+
+SANDBOX_DEFINED_CLASSES = (
+    "# DEFINED CLASSES\n"
+    "These classes are ready to use by name: build them and use their public methods and "
+    "attributes as in ordinary Python. Names that start with an underscore are not available.\n\n"
+    "{blocks}"
+)
 """Label of the unknown-type box in USER-DEFINED TYPES."""
 
 SANDBOX_FILE_OBJECTS = "file objects (from open)"
@@ -723,6 +730,7 @@ __all__ = [
     "SANDBOX_NO_TYPES",
     "SANDBOX_USER_TYPES",
     "SANDBOX_OTHER_VALUES",
+    "SANDBOX_DEFINED_CLASSES",
     "SANDBOX_FILE_OBJECTS",
     "SANDBOX_KIND_LINE",
     "SANDBOX_REFUSAL",

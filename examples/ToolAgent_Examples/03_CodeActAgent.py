@@ -33,9 +33,9 @@ orchestration  A library's late-fee report. One tool lists overdue loans, one gi
                and ``exchange_rate`` returns text, not a number. A first script
                often trips on one of them and the rewrite fixes it. Prints every
                script that ran.
-class          A class the model writes in one turn and reuses in a later one.
-               You choose which attributes a later script may use with
-               ``sandbox.allow``.
+class          A class you write in Python (``LateFees``) and give the sandbox with
+               ``sandbox.define``. The model is shown its source, builds it by name
+               and uses its methods in one script.
 """
 import logging
 import sys
@@ -43,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from atomic_agentic.agents import CodeActAgent
+from atomic_agentic.agents import CodeActAgent, Sandbox
 
 from shared_engine import llm_engine
 from shared_helpers import run_cases
@@ -141,41 +141,42 @@ def orchestration() -> None:
 # ---------------------------------------------------------------------- #
 # class
 # ---------------------------------------------------------------------- #
-def saved_class() -> None:
+class LateFees:
+    """What one member owes for overdue books."""
+
+    def __init__(self, member: str) -> None:
+        self.member = member
+        self.loans: list[tuple[str, int]] = []
+
+    def add(self, isbn: str, days_late: int) -> None:
+        """Record one overdue book."""
+        self.loans.append((isbn, days_late))
+
+    def total(self) -> float:
+        """What is owed in USD, from each book's daily fee."""
+        return sum(fee_per_day(isbn) * days for isbn, days in self.loans)
+
+
+def defined_class() -> None:
+    sandbox = Sandbox([list_loans, fee_per_day], is_codeact=True)
+    sandbox.define(LateFees)
     agent = CodeActAgent(
         name="Library_Builder",
-        description="Writes and reuses small classes for the library.",
+        description="Totals late fees with the library's LateFees class.",
         llm_engine=llm_engine,
-        sandbox=[fee_per_day],
+        sandbox=sandbox,
         rewrite_limit=2,
     )
-    conversation = agent.get_conversation()
-    # The context holds the name first, so the class the script defines is kept.
-    conversation.remember("LateFees", None, "The library's late-fee class, once written.")
+    print(sandbox.render())
 
-    first = agent.invoke({"prompt": (
-        "Define a class named LateFees at top level. LateFees(member) starts with no loans; "
-        "add(isbn, days_late) records one overdue book; total() returns what is owed in USD, using "
-        "the tool for the daily fee. Then try it on book 978-1, 3 days late, and answer with that total."
+    result = agent.invoke({"prompt": (
+        "Using the LateFees class, work out what Bo owes for 978-2 (4 days late) and 978-3 (10 days late)."
     )})
-    print("TURN 1")
-    show_attempts(agent, first)
-    print(f"\nTURN 1 RESULT: {first.result}")
-
-    saved = conversation.context["LateFees"].value
-    if not isinstance(saved, type):
-        sys.exit("Turn 1 did not save a LateFees class, so there is nothing to reuse; run the case again.")
-    # You choose which attributes a later script may use.
-    agent.sandbox.allow(saved, mutators=["add"], accessors=["total"])
-    conversation.describe("LateFees", "Late-fee class: LateFees(member), then add(isbn, days_late) for each book, then total().")
-
-    second = agent.invoke({"prompt": "Using the saved LateFees class, work out what Bo owes for 978-2 (4 days late) and 978-3 (10 days late)."})
-    print("\nTURN 2")
-    show_attempts(agent, second)
-    print(f"\nTURN 2 RESULT: {second.result}")
+    show_attempts(agent, result)
+    print(f"\nRESULT: {result.result}")
 
 
-CASES = {"story": story, "orchestration": orchestration, "class": saved_class}
+CASES = {"story": story, "orchestration": orchestration, "class": defined_class}
 
 if __name__ == "__main__":
     run_cases(CASES, "story")

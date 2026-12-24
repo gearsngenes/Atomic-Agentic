@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["TypeMembers"]
+__all__ = ["DefinedClass", "TypeMembers"]
 
 _KINDS = ("accessors", "mutators", "attributes")
 
@@ -68,3 +68,17 @@ class TypeMembers:
     def to_dict(self) -> dict[str, Any]:
         """Each kind as a sorted list."""
         return {kind: sorted(getattr(self, kind)) for kind in _KINDS}
+
+
+@dataclass(frozen=True, slots=True)
+class DefinedClass:
+    """
+    One class registered with ``Sandbox.define``: the class itself, the text the
+    model is shown for it (its source, or a stub built from its signatures) and
+    the public attribute names the draft-time check accepts for it.
+    """
+
+    name: str  # the NFKC-normalized name a script uses
+    cls: type
+    source: str
+    attrs: frozenset[str]

@@ -390,21 +390,31 @@ except ValueError as e:
         assert run(make(script), mode).result == ("bad", 3)
 
     @pytest.mark.parametrize("mode", MODES)
-    def test_a_script_class_extends_an_exception_and_defines_dunders(self, mode: str) -> None:
+    def test_a_script_class_defines_dunders(self, mode: str) -> None:
         script = """
-class AppError(ValueError):
+class Code:
     def __init__(self, code):
-        super_args = (code,)
         self.code = code
     def __str__(self):
         return "code " + str(self.code)
+    def __eq__(self, other):
+        return self.code == other.code
 
 try:
-    raise AppError(7)
-except AppError as e:
-    __result__ = (e.code, str(e))
+    raise ValueError(Code(7).code)
+except ValueError as e:
+    __result__ = (e.args[0], str(Code(7)), Code(1) == Code(1))
 """
-        assert run(make(script), mode).result == (7, "code 7")
+        assert run(make(script), mode).result == (7, "code 7", True)
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_an_exception_class_in_a_script_is_rejected_as_feedback(self, mode: str) -> None:
+        agent = make("class AppError(ValueError):\n    pass", "__result__ = 2")
+
+        result = run(agent, mode)
+
+        assert result.result == 2 and result.regenerations_used == 1
+        assert "a base of class 'AppError' that is an exception class" in agent.llm_engine.sent[1][-1]["content"]
 
     @pytest.mark.parametrize("mode", MODES)
     def test_except_star_catches_an_exception_group(self, mode: str) -> None:

@@ -301,6 +301,19 @@ place, attributes are read without calling). `agent.sandbox` is the agent's own;
 give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
+`allow` is for types the model already knows from training (a library's own
+classes, with exactly the members you list). For a class of your own that the
+model has never seen, register it with `define(MyClass)` on a CodeAct sandbox
+(`Sandbox(..., is_codeact=True)`, or the agent's own `agent.sandbox`): scripts
+build it by name, the model is shown its source exactly as you wrote it, and
+an instance of it, like an instance of a class the script wrote, is used
+freely through its public names (names starting with an underscore, dunders
+and names inherited from a base you did not define as well are not available;
+`undefine(name)` removes one). The sandbox runs none of the class's code and
+vets none of it: what a method does is your responsibility, as with a tool. A
+script cannot subclass an exception class at any level, and a class with its
+own metaclass (a pydantic model, say) can be defined but not subclassed.
+
 A `Sandbox` also vets and runs a CodeAct-style script on its own, with no agent
 (build it with `is_codeact=True`; the flag picks the builtin and attribute
 tables):
@@ -410,9 +423,8 @@ print(result.result)
 
 Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
 successful run, the script's data variables are written back to the names the
-conversation already holds or the agent declares (read-only ones excepted). To reuse a class the model
-wrote, hold its name in context and register its attributes with
-`agent.sandbox.allow`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a saved class).
+conversation already holds or the agent declares (read-only ones excepted). To give the model a
+class of your own, register it with `agent.sandbox.define`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a defined class).
 
 ### Limits
 

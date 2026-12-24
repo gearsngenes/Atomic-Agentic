@@ -18,6 +18,10 @@ and the settings are then shared). It holds:
   or an attribute (``TypeMembers``). They apply at every level; built-in types
   are owned by the attribute level and refused;
 - ``render()``: the text the model is shown for this sandbox;
+- classes registered with ``define(cls)`` (CodeAct only): real classes a script
+  uses by name, shown to the model with their source; an instance of one, like
+  an instance of a class the script writes, is used freely through the
+  attribute gate (``undefine(name)`` removes one);
 - ``vet(script, context)``, ``run(script, context, ...)`` and ``async_run``:
   check and run a CodeAct-style script under these settings (``is_codeact``
   picks the builtin and attribute tables they use, so a standalone caller
@@ -38,15 +42,18 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import keyword
+import logging
 import traceback
 import unicodedata
+import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from types import MappingProxyType
 from typing import Any, Literal, Optional
 
 from ..a2a import A2AClientHub
 from ..adapters import to_tool, to_tools
-from ..constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
+from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, PY_BUILTIN_ALIAS
 from ..constants.sandbox import (
     ATTR_LEVELS,
     BUILTIN_LEVELS,
@@ -59,9 +66,9 @@ from ..constants.sandbox import (
 )
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
-from ..models.agents.sandbox import TypeMembers
+from ..models.agents.sandbox import DefinedClass, TypeMembers
 from ..models.agents.script_models import ScriptAttempt
-from ..utils.codeact import check_script, gate_script
+from ..utils.codeact import check_script, class_attribute_names, class_source_text, gate_script
 from ..utils.codeact_runtime import build_namespace, execute_script
 from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
@@ -69,6 +76,8 @@ from ..utils.script import check_script_tool_name
 from .statement_gates import make_attr_gate, make_builtin_gate
 
 __all__ = ["Sandbox"]
+
+logger = logging.getLogger(__name__)
 
 _ToolSource = AtomicInvokable | Callable | MCPClientHub | A2AClientHub
 
@@ -106,6 +115,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._attr_level = _check_level(attr_level, ATTR_LEVELS, "attr_level")
         self._tools: dict[str, AtomicInvokable] = {}
         self._user_attrs: Mapping[type | None, TypeMembers] = MappingProxyType({})
+        self._defined: Mapping[str, DefinedClass] = MappingProxyType({})
+        self._warned_foreign: weakref.WeakSet[type] = weakref.WeakSet()
         self._refresh()
         if tools is not None:
             self.register_tools(list(tools))
@@ -189,6 +200,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         for item in tools:
             for invokable in [item] if isinstance(item, AtomicInvokable) else to_tools([item]):
                 check_script_tool_name(invokable.name)
+                if invokable.name in self._defined:
+                    raise ValueError(f"Sandbox: {invokable.name!r} is a defined class name.")
                 if invokable.name in incoming:
                     raise ValueError(
                         f"Sandbox: duplicate tool name in incoming batch: {invokable.name!r}."
@@ -378,6 +391,72 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._refresh()
 
     @property
+    def defined(self) -> Mapping[str, DefinedClass]:
+        """The classes registered with ``define``, by the name a script uses. Read-only."""
+        return self._defined
+
+    @property
+    def defined_attrs(self) -> frozenset[str]:
+        """Every defined class's attribute names together: what the draft-time check accepts."""
+        return self._defined_attrs
+
+    def define(self, cls: type) -> None:
+        """
+        Register a pre-existing class so scripts can use it by name (CodeAct
+        sandboxes only). The sandbox runs none of its code; what a script may do
+        with an instance is decided by the attribute gate.
+
+        1. ``cls`` must be a class (``TypeError``), the sandbox must be a
+           CodeAct one and the class must not be a builtin type (``ValueError``).
+        2. Its NFKC-normalized name must be an identifier that is not a
+           keyword, not dunder-shaped and not a name a tool may not have.
+        3. A tool of that name, or a different class already defined under it,
+           raises ``ValueError``; the same class again changes nothing.
+        4. Take its text and attribute names, store the record and refresh.
+        """
+        if not isinstance(cls, type):
+            raise TypeError(f"Sandbox.define: cls must be a class, got {type(cls).__name__}.")
+        if not self._is_codeact:
+            raise ValueError("Sandbox.define: only a CodeAct sandbox (is_codeact=True) takes defined classes.")
+        if cls.__module__ == "builtins":
+            raise ValueError(f"Sandbox.define: {cls.__name__} is a built-in type; set attr_level instead.")
+        name = unicodedata.normalize("NFKC", cls.__name__)
+        if not name.isidentifier() or keyword.iskeyword(name) or DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
+            raise ValueError(f"Sandbox.define: {name!r} is not a name a script can use for a class.")
+        check_script_tool_name(name)
+        if name in self._tools:
+            raise ValueError(f"Sandbox.define: {name!r} is a tool name.")
+        existing = self._defined.get(name)
+        if existing is not None:
+            if existing.cls is cls:
+                return
+            raise ValueError(f"Sandbox.define: {name!r} is already defined as a different class.")
+        source = class_source_text(cls)
+        record = DefinedClass(name=name, cls=cls, source=source, attrs=class_attribute_names(cls, source))
+        self._defined = MappingProxyType(dict(sorted({**self._defined, name: record}.items())))
+        self._refresh()
+
+    def undefine(self, name: str) -> None:
+        """Remove one defined class (``name`` is NFKC-normalized); an unknown name raises ``KeyError``."""
+        key = unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
+        if key not in self._defined:
+            raise KeyError(name)
+        self._defined = MappingProxyType({n: r for n, r in self._defined.items() if n != key})
+        self._refresh()
+
+    def _warn_foreign(self, type_: type) -> None:
+        """Called by the attribute gate when it refuses an attribute on a foreign type: logs once per type."""
+        if type_ in self._warned_foreign:
+            return
+        self._warned_foreign.add(type_)
+        qualname = f"{type_.__module__}.{type_.__qualname__}"
+        logger.warning(
+            f"a script was refused an attribute on {qualname}, a type this sandbox does not know; to permit it, "
+            f"call Sandbox.allow({qualname}, accessors=..., attributes=...) or, for a class you wrote, "
+            f"Sandbox.define({qualname})."
+        )
+
+    @property
     def dispatch_tools(self) -> dict[str, AtomicInvokable]:
         """The tools a statement step can dispatch to: the registered tools plus
         this sandbox's builtin and attribute gates under their reserved names."""
@@ -394,7 +473,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         1. Builtins and the base member table come from the flag's tables at the current levels.
         2. At the ``"file"`` builtin level the file-object members join the table.
         3. Your own types join it; the ``None`` key is the unknown box.
-        4. The flat views and the mutator set are derived, and both gates are rebuilt.
+        4. The flat views and the mutator set are derived (the defined classes'
+           attribute names too), and both gates are rebuilt.
         """
         builtins_by_level = CODE_BUILTINS if self._is_codeact else STATEMENT_BUILTINS
         attrs_by_level = CODE_ATTRS if self._is_codeact else STATEMENT_ATTRS
@@ -413,6 +493,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._unknown_members = unknown
         self._attr_table = MappingProxyType({owner: members.names for owner, members in table.items()})
         self._unknown_attrs = unknown.names
+        self._defined_attrs = frozenset().union(*(record.attrs for record in self._defined.values()))
         self._builtin_gate = make_builtin_gate(self)
         self._attr_gate = make_attr_gate(self)
 
@@ -553,4 +634,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             "builtin_level": self._builtin_level,
             "attr_level": self._attr_level,
             "user_types": dict(sorted(user_types.items())),
+            "defined": {
+                name: f"{record.cls.__module__}.{record.cls.__qualname__}" for name, record in self._defined.items()
+            },
         }

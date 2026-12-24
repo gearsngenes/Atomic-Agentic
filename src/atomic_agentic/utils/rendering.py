@@ -12,6 +12,7 @@ from ..constants.prompts import (
     CODEACT_SANDBOX_PREAMBLE,
     CONTEXT_PREAMBLE,
     SANDBOX_BUILTINS,
+    SANDBOX_DEFINED_CLASSES,
     SANDBOX_EXCEPTION_ARGS,
     SANDBOX_EXCEPTIONS,
     SANDBOX_FILE_OBJECTS,
@@ -290,7 +291,9 @@ def render_sandbox(sandbox: Sandbox) -> str:
        share a block); no exception or ``property`` rows; ``SANDBOX_NO_TYPES`` when the
        attribute level is ``none``.
     5. ``# USER-DEFINED TYPES``, only when ``allow`` added something.
-    6. The parts joined by a blank line. Pure text; the caller frames it.
+    6. ``# DEFINED CLASSES``, only when ``define`` added something: each class's
+       source (or stub), in name order.
+    7. The parts joined by a blank line. Pure text; the caller frames it.
     """
     preamble = CODEACT_SANDBOX_PREAMBLE if sandbox.is_codeact else SANDBOX_PREAMBLE
 
@@ -330,4 +333,8 @@ def render_sandbox(sandbox: Sandbox) -> str:
         parts.append(
             SANDBOX_USER_TYPES.format(blocks=_render_type_blocks(user_rows, ("attributes", "accessors", "mutators")))
         )
+    if sandbox.defined:
+        parts.append(SANDBOX_DEFINED_CLASSES.format(
+            blocks="\n\n".join(record.source for record in sandbox.defined.values()),
+        ))
     return "\n\n".join(parts)

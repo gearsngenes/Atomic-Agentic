@@ -89,7 +89,11 @@ def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
 
 
 def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., type], type]:
-    """The attribute gate, the class-creation hook and the ``type`` of one namespace; they share its script-class registry."""
+    """
+    The attribute gate, the class-creation hook and the ``type`` of one namespace.
+    They share its script-class registry (classes built this run) and the
+    sandbox's defined classes; an object of either kind is "own".
+    """
     table = {id(cls): names for cls, names in sandbox.attr_table.items()}
     unknown = sandbox.unknown_attrs
     script: dict[int, type] = {}  # classes this script created
@@ -98,8 +102,13 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
         if isinstance(value := getattr(builtins, name), type) and value is not type
     ]
 
+    defined = {id(record.cls): record.cls for record in sandbox.defined.values()}
+
     def is_script(cls: type) -> bool:
         return script.get(id(cls)) is cls
+
+    def is_own(cls: type) -> bool:
+        return is_script(cls) or defined.get(id(cls)) is cls
 
     def listing(cls: type, name: str) -> tuple[type | None, bool]:
         """The first class along ``cls``'s MRO whose entry lists ``name`` (else ``None``), and
@@ -114,7 +123,7 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
     def hidden(chain: tuple[type, ...], name: str) -> bool:
         """Whether a script object's ``name`` comes from a builtin base that does not list it."""
         cls = definer(chain, name)
-        if cls is None or is_script(cls):  # on no class: an instance attribute, or AttributeError
+        if cls is None or is_own(cls):  # on no class: an instance attribute, or AttributeError
             return False
         return listing(cls, name)[0] is None
 
@@ -128,13 +137,14 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
         """
         is_class = issubclass(type(obj), type)
         owner = obj if is_class else type(obj)
-        own = is_script(owner)
+        own = is_own(owner)
         dunder = DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) is not None
         what = f"attribute {name!r} on {_class_name(owner)!r}"
         chain = (*_mro(obj), *_mro(type(obj))) if is_class else _mro(owner)
 
         if write:
-            if not own or dunder or hidden(chain, name):
+            # a defined class is the developer's own object: scripts may write its instances, never the class
+            if not own or dunder or hidden(chain, name) or (is_class and defined.get(id(obj)) is obj):
                 _refuse(f"assigning {what}")
             return obj
 
@@ -163,6 +173,8 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
         base, has_entry = listing(type(obj), name)
         if base is None:
             if has_entry or name not in unknown:
+                if not has_entry and type(obj).__module__ != "builtins":
+                    sandbox._warn_foreign(type(obj))
                 _refuse(what)
             base = type(obj)
         for cls in _mro(base):  # bind from the listed class, never an instance override
@@ -175,7 +187,10 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
 
     def check_bases(name: str, bases: tuple[type, ...]) -> None:
         for base in bases:
-            if not (any(base is t for t in base_types) or is_script(base)):
+            if isinstance(base, type) and issubclass(base, BaseException):
+                _refuse(f"an exception class as a base of class {name!r}")
+            # a defined class with a metaclass would bring that metaclass in implicitly
+            if not (any(base is t for t in base_types) or (is_own(base) and type(base) is type)):
                 _refuse(f"a base of class {name!r}")
 
     def build_class(func: Callable[..., Any], name: str, /, *bases: Any, **kwargs: Any) -> type:
@@ -267,6 +282,8 @@ def build_namespace(
     for name, tool in tools.items():
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
+    for name, record in sandbox.defined.items():  # a plain class: not wrapped, not traced
+        namespace[name] = record.cls
     return namespace
 
 
