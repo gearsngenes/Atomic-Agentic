@@ -88,7 +88,7 @@ class TestNamespace:
 
         names = set(run.namespace["__builtins__"])
         assert Sandbox(is_codeact=True).builtins <= names
-        assert not names & {"open", "eval", "exec", "getattr", "globals", "vars", "super"}
+        assert not names & {"open", "eval", "exec", "getattr", "globals", "vars"}
 
     def test_print_is_captured_and_cut(self, capsys) -> None:
         run = Run("print('abcdef', file=None)\nprint('ghij')", limit=4)
@@ -646,6 +646,50 @@ class Shelf:
 
     def __getattr__(self, name: str) -> Any:
         raise AssertionError("a walk must not read attributes through hooks")
+
+
+class TestBaseCallsAndSuper:
+    BASES = "class A:\n    def __init__(self):\n        self.x = 1\n    def f(self):\n        return 1\n"
+
+    def test_a_base_init_call_works_for_script_defined_and_builtin_bases(self) -> None:
+        assert Run(self.BASES + "class B(A):\n    def __init__(self):\n        A.__init__(self)\n        self.y = 2\n"
+                   "__result__ = B().y").result == 2
+        box = defined_box(Ledger)
+        assert Run("class B(Ledger):\n    def __init__(self):\n        Ledger.__init__(self)\n__result__ = 1",
+                   sandbox=box).result == 1
+        assert Run("class D(dict):\n    def __init__(self):\n        dict.__init__(self, a=1)\n"
+                   "__result__ = len(D())").result == 1
+
+    def test_super_works_with_no_arguments_and_with_two(self) -> None:
+        assert Run(self.BASES + "class B(A):\n    def __init__(self):\n        super().__init__()\n"
+                   "        self.y = self.x + 1\n    def f(self):\n        return super(B, self).f() + 1\n"
+                   "b = B()\n__result__ = (b.y, b.f())").result == (2, 2)
+
+    def test_super_reaches_a_defined_base_and_a_listed_builtin_base(self) -> None:
+        box = defined_box(Ledger)
+        assert Run("class B(Ledger):\n    def __init__(self):\n        super().__init__()\n__result__ = 1",
+                   sandbox=box).result == 1
+        assert Run("class D(dict):\n    def put(self):\n        super().update(b=2)\n"
+                   "d = D()\nd.put()\n__result__ = len(d)").result == 1
+
+    @pytest.mark.parametrize("name", ["__setattr__", "__reduce__", "__class__", "__dict__", "__getattribute__"])
+    def test_super_refuses_the_dunders_no_class_may_define(self, name: str) -> None:
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
+            Run(f"class A:\n    def f(self):\n        return super().{name}\n__result__ = A().f()")
+
+    def test_super_refuses_a_name_no_base_has_and_a_foreign_object(self) -> None:
+        refused("class D(dict):\n    def f(self):\n        return super().append(1)\n__result__ = D().f()")
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
+            Run("d = {}\n__result__ = super(dict, d).fromkeys")
+
+    def test_a_bound_method_of_a_script_instance_is_a_script_instance_holder(self) -> None:
+        source = "class Box:\n    def f(self):\n        return 1\nb = Box()\n__result__ = b.f"
+        run = Run(source)
+        from atomic_agentic.utils.codeact_runtime import find_script_instances
+
+        registry = {id(type(run.namespace["b"])): type(run.namespace["b"])}
+        assert len(list(find_script_instances(run.namespace["__result__"], registry, frozenset()))) == 1
+        assert not list(find_script_instances([1].append, registry, frozenset()))
 
 
 class TestFindScriptInstances:

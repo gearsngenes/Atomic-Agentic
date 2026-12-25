@@ -299,8 +299,7 @@ for the methods a script may call on built-in types, and
 for the types a tool or an import hands back: an accept list names exactly what a
 script may use, a reject list allows every public name but those, and a type given
 neither allows every public name (names starting with an underscore never work). A
-built-in type or `None` (any type you did not list) takes an accept list only, which
-adds names to what `member_level` permits. `agent.sandbox` is the agent's own;
+built-in type takes an accept list only, which adds names to what `member_level` permits. `agent.sandbox` is the agent's own;
 give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
@@ -315,6 +314,17 @@ and names inherited from a base you did not define as well are not available;
 vets none of it: what a method does is your responsibility, as with a tool. A
 script cannot subclass an exception class at any level, and a class with its
 own metaclass (a pydantic model, say) can be defined but not subclassed.
+
+A class a script writes may define `__init__`, the operator, comparison, conversion,
+container and context-manager methods, `__str__`, `__repr__`, `__hash__`, `__eq__` and
+`__getitem__`; it may not define `__getattr__`, `__setattr__`, `__getattribute__`,
+`__delattr__`, `__del__`, `__init_subclass__`, the copy and pickle methods, or `__slots__`
+(none has a use inside a run, or each would run script code where no time limit applies).
+The framework itself can call `__str__`, `__repr__`, `__hash__`, `__eq__` and `__getitem__`
+on an instance that survives the run; that cannot happen under `instance_level="forget"`, and
+under `remember` and `retain` the cost is yours. `super()` and `Base.__init__(self, ...)`
+work for script bases, defined bases and the builtin bases a script may subclass; `super()`
+reaches only names an ordinary read of that base would.
 
 On a CodeAct sandbox, `add_import("import math\nfrom datetime import date")` (or an
 `ImportClause(module, target, alias)`, or a list of either) gives a script those names
@@ -448,7 +458,7 @@ class of your own, register it with `agent.sandbox.define`. See `examples/ToolAg
 | `"remember"` | Saved like any data. The class is not trusted later: a later script that uses the instance's attributes is refused |
 | `"retain"` | Saved, and its class (with the script classes it builds on) becomes a defined class, as if you had called `define`: later scripts use it by name, the model is shown the text of its top-level `class` statement, and `sandbox.undefine(name)` removes it. A class written inside a function or with `type()`, or whose name a tool or another defined class already has, fails the attempt with a message to rewrite. Classes already defined stay when you leave `retain` |
 
-The check looks only through containers, a builtin exception's arguments and a defined-class instance's own `__dict__`; it does not read `__slots__`, properties, a bound method's receiver (a returned function is already a documented limit) or a reference a tool keeps elsewhere. Under `remember` and `retain` a saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Whatever the level, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
+The check looks only through containers, a bound method's receiver, a builtin exception's arguments and a defined-class instance's own `__dict__`; it does not read `__slots__`, properties, a reference a tool keeps elsewhere. Under `remember` and `retain` a saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Whatever the level, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
 
 **Tool arguments are untrusted.** An instance of a script's class (or a `str` subclass) passes a tool's `str` annotation; a tool that needs a real `str` should check `type(x) is str`.
 

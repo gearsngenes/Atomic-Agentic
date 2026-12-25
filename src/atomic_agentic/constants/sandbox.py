@@ -126,7 +126,7 @@ _EXCEPTIONS: dict[str, type] = {
 _OS_EXCEPTIONS: frozenset[str] = frozenset(n for n, c in _EXCEPTIONS.items() if issubclass(c, OSError))
 _OTHER_EXCEPTIONS: frozenset[str] = frozenset(_EXCEPTIONS) - _OS_EXCEPTIONS
 
-_CODE_ONLY_BUILTINS: frozenset[str] = frozenset({"classmethod", "property", "staticmethod"}) | _OTHER_EXCEPTIONS
+_CODE_ONLY_BUILTINS: frozenset[str] = frozenset({"classmethod", "property", "staticmethod", "super"}) | _OTHER_EXCEPTIONS
 
 STATEMENT_BUILTINS: dict[str, frozenset[str]] = {
     "none": frozenset(),
@@ -217,6 +217,17 @@ lazily evaluated bounds would run outside the script's own lines); and whatever 
 _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", "divmod", "pow",
                    "lshift", "rshift", "and", "xor", "or")
 
+# What a script class may define, by who runs the method:
+#
+# Script syntax only (operators, comparisons, conversions, indexing, iteration, `with`, calls,
+# `__init__`): allowed; the script runs them under its own deadline.
+#
+# Framework-reachable (`__new__`, `__hash__`, `__eq__`, `__repr__`, `__str__`, `__getitem__`):
+# allowed. The framework can call these on an instance that survives the run (the copy of a saved
+# value, a preview or log line, a dict or set lookup), outside the deadline. Under
+# instance_level="forget" no instance survives, so this cannot happen; under "remember" and
+# "retain" the cost is accepted and documented.
+#
 # Refused, with the reason: __del__ (runs when Python collects the object, past the deadline);
 # __init_subclass__ and __set_name__ (run implicitly inside class creation); __getattribute__
 # (intercepts every read, the gate's own included); __copy__, __deepcopy__, __reduce__,
@@ -224,26 +235,12 @@ _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", 
 # the deadline); __class_getitem__, __instancecheck__, __subclasscheck__, __subclasshook__,
 # __prepare__ (only useful with metaclasses or generics, which are not available); __dir__,
 # __sizeof__, __slots__ (no use in a script); __doc__, __module__, __qualname__ (Python sets them);
-# __getattr__, __setattr__, __delattr__ (no use in the sandbox: names must be known before the
-# script runs, and `super` and `__dict__` are unavailable, so a `__setattr__` or `__delattr__`
-# cannot store or remove anything without calling itself; and the framework's own copy of a value
-# looks up `__deepcopy__` on it, which would run a `__getattr__` outside the deadline).
-# Both groups are permitted; the split records who can invoke the method, for the docs and for a
-# later per-group knob. Nothing reads the groups separately yet.
-#
-# Framework-reachable: the framework itself can call these on a script object, outside the
-# script's deadline (the copy of a saved value, a preview or log line, a dict or set lookup).
-# Each runs script code at a time the timeout does not cover; the cost is documented.
-#   __new__ (copy reconstruction), __hash__ and __eq__ (memo and container lookups), __repr__ and
-#   __str__ (previews, logs, the answer's text), __getitem__ (a `context_map` or
-#   `response_to_post` selector indexes the answer).
-FRAMEWORK_REACHABLE_DUNDERS: frozenset[str] = frozenset({
+# __getattr__, __setattr__, __delattr__ (names must be known before the script runs, `__dict__`
+# is unavailable, so none can store or remove anything without calling itself; and the
+# framework's copy of a value looks up `__deepcopy__` on it, which would run a `__getattr__`
+# outside the deadline).
+CLASS_DUNDERS: frozenset[str] = frozenset({
     "__new__", "__hash__", "__eq__", "__repr__", "__str__", "__getitem__",
-})
-"""Class dunders the framework can invoke on a script object after the script's deadline."""
-
-# Script-only: invoked by the script's own syntax (operators, indexing, iteration, `with`, calls).
-SCRIPT_ONLY_DUNDERS: frozenset[str] = frozenset({
     "__init__", "__format__", "__bytes__", "__bool__",
     "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
     "__len__", "__length_hint__", "__setitem__", "__delitem__", "__contains__",
@@ -258,9 +255,6 @@ SCRIPT_ONLY_DUNDERS: frozenset[str] = frozenset({
     for prefix in ("", "r", "i")
     if not (prefix == "i" and stem == "divmod")
 }
-"""Class dunders only the script's own syntax invokes."""
-
-CLASS_DUNDERS: frozenset[str] = FRAMEWORK_REACHABLE_DUNDERS | SCRIPT_ONLY_DUNDERS
 """The dunder names a script class may define (see the comment above for what is refused)."""
 
 __all__ = [
@@ -283,6 +277,4 @@ __all__ = [
     "CODE_FILE_ATTRS",
     "CODE_NODES",
     "CLASS_DUNDERS",
-    "FRAMEWORK_REACHABLE_DUNDERS",
-    "SCRIPT_ONLY_DUNDERS",
 ]

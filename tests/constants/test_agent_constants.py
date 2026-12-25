@@ -313,10 +313,17 @@ class TestClassDunders:
         assert "__idivmod__" not in CLASS_DUNDERS
 
 
-class TestClassDunderGroups:
-    def test_the_groups_partition_the_allowed_set(self) -> None:
-        from atomic_agentic.constants.sandbox import CLASS_DUNDERS, FRAMEWORK_REACHABLE_DUNDERS, SCRIPT_ONLY_DUNDERS
+class TestClassDunders:
+    def test_one_fixed_set_holds_the_framework_touch_and_script_only_names_and_not_the_refused(self) -> None:
+        from atomic_agentic.constants import sandbox as constants
 
-        assert FRAMEWORK_REACHABLE_DUNDERS | SCRIPT_ONLY_DUNDERS == CLASS_DUNDERS
-        assert not FRAMEWORK_REACHABLE_DUNDERS & SCRIPT_ONLY_DUNDERS
-        assert {"__new__", "__hash__", "__eq__", "__repr__", "__str__", "__getitem__"} == FRAMEWORK_REACHABLE_DUNDERS
+        assert {"__new__", "__hash__", "__eq__", "__repr__", "__str__", "__getitem__", "__init__", "__add__",
+                "__lt__", "__len__", "__iter__", "__call__"} <= constants.CLASS_DUNDERS
+        assert not {"__getattr__", "__setattr__", "__getattribute__", "__del__", "__deepcopy__",
+                    "__reduce__", "__init_subclass__", "__slots__"} & constants.CLASS_DUNDERS
+        assert not hasattr(constants, "FRAMEWORK_REACHABLE_DUNDERS") and not hasattr(constants, "SCRIPT_ONLY_DUNDERS")
+
+    def test_super_is_a_codeact_builtin_only(self) -> None:
+        from atomic_agentic.constants.sandbox import CODE_BUILTINS, STATEMENT_BUILTINS
+
+        assert "super" in CODE_BUILTINS["standard"] and "super" not in STATEMENT_BUILTINS["file"]

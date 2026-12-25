@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Container, Iterator, Mapping
-from types import CodeType, GenericAlias, ModuleType
+from types import CodeType, GenericAlias, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
@@ -40,6 +40,9 @@ __all__ = ["build_namespace", "execute_script", "find_script_instances", "scrub_
 
 _mro = type.__dict__["__mro__"].__get__
 _class_name = type.__dict__["__name__"].__get__
+_super_class = super.__dict__["__thisclass__"].__get__
+_super_self_class = super.__dict__["__self_class__"].__get__
+_method_receiver = MethodType.__dict__["__self__"].__get__
 _AUTOMATIC_DUNDERS = frozenset({"__dict__", "__weakref__"})  # on every class, never the script's own
 
 
@@ -103,6 +106,7 @@ def _make_gates(
         if isinstance(value := getattr(builtins, name), type) and value is not type
     ]
 
+    base_type_ids = {id(t) for t in base_types} | {id(object)}
     defined = {id(record.cls): record.cls for record in sandbox.defined.values()}
 
     def is_script(cls: type) -> bool:
@@ -128,6 +132,35 @@ def _make_gates(
             return False
         return listing(cls, name)[0] is None
 
+    def via_super(proxy: Any, name: str) -> Any:
+        """
+        ``super().name``: resolved along the MRO after the class the ``super`` was made in,
+        by the rules of an ordinary read. The proxy's two classes are read through the type's own
+        descriptors, so no hook runs.
+
+        1. The object's class must be the script's own, else refuse.
+        2. ``found``: the first class after the current one with ``name`` (none: refuse).
+        3. A dunder: ``__init__`` on an own class, ``object`` or an approved builtin class; any
+           other only if listed in ``CLASS_DUNDERS`` and defined by an own class.
+        4. Any other name: an own class's, or one a builtin base's entry lists.
+        """
+        selfclass = _super_self_class(proxy)
+        if not is_own(selfclass):
+            _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
+        chain = _mro(selfclass)
+        found = definer(chain[chain.index(_super_class(proxy)) + 1:], name)
+        if found is None:
+            _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
+        if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
+            ok = (name == "__init__" and (is_own(found) or id(found) in base_type_ids)) or (
+                name in CLASS_DUNDERS and is_own(found)
+            )
+        else:
+            ok = is_own(found) or listing(found, name)[0] is not None
+        if not ok:
+            _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
+        return getattr(proxy, name)
+
     def attr(obj: Any, name: str, write: bool = False) -> Any:
         """
         The gate of every ``obj.name``: the value for a read, ``obj`` itself for
@@ -136,6 +169,8 @@ def _make_gates(
         not read (``x.name += y`` reads it past this gate). Reads: by what
         ``obj`` is, in the numbered order below; anything else is refused.
         """
+        if not write and type(obj) is super:
+            return via_super(obj, name)
         is_class = issubclass(type(obj), type)
         owner = obj if is_class else type(obj)
         own = is_own(owner)
@@ -149,10 +184,12 @@ def _make_gates(
                 _refuse(f"assigning {what}")
             return obj
 
-        # 1. A dunder: a class's name, or one Python takes from a script class
+        # 1. A dunder: a class's name, a class's __init__, or one Python takes from a script class
         if dunder:
             if name == "__name__" and is_class:
                 return _class_name(obj)
+            if name == "__init__" and is_class and (own or id(obj) in base_type_ids):
+                return getattr(obj, name)  # Base.__init__(self, ...): what calling the class would run
             source = definer(chain, name)
             if not own or name in _AUTOMATIC_DUNDERS or source is None or not is_script(source):
                 _refuse(what)
@@ -378,6 +415,7 @@ def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: C
        iterators (an override never runs): its items, a dict's keys and values.
     4. A builtin exception is read through its ``args``, ``__cause__`` and
        ``__context__``.
+    4b. A bound method is read through its receiver (``MethodType``'s descriptor).
     5. An instance of a defined class (one along its MRO, read through ``type``'s
        descriptor) is read through its raw instance dictionary,
        ``object.__getattribute__(item, "__dict__")``, so no attribute hook runs.
@@ -393,6 +431,9 @@ def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: C
         seen.add(id(item))
         if script.get(id(cls)) is cls:
             yield item
+            continue
+        if cls is MethodType:  # a bound method holds its receiver
+            stack.append(_method_receiver(item))
             continue
         if isinstance(item, BaseException):  # a script cannot subclass one: a builtin error holds what it was given
             stack.extend(BaseException.__getattribute__(item, "args"))
