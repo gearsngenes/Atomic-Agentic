@@ -236,12 +236,12 @@ class TestGatesFollowTheSandboxSettings:
             _attr_on(before, _Point(), "move")
         assert _attr_on(_attr_gate(box), _Point(), "move") == "moved"
 
-    def test_the_unknown_box_allows_a_listed_name_off_the_class(self) -> None:
+    def test_an_allowed_type_calls_its_name_off_the_class(self) -> None:
         box = Sandbox()
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(_attr_gate(box), _Plain(), "state")
 
-        box.allow(None, accept=["state"])
+        box.allow(_Plain, accept=["state"])
         value = _Plain()
         value.state = lambda: "instance"  # type: ignore[method-assign]
         gate = _attr_gate(box)
@@ -250,12 +250,9 @@ class TestGatesFollowTheSandboxSettings:
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(gate, value, "other")
 
-    def test_a_method_that_exists_only_through_getattr_is_not_found_in_the_box(self) -> None:
-        box = Sandbox()
-        box.allow(None, accept=["run"])
-
-        with pytest.raises(AttributeError):
-            _attr_on(_attr_gate(box), _Proxy(), "run")
+    def test_a_method_that_exists_only_through_getattr_cannot_be_allowed(self) -> None:
+        with pytest.raises(ValueError, match="no attribute 'run'"):
+            Sandbox().allow(_Proxy, accept=["run"])
 
     def test_a_subclass_entry_adds_to_its_parents(self) -> None:
         box = Sandbox()
@@ -269,7 +266,7 @@ class TestGatesFollowTheSandboxSettings:
 
     def test_a_subclass_entry_composed_from_the_parents_keeps_both(self) -> None:
         box = Sandbox()
-        box.allow(_MyDict, accept=[*box.members[dict].names, "extra"])
+        box.allow(_MyDict, accept=[*box.attr_rules[dict], "extra"])
         gate = _attr_gate(box)
 
         assert _attr_on(gate, _MyDict(a=1), "get", "a") == 1
@@ -365,13 +362,6 @@ class TestAttrGateRead:
         with pytest.raises(ValueError, match="_SubPoint.shout"):
             _read(gate, _SubPoint(), "shout")
 
-    def test_the_unknown_box_applies_only_when_no_class_along_the_chain_has_an_entry(self) -> None:
-        gate = _read_gate({_Point: frozenset({"x"}), None: frozenset({"shout"})})
-
-        with pytest.raises(ValueError, match="_Point.shout"):
-            _read(gate, _Point(), "shout")
-        assert callable(_read(gate, _Other(), "shout"))
-
     def test_callable_arguments_pass_the_builtin_and_attr_gates(self) -> None:
         assert _builtin("max", [1, 3, 2], key=str) == 3
         assert _builtin("sorted", ["bb", "a"], key=len) == ["a", "bb"]
@@ -381,13 +371,6 @@ class TestAttrGateRead:
         # a bound method can only be read through the gate, which refuses an unlisted name
         with pytest.raises(ValueError, match="not in the currently available sandbox"):
             _attr_on(_DEFAULT_ATTR_GATE, _Point(), "move")
-
-    def test_an_unknown_type_reads_only_a_box_name(self) -> None:
-        gate = _read_gate({None: frozenset({"x"})})
-
-        assert _read(gate, _Point(), "x") == 3
-        with pytest.raises(ValueError, match="not in the currently available sandbox"):
-            _read(gate, _Point(), "move")
 
     def test_an_unlisted_unknown_type_read_is_refused(self) -> None:
         with pytest.raises(ValueError, match="_Point"):

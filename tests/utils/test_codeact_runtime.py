@@ -164,7 +164,6 @@ class TestGates:
         box = Sandbox(is_codeact=True)
         box.allow(Loan, accept=["total"])
         box.allow(SecuredLoan, accept=["collateral"])
-        box.allow(None, accept=["balance"])  # the unknown box does not apply: the chain has entries
 
         assert Run("__result__ = s.balance", context={"s": SecuredLoan()}, sandbox=box).error is not None
 
@@ -659,20 +658,20 @@ class TestFindScriptInstances:
         Mine, script = self._script_class()
         box, sandbox = Mine(), Sandbox(is_codeact=True)
         for value in (box, [box], (1, box), {box}, frozenset([box]), {"k": box}, {box: 1}, [[{"k": (box,)}]]):
-            assert list(find_script_instances(value, script, sandbox)) == [box]
+            assert list(find_script_instances(value, script, frozenset())) == [box]
 
     def test_plain_data_and_foreign_instances_have_none(self) -> None:
         Mine, script = self._script_class()
         sandbox = Sandbox(is_codeact=True)
 
-        assert list(find_script_instances([1, "a", {"k": (2.5, None)}, Loan()], script, sandbox)) == []
+        assert list(find_script_instances([1, "a", {"k": (2.5, None)}, Loan()], script, frozenset())) == []
 
     def test_a_cycle_ends(self) -> None:
         Mine, script = self._script_class()
         loop: list = [Mine()]
         loop.append(loop)
 
-        assert len(list(find_script_instances(loop, script, Sandbox(is_codeact=True)))) == 1
+        assert len(list(find_script_instances(loop, script, frozenset()))) == 1
 
     def test_an_overridden_container_method_never_runs(self) -> None:
         Mine, script = self._script_class()
@@ -683,7 +682,7 @@ class TestFindScriptInstances:
 
         spy = Spy([Mine()])
 
-        assert len(list(find_script_instances(spy, script, Sandbox(is_codeact=True)))) == 1
+        assert len(list(find_script_instances(spy, script, frozenset()))) == 1
 
     def test_a_stored_exception_is_read_through_its_args_and_chain(self) -> None:
         Mine, script = self._script_class()
@@ -691,8 +690,8 @@ class TestFindScriptInstances:
         error = ValueError("x")
         error.__cause__ = KeyError(box)
 
-        assert list(find_script_instances(ValueError(box), script, sandbox)) == [box]
-        assert list(find_script_instances([error], script, sandbox)) == [box]
+        assert list(find_script_instances(ValueError(box), script, frozenset())) == [box]
+        assert list(find_script_instances([error], script, frozenset())) == [box]
 
     def test_a_defined_instance_is_read_through_its_raw_dict_without_hooks(self) -> None:
         Mine, script = self._script_class()
@@ -701,14 +700,14 @@ class TestFindScriptInstances:
         shelf = Shelf()
         shelf.items.append(Mine())
 
-        assert len(list(find_script_instances(shelf, script, sandbox))) == 1
+        assert len(list(find_script_instances(shelf, script, {id(Shelf)}))) == 1
 
     def test_an_undefined_foreign_object_is_not_opened(self) -> None:
         Mine, script = self._script_class()
         holder = Loan()
         holder.inner = Mine()
 
-        assert list(find_script_instances(holder, script, Sandbox(is_codeact=True))) == []
+        assert list(find_script_instances(holder, script, frozenset())) == []
 
 
 class TestScrubError:
@@ -723,7 +722,7 @@ class TestScrubError:
         Bad, script, sandbox = self._setup()
         error = ValueError(Bad(), "ok", [1, Bad()], {"k": 2})
 
-        scrub_error(error, script, sandbox)
+        scrub_error(error, script, frozenset())
 
         assert error.args == (
             "<instance of Bad>", "ok", "<list holding an instance of Bad>", {"k": 2},
@@ -734,7 +733,7 @@ class TestScrubError:
         error = ValueError("a", 1)
         before = error.args
 
-        scrub_error(error, script, sandbox)
+        scrub_error(error, script, frozenset())
 
         assert error.args is before
 
@@ -745,7 +744,7 @@ class TestScrubError:
         error.__cause__, error.__context__ = inner, middle
         inner.__context__ = error  # a cycle
 
-        scrub_error(error, script, sandbox)
+        scrub_error(error, script, frozenset())
 
         assert inner.args == ("<instance of Bad>",) and middle.args == ("<instance of Bad>",)
         assert error.exceptions[0].args == ("<instance of Bad>",)

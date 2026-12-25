@@ -30,6 +30,7 @@ from atomic_agentic.exceptions import ScriptContainmentError, ScriptTimeoutError
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.tools import Tool
+from atomic_agentic.utils.codeact import imported_names, resolve_import
 
 from .conftest import add, multiply
 
@@ -263,21 +264,21 @@ class TestBuiltinLevels:
         assert family <= Sandbox(is_codeact=True, builtin_level="file").builtins
 
     def test_exception_attributes_follow_the_attribute_level(self) -> None:
-        full = Sandbox(is_codeact=True).attr_table
-        read = Sandbox(is_codeact=True, member_level="read_only").attr_table
+        full = Sandbox(is_codeact=True).attr_rules
+        read = Sandbox(is_codeact=True, member_level="read_only").attr_rules
 
         assert full[BaseException] == {"args", "add_note"} and read[BaseException] == {"args"}
         assert full[ExceptionGroup] >= {"exceptions", "split"} and full[StopIteration] == {"value"}
-        assert BaseException not in Sandbox().attr_table
+        assert BaseException not in Sandbox().attr_rules
         assert OSError not in full
 
     def test_the_os_error_attributes_come_with_the_file_level_for_codeact_only(self) -> None:
-        code = Sandbox(is_codeact=True, builtin_level="file").attr_table
-        statement = Sandbox(builtin_level="file").attr_table
+        code = Sandbox(is_codeact=True, builtin_level="file").attr_rules
+        statement = Sandbox(builtin_level="file").attr_rules
 
         assert code[OSError] == {"errno", "strerror", "filename", "filename2"}
         assert OSError not in statement
-        assert OSError not in Sandbox(is_codeact=True, builtin_level="file", member_level="none").attr_table
+        assert OSError not in Sandbox(is_codeact=True, builtin_level="file", member_level="none").attr_rules
 
 
 class TestMemberLevels:
@@ -285,46 +286,44 @@ class TestMemberLevels:
     def test_none_has_no_entry_and_read_mutate_is_the_full_table(self, is_codeact: bool) -> None:
         tables = CODE_ATTRS if is_codeact else STATEMENT_ATTRS
 
-        assert dict(Sandbox(is_codeact=is_codeact, member_level="none").attr_table) == {}
-        assert dict(Sandbox(is_codeact=is_codeact).attr_table) == {t: m.names for t, m in tables["read_mutate"].items()}
+        assert dict(Sandbox(is_codeact=is_codeact, member_level="none").attr_rules) == {}
+        assert dict(Sandbox(is_codeact=is_codeact).attr_rules) == tables["read_mutate"]
 
     @pytest.mark.parametrize("is_codeact", [False, True])
     def test_read_only_drops_exactly_the_mutating_names(self, is_codeact: bool) -> None:
-        table = Sandbox(is_codeact=is_codeact, member_level="read_only").attr_table
-        full = Sandbox(is_codeact=is_codeact).attr_table
+        table = Sandbox(is_codeact=is_codeact, member_level="read_only").attr_rules
+        full = Sandbox(is_codeact=is_codeact).attr_rules
 
-        members = Sandbox(is_codeact=is_codeact).members
-        assert not any(names & members[owner].mutators for owner, names in table.items())
         assert table[list] == {"copy", "count", "index"}
         assert table[dict] == {"copy", "get", "items", "keys", "values"}
         assert table[list] == full[list] - {"append", "extend", "insert", "pop", "remove", "reverse", "sort"}
 
     def test_property_extras_are_codeact_only_and_absent_at_none(self) -> None:
-        assert Sandbox(is_codeact=True).attr_table[property] == {"setter", "deleter"}
-        assert Sandbox(is_codeact=True, member_level="read_only").attr_table[property] == {"setter", "deleter"}
-        assert property not in Sandbox(is_codeact=True, member_level="none").attr_table
-        assert property not in Sandbox().attr_table
+        assert Sandbox(is_codeact=True).attr_rules[property] == {"setter", "deleter"}
+        assert Sandbox(is_codeact=True, member_level="read_only").attr_rules[property] == {"setter", "deleter"}
+        assert property not in Sandbox(is_codeact=True, member_level="none").attr_rules
+        assert property not in Sandbox().attr_rules
 
 
 class TestFileLevel:
     def test_the_file_rung_adds_the_file_classes_and_lowering_it_removes_them(self) -> None:
         box = Sandbox(builtin_level="file")
 
-        assert all(t in box.attr_table for t in FILE_TYPES)
+        assert all(t in box.attr_rules for t in FILE_TYPES)
         box.builtin_level = "standard"
-        assert not any(t in box.attr_table for t in FILE_TYPES)
+        assert not any(t in box.attr_rules for t in FILE_TYPES)
 
     def test_read_names_at_read_only_and_write_names_at_read_mutate(self) -> None:
         import io
 
-        read_only = Sandbox(builtin_level="file", member_level="read_only").attr_table[io.TextIOWrapper]
-        mutate = Sandbox(builtin_level="file").attr_table[io.TextIOWrapper]
+        read_only = Sandbox(builtin_level="file", member_level="read_only").attr_rules[io.TextIOWrapper]
+        mutate = Sandbox(builtin_level="file").attr_rules[io.TextIOWrapper]
 
         assert "read" in read_only and "write" not in read_only
         assert {"read", "write", "truncate"} <= mutate
 
     def test_nothing_is_added_at_member_level_none(self) -> None:
-        assert dict(Sandbox(builtin_level="file", member_level="none").attr_table) == {}
+        assert dict(Sandbox(builtin_level="file", member_level="none").attr_rules) == {}
 
     def test_the_file_classes_are_what_open_returns(self, tmp_path) -> None:
         path = tmp_path / "f.bin"
@@ -373,18 +372,26 @@ class TestSettersTakeEffect:
         assert box.builtins == STATEMENT_BUILTINS["standard"]
 
 
+def _allowed(box: Sandbox) -> dict:
+    """``to_dict``'s ``allowed`` entries keyed by the class that was declared."""
+    shown = box.to_dict()["allowed"]
+    keys = {
+        owner: owner.__qualname__ if owner.__module__ == "builtins" else f"{owner.__module__}.{owner.__qualname__}"
+        for owner in box.attr_rules
+    }
+    return {owner: shown[key] for owner, key in keys.items() if key in shown}
+
+
 class TestAllowLists:
-    def test_an_accept_list_adds_names_for_a_type_and_the_unknown_box(self) -> None:
+    def test_an_accept_list_adds_names_for_a_type(self) -> None:
         box = Sandbox()
         box.allow(_Widget, accept=["grow", "size"])
         box.allow(_Box, accept=["label"])
-        box.allow(None, accept=["name"])
 
-        assert box.attr_table[_Widget] == {"grow", "size"}
-        assert box.attr_table[_Box] == {"label"}
-        assert box.unknown_attrs == {"name"}
-        assert None not in box.attr_table
-        assert box.user_access[_Widget].mode == "accept" and set(box.user_access) == {_Widget, _Box, None}
+        assert box.attr_rules[_Widget].known == {"grow", "size"}
+        assert box.attr_rules[_Box].known == {"label"}
+        assert {"grow", "size", "label"} <= box.attr_names
+        assert _allowed(box)[_Widget] == {"accept": ["grow", "size"]} and set(_allowed(box)) == {_Widget, _Box}
 
     def test_a_reject_list_allows_every_public_name_but_those(self) -> None:
         box = Sandbox()
@@ -392,8 +399,8 @@ class TestAllowLists:
 
         rule = box.attr_rules[_Widget]
         assert "size" in rule and "grow" not in rule and "_x" not in rule
-        assert box.attr_table[_Widget] == {"size"}
-        assert box.user_access[_Widget].mode == "reject"
+        assert rule.known == {"size"}
+        assert _allowed(box)[_Widget] == {"reject": ["grow"]}
 
     def test_neither_list_allows_every_public_name_including_inherited_ones(self) -> None:
         class _Child(_Widget):
@@ -404,33 +411,31 @@ class TestAllowLists:
 
         rule = box.attr_rules[_Child]
         assert "grow" in rule and "extra" in rule and "anything_else" in rule and "_x" not in rule
-        assert {"grow", "extra", "size"} <= box.attr_table[_Child]
-        assert box.user_access[_Child].mode == "all"
+        assert {"grow", "extra", "size"} <= rule.known
+        assert _allowed(box)[_Child] == {"all": True}
 
     def test_the_lists_apply_at_every_level(self) -> None:
         box = Sandbox(builtin_level="none", member_level="none")
         box.allow(_Widget, accept=["grow"])
-        box.allow(None, accept=["name"])
 
-        assert dict(box.attr_table) == {_Widget: frozenset({"grow"})}
-        assert box.unknown_attrs == {"name"}
+        assert set(box.attr_rules) == {_Widget} and box.attr_rules[_Widget].known == {"grow"}
 
     def test_allow_survives_a_level_change(self) -> None:
         box = Sandbox()
         box.allow(_Widget, accept=["grow"])
         box.member_level = "read_only"
 
-        assert box.attr_table[_Widget] == {"grow"}
+        assert box.attr_rules[_Widget].known == {"grow"}
 
     def test_a_builtin_accept_list_adds_to_the_level_and_a_revoke_takes_it_back(self) -> None:
         box = Sandbox(member_level="none")
         box.allow(str, accept=["zfill"])
 
-        assert box.attr_table[str] == {"zfill"} and "zfill" in box.attr_rules[str]
+        assert box.attr_rules[str] == {"zfill"} and "zfill" in box.attr_rules[str]
         box.member_level = "read_only"
-        assert "zfill" in box.attr_table[str] and "strip" in box.attr_table[str]
+        assert "zfill" in box.attr_rules[str] and "strip" in box.attr_rules[str]
         box.revoke(str)
-        assert "zfill" not in box.attr_table[str]
+        assert "zfill" not in box.attr_rules[str]
 
     @pytest.mark.parametrize("name", ["format", "format_map"])
     def test_a_builtin_accept_list_refuses_the_format_methods(self, name: str) -> None:
@@ -442,8 +447,8 @@ class TestAllowLists:
         [
             (str, {"reject": ["zfill"]}, ValueError, "accept list only"),
             (str, {}, ValueError, "accept list only"),
-            (None, {"reject": ["x"]}, ValueError, "accept list only"),
-            (object, {"accept": ["x"]}, ValueError, "every type"),
+            (None, {"accept": ["x"]}, TypeError, "type, got NoneType"),
+            (object, {"accept": ["x"]}, ValueError, "would open every type"),
             (_Widget, {"accept": ["grow"], "reject": ["size"]}, ValueError, "not both"),
             (_Widget, {"accept": []}, ValueError, "empty"),
             (_Widget, {"reject": []}, ValueError, "empty"),
@@ -453,37 +458,34 @@ class TestAllowLists:
             (_Widget, {"reject": ["nope"]}, ValueError, "no attribute"),
             (_Widget, {"accept": "grow"}, TypeError, "bare"),
             (_Widget, {"accept": [1]}, TypeError, None),
-            ("widget", {"accept": ["grow"]}, TypeError, "type or None"),
-            (None, {"accept": ["_x"]}, ValueError, "never be allowed"),
+            ("widget", {"accept": ["grow"]}, TypeError, "must be a type"),
             (str, {"accept": ["nope"]}, ValueError, "no attribute"),
         ],
     )
     def test_allow_rejects_bad_input_and_changes_nothing(self, owner, kwargs, error, match) -> None:
         box = Sandbox()
-        before = dict(box.attr_table), box.unknown_attrs
+        before = dict(box.attr_rules), box.attr_names
         with pytest.raises(error, match=match):
             box.allow(owner, **kwargs)
 
-        assert (dict(box.attr_table), box.unknown_attrs) == before and not box.user_access
+        assert (dict(box.attr_rules), box.attr_names) == before and not _allowed(box)
 
     def test_the_same_declaration_again_changes_nothing_and_another_replaces_it(self) -> None:
         box = Sandbox()
         box.allow(_Widget, accept=["grow"])
-        table = box.attr_table
+        table = box.attr_rules
         box.allow(_Widget, accept=["grow"])
-        assert box.attr_table is table
+        assert box.attr_rules is table
 
         box.allow(_Widget, reject=["grow"])
-        assert box.user_access[_Widget].mode == "reject" and "grow" not in box.attr_rules[_Widget]
+        assert _allowed(box)[_Widget] == {"reject": ["grow"]} and "grow" not in box.attr_rules[_Widget]
 
     def test_revoke_removes_a_declaration_and_an_unknown_one_raises(self) -> None:
         box = Sandbox()
         box.allow(_Widget, accept=["grow"])
-        box.allow(None, accept=["name"])
         box.revoke(_Widget)
-        box.revoke(None)
 
-        assert _Widget not in box.attr_table and box.unknown_attrs == frozenset() and not box.user_access
+        assert _Widget not in box.attr_rules and "grow" not in box.attr_names and not _allowed(box)
         with pytest.raises(KeyError):
             box.revoke(_Widget)
         with pytest.raises(KeyError):
@@ -495,10 +497,10 @@ class TestAllowLists:
 
         box = Sandbox()
         with pytest.raises(ValueError, match="keyword"):
-            box.allow(None, accept=["class"])
+            box.allow(_Ligature, accept=["class"])
         box.allow(_Ligature, accept=["\ufb01le"])  # the "fi" ligature normalizes to "file"
 
-        assert box.attr_table[_Ligature] == {"file"}
+        assert box.attr_rules[_Ligature].known == {"file"}
 
     def test_a_defined_class_and_an_allowed_class_exclude_each_other(self) -> None:
         box = _code_box()
@@ -519,27 +521,54 @@ class TestAllowLists:
 
         assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}}).result == 1
 
-    def test_members_holds_only_the_builtin_tables(self) -> None:
-        box = Sandbox()
-        box.allow(_Widget, accept=["grow"])
-        box.allow(str, accept=["zfill"])
+    def test_allow_none_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError, match="must be a type"):
+            Sandbox().allow(None, accept=["name"])
+        with pytest.raises(KeyError):
+            Sandbox().revoke(None)  # type: ignore[arg-type]
 
-        assert _Widget not in box.members and "zfill" not in box.members[str].names
-        assert box.members[list].mutators >= {"append"}
+    def test_a_value_of_an_unlisted_type_is_refused_whatever_the_name(self) -> None:
+        box = Sandbox()
+        gate = box.dispatch_tools[ATTR_ALIAS]
+
+        with pytest.raises(Exception, match="on ._Widget. values"):
+            gate.invoke({"obj": _Widget(), "attr_name": "strip", "args": (), "kwargs": {}})
+
+
+class TestDerivedViews:
+    def test_attr_names_is_every_name_some_type_lists(self) -> None:
+        box = Sandbox()
+        assert {"strip", "append", "get"} <= box.attr_names and "grow" not in box.attr_names
+
+        box.allow(_Widget, accept=["grow"])
+        assert "grow" in box.attr_names
+        box.revoke(_Widget)
+        assert "grow" not in box.attr_names
+
+    def test_define_imports_and_undefine_leave_the_statement_gates_alone(self) -> None:
+        box = _code_box()
+        gate = box.dispatch_tools[ATTR_ALIAS]
+
+        box.define(Ledger)
+        box.add_import("import math")
+        box.remove_import("math")
+        box.undefine("Ledger")
+
+        assert box.dispatch_tools[ATTR_ALIAS] is gate
+        box.member_level = "read_only"
+        assert box.dispatch_tools[ATTR_ALIAS] is not gate
 
 
 class TestToDictAndSharing:
     def test_shape_and_follows_changes(self) -> None:
         box = Sandbox([add], is_codeact=True, builtin_level="file")
         box.allow(_Widget, accept=["size", "grow"])
-        box.allow(None, accept=["name"])
         box.allow(_Box, reject=["label"])
         d = box.to_dict()
 
         assert list(d["tools"]) == ["add"]
         assert (d["is_codeact"], d["builtin_level"], d["member_level"]) == (True, "file", "read_mutate")
         assert d["allowed"] == {
-            "None": {"accept": ["name"]},
             f"{_Widget.__module__}.{_Widget.__qualname__}": {"accept": ["grow", "size"]},
             f"{_Box.__module__}.{_Box.__qualname__}": {"reject": ["label"]},
         }
@@ -557,7 +586,7 @@ class TestToDictAndSharing:
         first.member_level = "none"
         first.allow(_Widget, accept=["grow"])
 
-        assert second.member_level == "read_mutate" and _Widget not in second.attr_table
+        assert second.member_level == "read_mutate" and _Widget not in second.attr_rules
         assert second.dispatch_tools[ATTR_ALIAS] is not first.dispatch_tools[ATTR_ALIAS]
 
 
@@ -878,7 +907,7 @@ class TestInstanceLevel:
 
         assert attempt.error is None and set(box.defined) == {"Base", "Box"}
         assert box.defined["Box"].source == "class Box(Base):\n    def __init__(self):\n        self.n = 4"
-        assert {"twice", "n"} <= box.defined_attrs
+        assert {"twice", "n"} <= box.defined["Box"].attrs | box.defined["Base"].attrs
         assert "class Box(Base):" in box.render() and "# DEFINED CLASSES" in box.render()
         later, attempt = box.run("__result__ = box.twice() + box.n", {"box": namespace["box"]})
         assert attempt.error is None and later["__result__"] == 12
@@ -1106,7 +1135,7 @@ class TestDefine:
 
         box.undefine("Ledger")
 
-        assert list(box.defined) == ["Entry"] and "total" not in box.defined_attrs
+        assert list(box.defined) == ["Entry"] and "total" not in box.defined["Entry"].attrs
         with pytest.raises(KeyError):
             box.undefine("Ledger")
 
@@ -1156,11 +1185,11 @@ class TestAddImport:
 
         box.add_import("import math\nimport collections as c\nfrom datetime import date, timedelta as td")
 
-        assert list(box.imports) == ["c", "date", "math", "td"]
-        assert box.imports["math"].value is math and box.imports["td"].value is datetime.timedelta
-        assert box.imports["math"].clause.statement == "import math"
-        assert "sqrt" in box.imports["math"].names and "sqrt" in box.import_attrs
-        assert box.imports["date"].names == frozenset()
+        assert [clause.bound for clause in box.imports] == ["math", "c", "date", "td"]
+        assert resolve_import(box.imports[0]) is math and resolve_import(box.imports[3]) is datetime.timedelta
+        assert box.imports[0].statement == "import math"
+        assert "sqrt" in imported_names(box.imports[0])
+        assert imported_names(box.imports[2]) == frozenset()
 
     def test_a_clause_and_a_list_of_both_forms_work(self) -> None:
         box = _code_box()
@@ -1168,21 +1197,21 @@ class TestAddImport:
         box.add_import(ImportClause("math"))
         box.add_import([ImportClause("datetime", "date"), "import json"])
 
-        assert set(box.imports) == {"math", "date", "json"}
+        assert [clause.bound for clause in box.imports] == ["math", "date", "json"]
 
     def test_a_from_import_falls_back_to_a_submodule(self) -> None:
         box = _code_box()
 
         box.add_import("from os import path")
 
-        assert box.imports["path"].value is os.path and "join" in box.imports["path"].names
+        assert resolve_import(box.imports[0]) is os.path and "join" in imported_names(box.imports[0])
 
     def test_a_dotted_module_needs_as(self) -> None:
         box = _code_box()
 
         box.add_import("import os.path as osp")
 
-        assert box.imports["osp"].value is os.path
+        assert resolve_import(box.imports[0]) is os.path
         with pytest.raises(ValueError, match="binds 'os'"):
             box.add_import("import os.path")
 
@@ -1207,7 +1236,7 @@ class TestAddImport:
         with pytest.raises(ValueError, match=message):
             box.add_import(text)
 
-        assert not box.imports
+        assert box.imports == ()
 
     def test_a_missing_module_raises_import_error(self) -> None:
         with pytest.raises(ImportError):
@@ -1225,7 +1254,7 @@ class TestAddImport:
         before = box.imports
 
         box.add_import("import math")
-        assert box.imports is before
+        assert box.imports == before
         with pytest.raises(ValueError, match="already bound"):
             box.add_import("import json as math")
 
@@ -1235,7 +1264,7 @@ class TestAddImport:
         with pytest.raises(ValueError):
             box.add_import(["import math", "import json as math"])
 
-        assert not box.imports
+        assert box.imports == ()
 
     def test_a_name_clash_with_a_tool_a_defined_class_or_a_later_registration_raises(self) -> None:
         box = _code_box()
@@ -1257,7 +1286,7 @@ class TestAddImport:
 
         box.remove_import("n")
 
-        assert list(box.imports) == ["date"] and "Number" not in box.import_attrs
+        assert [clause.bound for clause in box.imports] == ["date"]
         with pytest.raises(KeyError):
             box.remove_import("numbers")
 

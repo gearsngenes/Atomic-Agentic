@@ -23,7 +23,7 @@ from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
-from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
+from atomic_agentic.utils.rendering import frame_content, render_tools
 from atomic_agentic.utils.script import parse_first_statement
 from atomic_agentic.utils.statements import check_statements, run_statement
 
@@ -44,6 +44,10 @@ def _build(cls: type[StubToolAgent], **overrides: Any) -> StubToolAgent:
     }
     kwargs.update(overrides)
     return cls(**kwargs)
+
+
+def render_sandbox(box) -> str:
+    return box.render()
 
 
 def _commit(agent: ToolAgent, *responses: Any) -> None:
@@ -751,7 +755,7 @@ class TestSystemMessageRendering:
 
         agent.sandbox.builtin_level = "file"
         agent.sandbox.member_level = "read_only"
-        agent.sandbox.allow(None, accept=["zfill"])
+        agent.sandbox.allow(str, accept=["zfill"])
 
         after = agent._render_tools()
         assert after != before
@@ -1258,7 +1262,7 @@ class TestSandboxArgument:
 
     def test_a_change_reaches_only_its_own_gates_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        first.sandbox.allow(None, accept=["zfill"])
+        first.sandbox.allow(str, accept=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
         statement = parse_first_statement(source, first.sandbox)[0]
