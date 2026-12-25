@@ -474,7 +474,7 @@ not treat it as a boundary against a hostile author.
   is used: your own `str(result)` or `result.method()`, and the history render of the next turn (a
   `__str__` that loops or raises there hangs or fails that turn).
 - A context object that cannot be deep-copied is shared with the script, not
-  copied (the lists, dicts and sets around it are still copies); a script's own variable that cannot be copied is not saved.
+  copied (the lists, dicts and sets around it are still copies); a script's own variable that cannot be copied is not saved by `CodeActAgent` (`PlanActAgent` and `ReActAgent` still share such an object when they save).
 - With tracing on, tool outputs stay in memory as long as the record does.
 
 ------------------------------------------------------------------------

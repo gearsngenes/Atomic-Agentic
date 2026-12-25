@@ -306,10 +306,10 @@ class TestParseStatementAttributeCalls:
 
 
 def _sandbox(*, unknown=(), **kwargs) -> Sandbox:
-    """A statement sandbox at the given levels, with names added to the unknown-type box."""
+    """A statement sandbox at the given levels that also knows the names ``unknown`` (a custom type lists them)."""
     box = Sandbox(**kwargs)
     if unknown:
-        box.allow(None, accept=unknown)
+        box.allow(type("Probe", (), {name: None for name in unknown}), accept=unknown)
     return box
 
 

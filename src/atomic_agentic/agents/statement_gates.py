@@ -87,7 +87,6 @@ def make_attr_gate(sandbox: Sandbox) -> Tool:
     the gate and appears in its dispatch map under the ``ATTR_ALIAS`` sentinel.
     """
     table = sandbox.attr_rules
-    unknown_names = sandbox.unknown_attrs
 
     def attr(
         obj: Any,
@@ -108,14 +107,13 @@ def make_attr_gate(sandbox: Sandbox) -> Tool:
         1. Walk ``type(obj).__mro__`` over the sandbox's attribute table. The
            names of every class along it count (a subclass also gets its
            parent's names): the owner is the first class whose entry lists
-           ``attr_name``. Some class has an entry but none lists it: a
-           ``ValueError``. No class has an entry: ``attr_name`` must be in the
-           sandbox's unknown-type names, else ``ValueError``.
+           ``attr_name``. No class lists it (some class has an entry or not): a
+           ``ValueError``.
         2. A read (``args`` and ``kwargs`` both ``None``) returns
            ``getattr(obj, attr_name)`` (a data attribute lives on the
            instance); a callable value is allowed.
            Otherwise it is a call, and a ``None`` side is simply not passed.
-        3. A call calls the method off the owner class (off ``type(obj)`` in the unknown-type case), never the
+        3. A call calls the method off the owner class, never the
            instance, so a subclass override or instance attribute can't change
            what runs.
 
@@ -135,11 +133,7 @@ def make_attr_gate(sandbox: Sandbox) -> Tool:
         if owner is None:
             if listed:
                 raise ValueError(f"attribute {type(obj).__name__}.{attr_name} is {SANDBOX_REFUSAL}")
-            if attr_name not in unknown_names:
-                raise ValueError(
-                    f"attribute access on {type(obj).__name__!r} values is {SANDBOX_REFUSAL}"
-                )
-            owner = type(obj)
+            raise ValueError(f"attribute access on {type(obj).__name__!r} values is {SANDBOX_REFUSAL}")
         if args is None and kwargs is None:
             return getattr(obj, attr_name)
         return getattr(owner, attr_name)(obj, *(args or ()), **(kwargs or {}))

@@ -83,9 +83,9 @@ SANDBOX_NO_TOOLS = "# TOOLS\nNo registered tools are available."
 
 SANDBOX_TYPES = (
     "# BUILTIN-TYPE METHODS\n"
-    "Methods you can call on a value of a Python builtin type. An accessor "
-    "returns a value and leaves the object as it is (`s.strip()`); a mutator "
-    "changes the object in place (`items.append(x)`).\n{blocks}"
+    "Methods you can call on a value of a Python builtin type; attributes are "
+    "read without calling. Some return a value and leave the object as it is "
+    "(`s.strip()`); others change it in place (`items.append(x)`).\n{blocks}"
 )
 """BUILTIN-TYPE METHODS section; ``{blocks}`` is one block per type (or group of types)."""
 
@@ -113,11 +113,8 @@ SANDBOX_USER_TYPES = (
 )
 """USER-DEFINED TYPES section (only when the sandbox has any)."""
 
-SANDBOX_OTHER_VALUES = "Other values (any type not listed)"
-"""Label of the unknown-type box in USER-DEFINED TYPES."""
-
 SANDBOX_NAMES_LINE = "  names: {names}"
-"""The names line of a user-defined type block."""
+"""The names line of a type block (a builtin-type row or a user-defined type)."""
 
 SANDBOX_BUILTIN_EXTRA = "Also allowed on {type}: {names}"
 """A builtin type's added names, after the BUILTIN-TYPE METHODS blocks."""
@@ -139,9 +136,6 @@ SANDBOX_DEFINED_CLASSES = (
 
 SANDBOX_FILE_OBJECTS = "file objects (from open)"
 """Label of the file-object block in BUILTIN-TYPE METHODS."""
-
-SANDBOX_KIND_LINE = "  {kind}: {names}"
-"""One kind line of a type block."""
 
 EMPTY_MESSAGE = "(empty)"
 """Stands in for a history message or a model draft that is blank, so no agent sends an engine a blank message (engines reject them)."""
@@ -744,13 +738,11 @@ __all__ = [
     "SANDBOX_TYPES_READ_ONLY",
     "SANDBOX_NO_TYPES",
     "SANDBOX_USER_TYPES",
-    "SANDBOX_OTHER_VALUES",
     "SANDBOX_NAMES_LINE",
     "SANDBOX_BUILTIN_EXTRA",
     "SANDBOX_IMPORTS",
     "SANDBOX_DEFINED_CLASSES",
     "SANDBOX_FILE_OBJECTS",
-    "SANDBOX_KIND_LINE",
     "SANDBOX_REFUSAL",
     "EMPTY_MESSAGE",
     # Round messages

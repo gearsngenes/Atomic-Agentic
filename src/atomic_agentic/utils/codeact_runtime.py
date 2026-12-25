@@ -19,7 +19,7 @@ import io
 import sys
 import time
 import traceback
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping
 from types import CodeType, GenericAlias, ModuleType
 from typing import TYPE_CHECKING, Any
 
@@ -28,8 +28,8 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.statement_models import Step
-from .core import best_effort_copy
-from .codeact import _FILENAME
+from .core import _SCALAR_TYPES, best_effort_copy
+from .codeact import _FILENAME, resolve_import
 from .core import run_coro_sync
 
 if TYPE_CHECKING:
@@ -40,7 +40,6 @@ __all__ = ["build_namespace", "execute_script", "find_script_instances", "scrub_
 
 _mro = type.__dict__["__mro__"].__get__
 _class_name = type.__dict__["__name__"].__get__
-_SCALARS = frozenset({str, bytes, int, float, bool, complex, type(None)})
 _AUTOMATIC_DUNDERS = frozenset({"__dict__", "__weakref__"})  # on every class, never the script's own
 
 
@@ -98,8 +97,7 @@ def _make_gates(
     classes; an object of either kind is "own".
     """
     table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
-    modules = {id(b.value) for b in sandbox.imports.values() if isinstance(b.value, ModuleType)}
-    unknown = sandbox.unknown_attrs
+    modules = {id(value) for clause in sandbox.imports if isinstance(value := resolve_import(clause), ModuleType)}
     base_types = [
         value for name in sandbox.builtins
         if isinstance(value := getattr(builtins, name), type) and value is not type
@@ -181,14 +179,12 @@ def _make_gates(
                 _refuse(what)
             return value
 
-        # 4. Any other object: its type's entries along the MRO, else the unknown-type names
+        # 4. Any other object: its type's entries along the MRO
         base, has_entry = listing(type(obj), name)
         if base is None:
-            if has_entry or name not in unknown:
-                if not has_entry and type(obj).__module__ != "builtins":
-                    sandbox._warn_foreign(type(obj))
-                _refuse(what)
-            base = type(obj)
+            if not has_entry and type(obj).__module__ != "builtins":
+                sandbox._warn_foreign(type(obj))
+            _refuse(what)
         for cls in _mro(base):  # bind from the listed class, never an instance override
             if name in vars(cls):
                 raw = vars(cls)[name]
@@ -299,8 +295,8 @@ def build_namespace(
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
     for name, record in sandbox.defined.items():  # a plain class: not wrapped, not traced
         namespace[name] = record.cls
-    for name, bound in sandbox.imports.items():  # a plain object: a registered import is not traced either
-        namespace[name] = bound.value
+    for clause in sandbox.imports:  # a plain object: a registered import is not traced either
+        namespace[clause.bound] = resolve_import(clause)
     return namespace
 
 
@@ -371,7 +367,7 @@ def execute_script(
 _CONTAINERS = (dict, list, tuple, set, frozenset)
 
 
-def find_script_instances(value: Any, script: Mapping[int, type], sandbox: Sandbox) -> Iterator[Any]:
+def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: Container[int]) -> Iterator[Any]:
     """
     Yield each instance, found in ``value``, of a class the script wrote
     (``script[id(cls)] is cls``). Never runs script code.
@@ -387,13 +383,12 @@ def find_script_instances(value: Any, script: Mapping[int, type], sandbox: Sandb
        ``object.__getattribute__(item, "__dict__")``, so no attribute hook runs.
        Nothing else is read: not ``__slots__``, properties or C-level state.
     """
-    defined = {id(record.cls) for record in sandbox.defined.values()}
     stack: list[Any] = [value]
     seen: set[int] = set()
     while stack:
         item = stack.pop()
         cls = type(item)
-        if cls in _SCALARS or id(item) in seen:
+        if cls in _SCALAR_TYPES or id(item) in seen:
             continue
         seen.add(id(item))
         if script.get(id(cls)) is cls:
@@ -414,7 +409,7 @@ def find_script_instances(value: Any, script: Mapping[int, type], sandbox: Sandb
                     stack.extend(base.__iter__(item))
                 break
         else:
-            if any(id(c) in defined for c in _mro(cls)):
+            if any(id(c) in defined_ids for c in _mro(cls)):
                 try:
                     fields = object.__getattribute__(item, "__dict__")
                 except AttributeError:
@@ -423,7 +418,7 @@ def find_script_instances(value: Any, script: Mapping[int, type], sandbox: Sandb
                     stack.extend(dict.values(fields))
 
 
-def scrub_error(error: BaseException, script: Mapping[int, type], sandbox: Sandbox) -> None:
+def scrub_error(error: BaseException, script: Mapping[int, type], defined_ids: Container[int]) -> None:
     """
     Make ``error`` safe to print or log: rewrite, in place, every ``args`` entry
     that is or holds an instance of a script-written class, in ``error``, its
@@ -444,7 +439,7 @@ def scrub_error(error: BaseException, script: Mapping[int, type], sandbox: Sandb
         args = BaseException.__getattribute__(current, "args")
         replaced = []
         for entry in args:
-            found = next(find_script_instances(entry, script, sandbox), None)
+            found = next(find_script_instances(entry, script, defined_ids), None)
             if found is None:
                 replaced.append(entry)
                 continue

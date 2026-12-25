@@ -14,7 +14,6 @@ from atomic_agentic.constants.prompts import (
     SANDBOX_NO_BUILTINS,
     SANDBOX_NO_TOOLS,
     SANDBOX_NO_TYPES,
-    SANDBOX_OTHER_VALUES,
     SANDBOX_PREAMBLE,
     TOOLS_PREAMBLE,
 )
@@ -27,11 +26,14 @@ from atomic_agentic.utils.rendering import (
     frame_content,
     render_context_entries,
     render_qa_thoughts,
-    render_sandbox,
     render_tools,
     render_task_block,
     stringify_value,
 )
+
+def render_sandbox(box: Sandbox) -> str:
+    return box.render()
+
 
 CONTEXT_START = "==== RUNTIME CONTEXT [START] ===="
 CONTEXT_END = "==== RUNTIME CONTEXT [END] ===="
@@ -484,18 +486,17 @@ class TestRenderSandbox:
 
         assert "builtin functions and types you can call" in _section(body, "# BUILTINS", "# TOOLS")
         assert TOOLS_PREAMBLE in _section(body, "# TOOLS", "# BUILTIN-TYPE METHODS")
-        assert "An accessor returns a value" in _section(body, "# BUILTIN-TYPE METHODS", "# USER-DEFINED TYPES")
+        assert "attributes are read without calling" in _section(body, "# BUILTIN-TYPE METHODS", "# USER-DEFINED TYPES")
         assert "Types specific to this task" in _section(body, "# USER-DEFINED TYPES", None)
 
-    def test_the_builtin_type_blocks_split_accessors_from_mutators(self) -> None:
+    def test_the_builtin_type_blocks_are_one_names_line_each(self) -> None:
         lines = render_sandbox(Sandbox()).splitlines()
 
         assert "int, bool" in lines
         assert not any(line == "bool" for line in lines)
         at = lines.index("list")
-        assert lines[at + 1] == "  accessors: copy(), count(), index()"
-        assert lines[at + 2] == "  mutators: append(), extend(), insert(), pop(), remove(), reverse(), sort()"
-        assert lines[lines.index("tuple") + 1] == "  accessors: count(), index()"
+        assert lines[at + 1] == "  names: append(), copy(), count(), extend(), index(), insert(), pop(), remove(), reverse(), sort()"
+        assert lines[lines.index("tuple") + 1] == "  names: count(), index()"
         assert lines[lines.index("tuple") + 2] == "dict"
 
     def test_default_body_lists_every_builtin_and_every_type_member(self) -> None:
@@ -505,8 +506,8 @@ class TestRenderSandbox:
         for name in ALLOWED_PY_BUILTINS:
             assert name in builtins_text
         assert "eval" not in builtins_text
-        for cls, members in BUILTIN_TYPE_MEMBERS.items():
-            for name in members.names:
+        for cls, (read, mutate) in BUILTIN_TYPE_MEMBERS.items():
+            for name in read | mutate:
                 assert f"{name}()" in body
 
     def test_the_builtin_level_is_what_the_text_lists(self) -> None:
@@ -520,22 +521,24 @@ class TestRenderSandbox:
         lines = render_sandbox(Sandbox(builtin_level="file")).splitlines()
         at = lines.index(SANDBOX_FILE_OBJECTS)
 
-        assert lines[at + 1].startswith("  accessors: close(), read(), readable()")
-        assert lines[at + 2] == "  mutators: flush(), truncate(), writable(), write(), writelines()"
+        assert lines[at + 1] == (
+            "  names: close(), flush(), read(), readable(), readline(), readlines(), seek(), seekable(), "
+            "tell(), truncate(), writable(), write(), writelines()"
+        )
         assert SANDBOX_FILE_OBJECTS not in render_sandbox(Sandbox())
 
     def test_read_only_uses_its_own_preamble_and_lists_no_mutators(self) -> None:
         body = render_sandbox(Sandbox(member_level="read_only"))
 
-        assert "are not available" in body and "mutators:" not in body
+        assert "are not available" in body and "append()" not in body
         lines = body.splitlines()
-        assert lines[lines.index("list") + 1] == "  accessors: copy(), count(), index()"
+        assert lines[lines.index("list") + 1] == "  names: copy(), count(), index()"
 
     def test_attribute_level_none_is_one_sentence(self) -> None:
         body = render_sandbox(Sandbox(member_level="none"))
 
         assert SANDBOX_NO_TYPES in body
-        assert "accessors:" not in body
+        assert "  names:" not in body
 
     def test_your_own_type_lists_its_names_methods_with_brackets(self) -> None:
         box = Sandbox()
@@ -568,14 +571,6 @@ class TestRenderSandbox:
         body = render_sandbox(box)
 
         assert SANDBOX_NO_TYPES in body and "days_late()" in body
-
-    def test_unknown_box_is_a_block_only_when_set(self) -> None:
-        box = Sandbox()
-        assert SANDBOX_OTHER_VALUES not in render_sandbox(box)
-
-        box.allow(None, accept=["zfill", "name", "id"])
-
-        assert render_sandbox(box).splitlines()[-2:] == [SANDBOX_OTHER_VALUES, "  names: id, name, zfill"]
 
     def test_no_tools_gives_the_no_tools_section(self) -> None:
         body = render_sandbox(Sandbox())

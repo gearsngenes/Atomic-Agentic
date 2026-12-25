@@ -1,10 +1,10 @@
-"""Records of the sandbox: ``ImportClause``, ``BoundImport`` and ``TypeAccess``."""
+"""Records of the sandbox: ``ImportClause`` and ``TypeAccess``."""
 
 from __future__ import annotations
 
 import pytest
 
-from atomic_agentic.models.agents.sandbox import BoundImport, ImportClause, TypeAccess
+from atomic_agentic.models.agents.sandbox import ImportClause, TypeAccess
 
 
 class TestImportClause:
@@ -70,10 +70,3 @@ class TestTypeAccess:
             TypeAccess(accept=["a"])  # type: ignore[arg-type]
         with pytest.raises(TypeError):
             TypeAccess(known={"a"})  # type: ignore[arg-type]
-
-
-def test_bound_import_holds_its_parts() -> None:
-    clause = ImportClause("math")
-    bound = BoundImport(clause, 1, frozenset({"pi"}))
-
-    assert (bound.clause, bound.value, bound.names) == (clause, 1, frozenset({"pi"}))

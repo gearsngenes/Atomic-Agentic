@@ -18,12 +18,10 @@ from ..constants.prompts import (
     SANDBOX_EXCEPTIONS,
     SANDBOX_FILE_OBJECTS,
     SANDBOX_IMPORTS,
-    SANDBOX_KIND_LINE,
     SANDBOX_NAMES_LINE,
     SANDBOX_NO_BUILTINS,
     SANDBOX_NO_TOOLS,
     SANDBOX_NO_TYPES,
-    SANDBOX_OTHER_VALUES,
     SANDBOX_PREAMBLE,
     SANDBOX_TOOLS,
     SANDBOX_TYPES,
@@ -33,7 +31,7 @@ from ..constants.prompts import (
 )
 from ..constants.sandbox import FILE_TYPES
 from ..models.agents.context import ContextVariable
-from ..models.agents.sandbox import TypeMembers
+from ..models.agents.sandbox import TypeAccess
 from ..models.agents.thoughts import QAThought
 
 if TYPE_CHECKING:
@@ -243,43 +241,37 @@ def render_tools(tools: Iterable[AtomicInvokable]) -> str:
     )
 
 
-def _render_type_blocks(
-    rows: Iterable[tuple[str, TypeMembers]], kinds: tuple[str, ...] = ("accessors", "mutators", "attributes"),
-) -> str:
-    """One block per ``(label, members)`` row: the label, then a line per non-empty kind
-    (methods written ``name()``, attributes bare), names sorted."""
-    blocks = []
-    for label, members in rows:
-        lines = [label]
-        for kind in kinds:
-            names = sorted(getattr(members, kind))
-            if names:
-                shown = names if kind == "attributes" else [f"{name}()" for name in names]
-                lines.append(SANDBOX_KIND_LINE.format(kind=kind, names=", ".join(shown)))
-        blocks.append("\n".join(lines))
-    return "\n".join(blocks)
-
-
-def _builtin_type_rows(sandbox: Sandbox) -> list[tuple[str, TypeMembers]]:
-    """The rows of the builtin-type section (the level's tables; ``allow`` additions are
-    listed apart), never an exception class or ``property``; rows with equal members share one block."""
-    groups: list[tuple[list[type], TypeMembers]] = []
-    for owner, members in sandbox.members.items():
+def _builtin_type_rows(level_table: Mapping[type, frozenset[str]]) -> list[tuple[str, type, frozenset[str]]]:
+    """The rows of the builtin-type section: ``(label, first type, names)`` from the level table
+    (``allow`` additions are listed apart), never an exception class or ``property``; types with
+    equal names share a row."""
+    groups: list[tuple[list[type], frozenset[str]]] = []
+    for owner, names in level_table.items():
         if owner is property or issubclass(owner, BaseException):
             continue
-        for group_types, group_members in groups:
-            if group_members == members:
+        for group_types, group_names in groups:
+            if group_names == names:
                 group_types.append(owner)
                 break
         else:
-            groups.append(([owner], members))
+            groups.append(([owner], names))
     return [
         (
             SANDBOX_FILE_OBJECTS if tuple(types) == FILE_TYPES else ", ".join(t.__name__ for t in types),
-            members,
+            types[0],
+            names,
         )
-        for types, members in groups
+        for types, names in groups
     ]
+
+
+def _render_type_blocks(rows: Iterable[tuple[str, type, frozenset[str]]]) -> str:
+    """One block per row: the label, then a names line (methods written ``name()``, attributes bare)."""
+    return "\n".join(
+        f"{label}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, names))
+        for label, owner, names in rows
+        if names
+    )
 
 
 def _names_text(owner: type | None, names: Iterable[str]) -> str:
@@ -292,10 +284,9 @@ def _names_text(owner: type | None, names: Iterable[str]) -> str:
 
 def _render_imports(sandbox: Sandbox) -> str:
     """The statements that make the registered imports: ``import`` lines, then one ``from`` line per exact module."""
-    plain = sorted(b.clause.statement for b in sandbox.imports.values() if b.clause.target is None)
+    plain = sorted(clause.statement for clause in sandbox.imports if clause.target is None)
     grouped: dict[str, list[str]] = {}
-    for bound in sandbox.imports.values():
-        clause = bound.clause
+    for clause in sandbox.imports:
         if clause.target is not None:
             grouped.setdefault(clause.module, []).append(
                 clause.target + (f" as {clause.alias}" if clause.alias else "")
@@ -303,20 +294,23 @@ def _render_imports(sandbox: Sandbox) -> str:
     return "\n".join(plain + [f"from {module} import {', '.join(sorted(names))}" for module, names in sorted(grouped.items())])
 
 
-def render_sandbox(sandbox: Sandbox) -> str:
+def render_sandbox(
+    sandbox: Sandbox, *, level_table: Mapping[type, frozenset[str]], user_access: Mapping[type, TypeAccess],
+) -> str:
     """
-    The body of the ``PYTHON SANDBOX`` frame for ``sandbox``; ``Sandbox.render`` calls it.
+    The body of the ``PYTHON SANDBOX`` frame for ``sandbox``; ``Sandbox.render`` calls it with
+    its member-level table (no ``allow`` additions) and its ``allow`` declarations.
 
     1. The opening preamble (CodeAct's or the statement family's, by the sandbox's flag).
     2. ``# BUILTINS``: the functions and types, then the exception classes on their own
        list; ``SANDBOX_NO_BUILTINS`` when there are none.
     3. ``# TOOLS``: the registered tools, or ``SANDBOX_NO_TOOLS``.
     4. ``# IMPORTS``, only when ``add_import`` added something: the import statements.
-    5. ``# BUILTIN-TYPE METHODS``: accessor and mutator lines per builtin type (equal rows
+    5. ``# BUILTIN-TYPE METHODS``: one ``names`` line per builtin type (types with equal names
        share a block); no exception or ``property`` rows; ``SANDBOX_NO_TYPES`` when the
        member level is ``none``. Names ``allow`` added to a builtin type follow, one line each.
-    6. ``# USER-DEFINED TYPES``, only when ``allow`` declared a custom type or the unknown-type
-       box: one ``names`` line each (the declared accept list, or the type's public names).
+    6. ``# USER-DEFINED TYPES``, only when ``allow`` declared a custom type: one ``names`` line
+       each (the declared accept list, or the type's public names).
     7. ``# DEFINED CLASSES``, only when ``define`` added something: each class's
        source (or stub), in name order.
     8. The parts joined by a blank line. Pure text; the caller frames it.
@@ -331,7 +325,7 @@ def render_sandbox(sandbox: Sandbox) -> str:
     if plain or exceptions:
         builtins_part = SANDBOX_BUILTINS.format(names=", ".join(plain))
         if exceptions:
-            note = SANDBOX_EXCEPTION_ARGS if BaseException in sandbox.attr_table else ""
+            note = SANDBOX_EXCEPTION_ARGS if BaseException in sandbox.attr_rules else ""
             builtins_part += "\n" + SANDBOX_EXCEPTIONS.format(note=note, names=", ".join(exceptions))
     else:
         builtins_part = SANDBOX_NO_BUILTINS
@@ -342,7 +336,7 @@ def render_sandbox(sandbox: Sandbox) -> str:
     else:
         tools_part = SANDBOX_NO_TOOLS
 
-    rows = _builtin_type_rows(sandbox)
+    rows = _builtin_type_rows(level_table)
     if rows:
         template = SANDBOX_TYPES_READ_ONLY if sandbox.member_level == "read_only" else SANDBOX_TYPES
         types_part = template.format(blocks=_render_type_blocks(rows))
@@ -351,8 +345,8 @@ def render_sandbox(sandbox: Sandbox) -> str:
 
     extras = [
         SANDBOX_BUILTIN_EXTRA.format(type=owner.__name__, names=_names_text(owner, access.known))
-        for owner, access in sandbox.user_access.items()
-        if owner is not None and owner.__module__ == "builtins"
+        for owner, access in user_access.items()
+        if owner.__module__ == "builtins"
     ]
     if extras:
         types_part += "\n" + "\n".join(extras)
@@ -363,14 +357,9 @@ def render_sandbox(sandbox: Sandbox) -> str:
     parts.append(types_part)
     user_blocks = [
         f"{owner.__qualname__}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, access.known))
-        for owner, access in sandbox.user_access.items()
-        if owner is not None and owner.__module__ != "builtins"
+        for owner, access in user_access.items()
+        if owner.__module__ != "builtins"
     ]
-    if None in sandbox.user_access:
-        user_blocks.append(
-            f"{SANDBOX_OTHER_VALUES}\n"
-            + SANDBOX_NAMES_LINE.format(names=_names_text(None, sandbox.user_access[None].known))
-        )
     if user_blocks:
         parts.append(SANDBOX_USER_TYPES.format(blocks="\n".join(user_blocks)))
     if sandbox.defined:

@@ -4,16 +4,25 @@ Level tables for the ``Sandbox`` (``agents/sandbox.py``): literals only.
 A sandbox picks one table per flag (``is_codeact``) and per level. The builtin
 levels are cumulative: ``"file"`` holds everything ``"standard"`` does. The
 the member level decides which methods a script may call on built-in types;
-every table maps a type to a ``TypeMembers`` (accessors, mutators, attributes),
-and ``"read_only"`` is the full table without the mutators (it limits methods,
-not ``d[k] = 1`` or ``+=``).
+every table maps a type to the set of names a script may use on its values, and
+``"read_only"`` is the full table without the mutating methods (it limits methods,
+not ``d[k] = 1`` or ``+=``). A type is written as a (read, mutate) pair.
 """
 
 import builtins
 import io
-from dataclasses import replace
+from collections.abc import Iterable
 
-from ..models.agents.sandbox import TypeMembers
+MemberTable = dict[type, frozenset[str]]
+"""One member level: a type to the names a script may use on its values."""
+
+MemberPair = tuple[frozenset[str], frozenset[str]]
+
+
+def _members(read: Iterable[str] = (), mutate: Iterable[str] = ()) -> MemberPair:
+    """One type's names as (read, mutate): what a script may call or read at ``read_only``, and
+    what ``read_mutate`` adds (the methods that change the object in place)."""
+    return frozenset(read), frozenset(mutate)
 
 ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
     {
@@ -45,48 +54,45 @@ specific regen-repair message instead of the generic "unregistered tool" one).
 # attributes inside the template string); padding methods
 # (``center``/``ljust``/``rjust``/``zfill``) are absent until unbounded-size
 # evaluation is capped.
-_INT_MEMBERS = TypeMembers(accessors=frozenset({"bit_length", "to_bytes"}))
+_INT_MEMBERS = _members(read={"bit_length", "to_bytes"})
 _SET_ACCESSORS: frozenset[str] = frozenset({
     "copy", "difference", "intersection", "issubset", "issuperset",
     "symmetric_difference", "union",
 })
 
-BUILTIN_TYPE_MEMBERS: dict[type, TypeMembers] = {
-    str: TypeMembers(accessors=frozenset({
+BUILTIN_TYPE_MEMBERS: dict[type, MemberPair] = {
+    str: _members(read={
         "capitalize", "casefold", "count", "endswith", "find", "index",
         "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "islower",
         "isnumeric", "isspace", "istitle", "isupper", "join", "lower",
         "lstrip", "partition", "removeprefix", "removesuffix", "replace",
         "rfind", "rindex", "rpartition", "rsplit", "rstrip", "split",
         "splitlines", "startswith", "strip", "swapcase", "title", "upper",
-    })),
-    bytes: TypeMembers(accessors=frozenset({"decode", "hex"})),
+    }),
+    bytes: _members(read={"decode", "hex"}),
     int: _INT_MEMBERS,
     bool: _INT_MEMBERS,
-    float: TypeMembers(accessors=frozenset({"is_integer"})),
-    list: TypeMembers(
-        accessors=frozenset({"copy", "count", "index"}),
-        mutators=frozenset({"append", "extend", "insert", "pop", "remove", "reverse", "sort"}),
+    float: _members(read={"is_integer"}),
+    list: _members(
+        read={"copy", "count", "index"},
+        mutate={"append", "extend", "insert", "pop", "remove", "reverse", "sort"},
     ),
-    tuple: TypeMembers(accessors=frozenset({"count", "index"})),
-    dict: TypeMembers(
-        accessors=frozenset({"copy", "get", "items", "keys", "values"}),
-        mutators=frozenset({"pop", "setdefault", "update"}),
+    tuple: _members(read={"count", "index"}),
+    dict: _members(
+        read={"copy", "get", "items", "keys", "values"},
+        mutate={"pop", "setdefault", "update"},
     ),
-    set: TypeMembers(
-        accessors=_SET_ACCESSORS,
-        mutators=frozenset({"add", "discard", "remove", "update"}),
-    ),
-    frozenset: TypeMembers(accessors=_SET_ACCESSORS),
+    set: _members(read=_SET_ACCESSORS, mutate={"add", "discard", "remove", "update"}),
+    frozenset: _members(read=_SET_ACCESSORS),
 }
 
 
-def _levels(table: dict[type, TypeMembers]) -> dict[str, dict[type, TypeMembers]]:
-    """The three attribute levels of one table: none, read-only (no mutators), read-and-mutate."""
+def _levels(table: dict[type, MemberPair]) -> dict[str, MemberTable]:
+    """The three member levels of one table: none, read-only (the read names), read-and-mutate (both)."""
     return {
         "none": {},
-        "read_only": {t: replace(m, mutators=frozenset()) for t, m in table.items()},
-        "read_mutate": dict(table),
+        "read_only": {t: read for t, (read, _) in table.items()},
+        "read_mutate": {t: read | mutate for t, (read, mutate) in table.items()},
     }
 
 
@@ -142,25 +148,22 @@ UNSAFE_BUILTIN_MEMBERS: frozenset[str] = frozenset({"format", "format_map"})
 """Builtin-type methods ``Sandbox.allow`` can never add: a format string reads attributes the
 attribute gate never sees (``"{0.__globals__}".format(f)``), so the tables leave them out."""
 
-STATEMENT_ATTRS: dict[str, dict[type, TypeMembers]] = _levels(BUILTIN_TYPE_MEMBERS)
-"""Member level -> {built-in type: members}, for PlanAct and ReAct sandboxes."""
+STATEMENT_ATTRS: dict[str, MemberTable] = _levels(BUILTIN_TYPE_MEMBERS)
+"""Member level -> {built-in type: names}, for PlanAct and ReAct sandboxes."""
 
-_CODE_ONLY_MEMBERS: dict[type, TypeMembers] = {property: TypeMembers(accessors=frozenset({"deleter", "setter"}))}
+_CODE_ONLY_MEMBERS: dict[type, MemberPair] = {property: _members(read={"deleter", "setter"})}
 
 # `with_traceback` and `__traceback__` stay out: a traceback leads to frames.
-_EXCEPTION_MEMBERS: dict[type, TypeMembers] = {
-    BaseException: TypeMembers(attributes=frozenset({"args"}), mutators=frozenset({"add_note"})),
-    StopIteration: TypeMembers(attributes=frozenset({"value"})),
-    ExceptionGroup: TypeMembers(
-        attributes=frozenset({"exceptions", "message"}),
-        accessors=frozenset({"split", "subgroup"}),
-    ),
+_EXCEPTION_MEMBERS: dict[type, MemberPair] = {
+    BaseException: _members(read={"args"}, mutate={"add_note"}),
+    StopIteration: _members(read={"value"}),
+    ExceptionGroup: _members(read={"exceptions", "message", "split", "subgroup"}),
 }
-_OS_MEMBERS: dict[type, TypeMembers] = {
-    OSError: TypeMembers(attributes=frozenset({"errno", "strerror", "filename", "filename2"})),
+_OS_MEMBERS: dict[type, MemberPair] = {
+    OSError: _members(read={"errno", "strerror", "filename", "filename2"}),
 }
 
-CODE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels(
+CODE_ATTRS: dict[str, MemberTable] = _levels(
     {**BUILTIN_TYPE_MEMBERS, **_CODE_ONLY_MEMBERS, **_EXCEPTION_MEMBERS}
 )
 """Member level -> {type: members}, for CodeAct sandboxes: the statement table plus
@@ -177,13 +180,13 @@ FILE_READ_ATTRS: frozenset[str] = frozenset({
 })
 FILE_WRITE_ATTRS: frozenset[str] = frozenset({"flush", "truncate", "writable", "write", "writelines"})
 
-# For a file object the mutators are the write side (what ``read_only`` leaves out).
-_FILE_MEMBERS = TypeMembers(accessors=FILE_READ_ATTRS, mutators=FILE_WRITE_ATTRS)
+# For a file object the mutate set is the write side (what ``read_only`` leaves out).
+_FILE_MEMBERS = _members(read=FILE_READ_ATTRS, mutate=FILE_WRITE_ATTRS)
 
-FILE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels({t: _FILE_MEMBERS for t in FILE_TYPES})
+FILE_ATTRS: dict[str, MemberTable] = _levels({t: _FILE_MEMBERS for t in FILE_TYPES})
 """Member level -> file-object members, added only when the builtin level is ``"file"``."""
 
-CODE_FILE_ATTRS: dict[str, dict[type, TypeMembers]] = _levels({**{t: _FILE_MEMBERS for t in FILE_TYPES}, **_OS_MEMBERS})
+CODE_FILE_ATTRS: dict[str, MemberTable] = _levels({**{t: _FILE_MEMBERS for t in FILE_TYPES}, **_OS_MEMBERS})
 """``FILE_ATTRS`` for CodeAct sandboxes: plus the ``OSError`` family's attributes."""
 
 CODE_NODES: frozenset[str] = frozenset({
