@@ -164,6 +164,7 @@ class TestGates:
         box = Sandbox(is_codeact=True)
         box.allow(Loan, accept=["total"])
         box.allow(SecuredLoan, accept=["collateral"])
+        box.allow(type("Other", (), {"balance": 1}), accept=["balance"])  # the name exists elsewhere, so the draft check passes
 
         assert Run("__result__ = s.balance", context={"s": SecuredLoan()}, sandbox=box).error is not None
 

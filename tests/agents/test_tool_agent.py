@@ -761,7 +761,7 @@ class TestSystemMessageRendering:
         assert after != before
         assert "open" in after.split("# BUILTINS")[1].split("# TOOLS")[0]
         assert "append" not in after
-        assert "Other values (any type not listed)" in after and "names: zfill" in after
+        assert "Also allowed on str: zfill()" in after
         assert other._render_tools() == before
 
     def test_empty_tool_list_leaves_no_blank_run_in_the_tools_frame(self) -> None:
@@ -1267,8 +1267,7 @@ class TestSandboxArgument:
 
         statement = parse_first_statement(source, first.sandbox)[0]
         failed = run_statement(statement, {}, first.sandbox.dispatch_tools)
-        # 'ab' is a str, which has its own table entry: zfill is refused at run time either way
-        assert failed.steps[-1].error is not None
+        assert failed.steps[-1].error is None
         with pytest.raises(ValueError):
             parse_first_statement(source, second.sandbox)
 
