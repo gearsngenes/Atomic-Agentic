@@ -561,6 +561,8 @@ When the last six turns hold no summary, the next call first asks the model for 
 - `conversation.summary_preview_limit` cuts a summary where it is shown; the stored record keeps the whole text. Keeping a summary short is the job of your instructions.
 - The extra model call is counted in the result's usage, and a failure in it raises with nothing stored.
 
+A runnable version is `examples/Agent_Examples/10_Summaries.py`.
+
 ## Agents Inside Agents
 
 `instructions`, `thinking_instructions`, `pre_invoke` and `post_invoke` each accept a string (a prompt template), a callable, or any `AtomicInvokable`, agents included. An agent used this way is invoked once per call of the outer agent, and its parameters join the outer agent's signature. There is no cycle guard, so avoid an agent that (directly or not) uses itself.
@@ -716,6 +718,8 @@ like token usage, step traces, and tool-call accounting) carry timing
 and provenance. `run_id` appears only on agent results. Composites return `GraphResult` (with a node-name
 `trace`) or `RouterResult` (with `route` and `branch`); `Pipeline` returns
 the plain `AtomicResult`.
+
+**Conversation memory that scales.** Agents keep their turns in named conversations, share them, branch them, and (`summary_instructions`) summarize a long one so the model reads a short recap instead of every turn; see [Long Conversations: Summaries](#long-conversations-summaries).
 
 For a full breakdown of breaking changes and a v1→v2 migration guide:
 - [`docs/MIGRATION.md`](docs/MIGRATION.md) — v1→v2 migration guide *(coming soon)*
