@@ -3,6 +3,13 @@ class ScriptTimeoutError(BaseException):
     script's ``except Exception`` cannot catch it."""
 
 
+class ScriptContainmentError(RuntimeError):
+    """A CodeAct script ended holding an instance of a class it wrote, where the
+    sandbox's ``instance_level`` does not let one leave the run. An ordinary
+    ``Exception``: it is the failed attempt's error, so the model sees the
+    message and rewrites."""
+
+
 class LLMCallBudgetError(RuntimeError):
     """A run used up the extra LLM calls it was allowed (a regeneration,
     replanning or rewrite budget).
@@ -45,6 +52,7 @@ class TraversalLimitError(RuntimeError):
 
 __all__ = [
     "ScriptTimeoutError",
+    "ScriptContainmentError",
     "LLMCallBudgetError",
     "RegenerationBudgetError",
     "ReplanningBudgetError",

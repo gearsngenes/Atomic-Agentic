@@ -48,12 +48,12 @@ __all__ = [
 
 def attr_name_possible(name: str, sandbox: Sandbox) -> bool:
     """
-    The by-name preflight: whether ``name`` is in some table entry of the
-    sandbox or in its unknown-type names. A necessary condition only, never a
-    permission -- the type-by-type check is the read and call gates at run
-    time. Shared by method calls and attribute reads.
+    The by-name preflight: whether ``name`` is one some type of the sandbox lists
+    (``Sandbox.attr_names``). A necessary condition only, never a permission --
+    the type-by-type check is the read and call gates at run time. Shared by
+    method calls and attribute reads.
     """
-    return any(name in names for names in (*sandbox.attr_table.values(), sandbox.unknown_attrs))
+    return name in sandbox.attr_names
 
 
 def _process_call_args(

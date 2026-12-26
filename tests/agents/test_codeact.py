@@ -51,6 +51,13 @@ class RecordingEngine(FakeLLMEngine):
         return await super().async_invoke(inputs)
 
 
+class _NoCopy:
+    """A defined class whose copy always fails."""
+
+    def __deepcopy__(self, memo):
+        raise TypeError("no copies")
+
+
 def make(*scripts: str, tools: list[Any] | None = None, **kwargs: Any) -> CodeActAgent:
     return CodeActAgent(
         name="coder",
@@ -171,14 +178,15 @@ class TestThink:
 
 
 class TestVet:
-    def test_a_value_error_from_the_vetter_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
-        agent = make("__result__ = 1")
+    def test_issues_from_the_sandbox_are_the_draft_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+        agent = make("__result__ = 1", "__result__ = 1", regeneration_limit=0)
         task = agent.create_task({"prompt": "go"})
-        monkeypatch.setattr("atomic_agentic.agents.codeact.vet_script", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
-        assert agent._vet("anything", task) == "rejected"
-        monkeypatch.setattr("atomic_agentic.agents.codeact.vet_script", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
+        monkeypatch.setattr(agent.sandbox, "vet", lambda *a, **k: ["line 1: rejected"])
+        with pytest.raises(RegenerationBudgetError, match="Last feedback: line 1: rejected"):
+            agent._draft(task)
+        monkeypatch.setattr(agent.sandbox, "vet", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
         with pytest.raises(TypeError, match="bug"):
-            agent._vet("anything", task)
+            agent._draft(task)
 
 
 class TestAct:
@@ -294,7 +302,7 @@ class TestContext:
 
     def test_a_saved_class_instance_is_a_copy_of_the_namespaces(self) -> None:
         script = "class Box:\n    pass\nbox = Box()\nbox.items = [1]\n__result__ = box"
-        agent = make(script, context_map=["box"])
+        agent = make(script, tools=Sandbox([price_of], is_codeact=True, instance_level="remember"), context_map=["box"])
         remember(agent, ContextVariable(name="box", value=0))
 
         result = agent.invoke({"prompt": "go"}).result
@@ -330,25 +338,68 @@ class TestContext:
         assert "x" in task.context
 
     def test_instances_of_script_classes_are_written(self) -> None:
-        agent = make("class A:\n    pass\nitem = A()", context_map=["item"])
+        agent = make(
+            "class A:\n    pass\nitem = A()",
+            tools=Sandbox([price_of], is_codeact=True, instance_level="remember"), context_map=["item"],
+        )
         remember(agent, ContextVariable(name="item", value=None))
 
         agent.invoke({"prompt": "go"})
 
         assert type(held(agent)["item"]).__name__ == "A"
 
-    def test_a_saved_class_is_usable_after_its_attributes_are_registered(self) -> None:
+    def test_forget_fails_the_attempt_and_the_rewrite_saves_plain_data(self) -> None:
+        agent = make(
+            "class A:\n    pass\nitem = A()\n__result__ = item",
+            "__result__ = 7",
+            rewrite_limit=1,
+        )
+
+        result = agent.invoke({"prompt": "go"})
+
+        assert result.result == 7
+        first = agent.get_conversation().records[-1].attempts[0]
+        assert type(first.error).__name__ == "ScriptContainmentError"
+        assert "instance_level='forget'" in str(first.error)
+
+    def test_a_retained_instance_is_usable_in_a_later_invoke(self) -> None:
         first = (
             "class Cart:\n    def __init__(self, items):\n        self.items = items\n"
-            "    def total(self):\n        return sum([price_of(i) for i in self.items])"
+            "    def total(self):\n        return sum([price_of(i) for i in self.items])\n"
+            "cart = Cart(['tea', 'tea'])"
         )
-        agent = make(first, "__result__ = Cart(['tea', 'tea']).total()", context_map=["Cart"])
-        remember(agent, ContextVariable(name="Cart", value=None))
+        agent = make(
+            first, "__result__ = cart.total()",
+            tools=Sandbox([price_of], is_codeact=True, instance_level="retain"), context_map=["cart"],
+        )
+        remember(agent, ContextVariable(name="cart", value=None))
         agent.invoke({"prompt": "go"})
 
-        agent.sandbox.allow(held(agent)["Cart"], accessors=["total"])
-
         assert agent.invoke({"prompt": "go"}).result == 6
+
+    def test_a_class_a_script_defines_is_not_saved(self) -> None:
+        agent = make(
+            "class Kind:\n    pass\ndef helper():\n    return 1\nkept = [1]\nhelper_class = Kind",
+            context_map=["kept", "helper_class", "helper"],
+        )
+        remember(agent, *(ContextVariable(name=n, value=None) for n in ("kept", "helper_class", "helper")))
+
+        agent.invoke({"prompt": "go"})
+
+        held_now = held(agent)
+        assert held_now["kept"] == [1] and held_now["helper_class"] is None and held_now["helper"] is None
+
+    def test_a_variable_that_cannot_be_copied_is_skipped_with_a_warning(self, caplog) -> None:
+        sandbox = Sandbox([price_of], is_codeact=True)
+        sandbox.define(_NoCopy)
+        agent = make("kept = [1]\nbad = _NoCopy()", tools=sandbox, context_map=["kept", "bad"])
+        remember(agent, ContextVariable(name="kept", value=None), ContextVariable(name="bad", value=None))
+
+        with caplog.at_level("WARNING"):
+            agent.invoke({"prompt": "go"})
+
+        assert held(agent) == {"kept": [1], "bad": None}
+        assert "variable 'bad' was not saved" in caplog.text
 
     @pytest.mark.parametrize("mode", MODES)
     def test_a_function_answer_is_returned_but_never_enters_context(self, mode: str) -> None:
@@ -389,21 +440,31 @@ except ValueError as e:
         assert run(make(script), mode).result == ("bad", 3)
 
     @pytest.mark.parametrize("mode", MODES)
-    def test_a_script_class_extends_an_exception_and_defines_dunders(self, mode: str) -> None:
+    def test_a_script_class_defines_dunders(self, mode: str) -> None:
         script = """
-class AppError(ValueError):
+class Code:
     def __init__(self, code):
-        super_args = (code,)
         self.code = code
     def __str__(self):
         return "code " + str(self.code)
+    def __eq__(self, other):
+        return self.code == other.code
 
 try:
-    raise AppError(7)
-except AppError as e:
-    __result__ = (e.code, str(e))
+    raise ValueError(Code(7).code)
+except ValueError as e:
+    __result__ = (e.args[0], str(Code(7)), Code(1) == Code(1))
 """
-        assert run(make(script), mode).result == (7, "code 7")
+        assert run(make(script), mode).result == (7, "code 7", True)
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_an_exception_class_in_a_script_is_rejected_as_feedback(self, mode: str) -> None:
+        agent = make("class AppError(ValueError):\n    pass", "__result__ = 2")
+
+        result = run(agent, mode)
+
+        assert result.result == 2 and result.regenerations_used == 1
+        assert "a base of class 'AppError' that is an exception class" in agent.llm_engine.sent[1][-1]["content"]
 
     @pytest.mark.parametrize("mode", MODES)
     def test_except_star_catches_an_exception_group(self, mode: str) -> None:

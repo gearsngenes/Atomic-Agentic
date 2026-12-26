@@ -31,8 +31,8 @@ TOOL_CONTEXT_PREAMBLE = (
     "or change it in place; a value that is not data (an open file, an iterator) "
     "works during the task and is not saved; any name that is not an entry is "
     "scratch. "
-    "`task_result_i` is an earlier run's result: readonly, with its value in "
-    "the history as `task_result_i: <type> = <value>`."
+    "`task_result_i` is an earlier run's result: a readonly variable you read by "
+    "name, with its value in the history as `task_result_i: <type> = <value>`."
 )
 """Opening text of the RUNTIME CONTEXT frame for every ToolAgent family (the
 shared context and write facts: one write rule for every family; each family
@@ -83,9 +83,9 @@ SANDBOX_NO_TOOLS = "# TOOLS\nNo registered tools are available."
 
 SANDBOX_TYPES = (
     "# BUILTIN-TYPE METHODS\n"
-    "Methods you can call on a value of a Python builtin type. An accessor "
-    "returns a value and leaves the object as it is (`s.strip()`); a mutator "
-    "changes the object in place (`items.append(x)`).\n{blocks}"
+    "Methods you can call on a value of a Python builtin type; attributes are "
+    "read without calling. Some return a value and leave the object as it is "
+    "(`s.strip()`); others change it in place (`items.append(x)`).\n{blocks}"
 )
 """BUILTIN-TYPE METHODS section; ``{blocks}`` is one block per type (or group of types)."""
 
@@ -95,32 +95,47 @@ SANDBOX_TYPES_READ_ONLY = (
     "value and leaves the object as it is (`s.strip()`); methods that change "
     "an object in place are not available.\n{blocks}"
 )
-"""BUILTIN-TYPE METHODS section at attribute level ``read_only``."""
+"""BUILTIN-TYPE METHODS section at member level ``read_only``."""
 
 SANDBOX_NO_TYPES = (
     "# BUILTIN-TYPE METHODS\n"
     "Python's builtin values have no methods or attributes here; use builtins "
     "and operators."
 )
-"""BUILTIN-TYPE METHODS section when the attribute level is ``none``."""
+"""BUILTIN-TYPE METHODS section when the member level is ``none``."""
 
 SANDBOX_USER_TYPES = (
     "# USER-DEFINED TYPES\n"
     "Types specific to this task, such as what a tool returns, and what you can "
-    "use on a value of each. Attributes are read without calling "
-    "(`loan.due_day`); accessors and mutators are called like the builtin-type "
-    "methods. A subclass of a listed type also gets that type's names.\n{blocks}"
+    "use on a value of each. Methods are written `name()`; attributes are read "
+    "without calling (`loan.due_day`). A subclass of a listed type also gets "
+    "that type's names.\n{blocks}"
 )
 """USER-DEFINED TYPES section (only when the sandbox has any)."""
 
-SANDBOX_OTHER_VALUES = "Other values (any type not listed)"
-"""Label of the unknown-type box in USER-DEFINED TYPES."""
+SANDBOX_NAMES_LINE = "  names: {names}"
+"""The names line of a type block (a builtin-type row or a user-defined type)."""
+
+SANDBOX_BUILTIN_EXTRA = "Also allowed on {type}: {names}"
+"""A builtin type's added names, after the BUILTIN-TYPE METHODS blocks."""
+
+SANDBOX_IMPORTS = (
+    "# IMPORTS\n"
+    "These names are already imported: use them directly and do not write import statements.\n"
+    "{lines}"
+)
+"""IMPORTS section (only when the sandbox has any); ``{lines}`` is the import statements."""
+
+SANDBOX_DEFINED_CLASSES = (
+    "# DEFINED CLASSES\n"
+    "These classes are ready to use by name: build them and use their public methods and "
+    "attributes as in ordinary Python. Names that start with an underscore are not available.\n\n"
+    "{blocks}"
+)
+"""DEFINED CLASSES section (only when ``define`` added something); ``{blocks}`` is each class's source or stub."""
 
 SANDBOX_FILE_OBJECTS = "file objects (from open)"
 """Label of the file-object block in BUILTIN-TYPE METHODS."""
-
-SANDBOX_KIND_LINE = "  {kind}: {names}"
-"""One kind line of a type block."""
 
 EMPTY_MESSAGE = "(empty)"
 """Stands in for a history message or a model draft that is blank, so no agent sends an engine a blank message (engines reject them)."""
@@ -216,7 +231,8 @@ only with a failed script you are asked to rewrite. A script that runs past
 its time limit is stopped and counts as failed.
 
 # NOT AVAILABLE
-- imports, `super`, metaclasses, and `match` class or dotted-name patterns
+- imports, except the names listed under IMPORTS; `super`, metaclasses, and
+  `match` class or dotted-name patterns
 - exceptions that are not `Exception` subclasses (`SystemExit`,
   `KeyboardInterrupt`, `BaseException`)
 - attributes of a value other than those BUILTIN-TYPE METHODS or USER-DEFINED
@@ -705,7 +721,19 @@ failed and lists the sub-steps that already ran, with their values.
 Read the error and adjust; never resend the identical failed statement.
 """
 
+EARLIER_WORK_FRAME_NAME = "EARLIER WORK"
+"""The frame around the turns a summary is written from (``frame_content`` elides forged markers)."""
+
+SUMMARY_REQUEST = "Recap the earlier work."
+"""The fixed user message that opens a history led by a summary (the summary is the assistant's reply)."""
+
+SUMMARY_FRAME_NAME = "SUMMARY OF EARLIER WORK"
+"""The frame name around a summary in the history (``frame_content`` elides forged markers)."""
+
 __all__ = [
+    "EARLIER_WORK_FRAME_NAME",
+    "SUMMARY_REQUEST",
+    "SUMMARY_FRAME_NAME",
     # Frame prose
     "CONTEXT_PREAMBLE",
     "TOOL_CONTEXT_PREAMBLE",
@@ -722,9 +750,11 @@ __all__ = [
     "SANDBOX_TYPES_READ_ONLY",
     "SANDBOX_NO_TYPES",
     "SANDBOX_USER_TYPES",
-    "SANDBOX_OTHER_VALUES",
+    "SANDBOX_NAMES_LINE",
+    "SANDBOX_BUILTIN_EXTRA",
+    "SANDBOX_IMPORTS",
+    "SANDBOX_DEFINED_CLASSES",
     "SANDBOX_FILE_OBJECTS",
-    "SANDBOX_KIND_LINE",
     "SANDBOX_REFUSAL",
     "EMPTY_MESSAGE",
     # Round messages

@@ -7,6 +7,7 @@ from atomic_agentic.exceptions import (
     RegenerationBudgetError,
     ReplanningBudgetError,
     RewriteBudgetError,
+    ScriptContainmentError,
     ScriptTimeoutError,
     TraversalLimitError,
 )
@@ -94,12 +95,17 @@ class TestExceptionExports:
             "RewriteBudgetError",
             "TraversalLimitError",
             "ScriptTimeoutError",
+            "ScriptContainmentError",
         ],
     )
     def test_exported_from_package_and_core(self, name: str) -> None:
         assert name in exceptions_pkg.__all__
         assert name in exceptions_core.__all__
         assert getattr(exceptions_pkg, name) is getattr(exceptions_core, name)
+
+    def test_script_containment_error_is_an_ordinary_exception(self) -> None:
+        assert issubclass(ScriptContainmentError, RuntimeError)
+        assert not issubclass(ScriptContainmentError, ScriptTimeoutError)
 
     def test_script_timeout_error_is_a_base_exception(self) -> None:
         assert issubclass(ScriptTimeoutError, BaseException)

@@ -8,7 +8,9 @@ With ``record_enabled=True`` every turn is stored in the agent's conversation,
 and a later turn can use what an earlier one produced:
 
 * an earlier answer, by name: each past turn's result is a readonly variable
-  ``task_result_0``, ``task_result_1``, ... (it is also shown in the history);
+  ``task_result_0``, ``task_result_1``, ... (it is also shown in the history; with
+  ``summary_instructions`` set, a turn the summary covers is still stored and
+  still reachable by the same name, its position in the window);
 * a variable you put in the conversation's context (``scores``): a change to
   it, even an in-place one like ``scores.append(90)``, is saved for the next turn;
 * a variable you add between turns (``passing_mark``): the next turn sees it.

@@ -23,7 +23,7 @@ from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
-from atomic_agentic.utils.rendering import frame_content, render_sandbox, render_tools
+from atomic_agentic.utils.rendering import frame_content, render_tools
 from atomic_agentic.utils.script import parse_first_statement
 from atomic_agentic.utils.statements import check_statements, run_statement
 
@@ -44,6 +44,10 @@ def _build(cls: type[StubToolAgent], **overrides: Any) -> StubToolAgent:
     }
     kwargs.update(overrides)
     return cls(**kwargs)
+
+
+def render_sandbox(box) -> str:
+    return box.render()
 
 
 def _commit(agent: ToolAgent, *responses: Any) -> None:
@@ -750,14 +754,14 @@ class TestSystemMessageRendering:
         before = agent._render_tools()
 
         agent.sandbox.builtin_level = "file"
-        agent.sandbox.attr_level = "read_only"
-        agent.sandbox.allow(None, accessors=["zfill"])
+        agent.sandbox.member_level = "read_only"
+        agent.sandbox.allow(str, accept=["zfill"])
 
         after = agent._render_tools()
         assert after != before
         assert "open" in after.split("# BUILTINS")[1].split("# TOOLS")[0]
         assert "append" not in after
-        assert "Other values (any type not listed)" in after and "zfill()" in after
+        assert "Also allowed on str: zfill()" in after
         assert other._render_tools() == before
 
     def test_empty_tool_list_leaves_no_blank_run_in_the_tools_frame(self) -> None:
@@ -1021,14 +1025,33 @@ class TestTaskResultEntries:
 
         assert not any(name.startswith("task_result") for name in task.context)
 
-    def test_rendered_block_shows_readonly_and_hides_the_value(self) -> None:
+    def test_the_block_skips_task_results_but_the_context_keeps_them(self) -> None:
         agent = make_stub_tool_agent()
+        _commit(agent, "secret-value")
+        task = _new_task(agent)
+
+        block = agent._render_task_block(task)
+
+        assert "task_result_0" not in block and "secret-value" not in block
+        assert "RUNTIME CONTEXT" not in block  # nothing else to list: no frame
+        assert task.context["task_result_0"].readonly
+
+    def test_other_entries_still_render_beside_a_task_result(self) -> None:
+        agent = make_stub_tool_agent()
+        agent.get_conversation().remember("policy", ["be nice"])
         _commit(agent, "secret-value")
 
         block = agent._render_task_block(_new_task(agent))
 
-        assert "name: task_result_0\ntype: str\nreadonly: yes\nvalue hidden" in block
-        assert "secret-value" not in block
+        assert "name: policy" in block and "task_result_0" not in block
+
+    def test_the_preamble_calls_a_task_result_a_readonly_variable_read_by_name(self) -> None:
+        from atomic_agentic.constants.prompts import TOOL_CONTEXT_PREAMBLE
+
+        assert TOOL_CONTEXT_PREAMBLE.endswith(
+            "a readonly variable you read by name, with its value in the history as "
+            "`task_result_i: <type> = <value>`."
+        )
 
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="Python keyword"):
@@ -1192,7 +1215,7 @@ class TestSandboxArgument:
     def test_none_and_a_list_build_a_default_sandbox_for_the_family(self) -> None:
         assert len(make_stub_tool_agent().sandbox) == 0
         assert make_stub_tool_agent().sandbox.is_codeact is False
-        assert (make_stub_tool_agent().sandbox.builtin_level, make_stub_tool_agent().sandbox.attr_level) == (
+        assert (make_stub_tool_agent().sandbox.builtin_level, make_stub_tool_agent().sandbox.member_level) == (
             "standard", "read_mutate",
         )
 
@@ -1223,9 +1246,9 @@ class TestSandboxArgument:
         first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
 
         first.sandbox.register_tool(add)
-        second.sandbox.attr_level = "none"
+        second.sandbox.member_level = "none"
 
-        assert "add" in second.sandbox and first.sandbox.attr_level == "none"
+        assert "add" in second.sandbox and first.sandbox.member_level == "none"
 
     def test_a_default_sandbox_is_never_shared_between_agents(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
@@ -1258,13 +1281,12 @@ class TestSandboxArgument:
 
     def test_a_change_reaches_only_its_own_gates_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        first.sandbox.allow(None, accessors=["zfill"])
+        first.sandbox.allow(str, accept=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
         statement = parse_first_statement(source, first.sandbox)[0]
         failed = run_statement(statement, {}, first.sandbox.dispatch_tools)
-        # 'ab' is a str, which has its own table entry: zfill is refused at run time either way
-        assert failed.steps[-1].error is not None
+        assert failed.steps[-1].error is None
         with pytest.raises(ValueError):
             parse_first_statement(source, second.sandbox)
 
@@ -1344,7 +1366,7 @@ class TestToolAgentInvokeSmoke:
         assert history == ["task_result_0: str = earlier answer"]
         assert result.usage_report is None
         assert result.regenerations_used == 0
-        assert "name: task_result_0" in agent.seen[-1]["content"]
+        assert "task_result_0" not in agent.seen[-1]["content"]
         assert "now" in agent.seen[-1]["content"]
 
 
@@ -1406,3 +1428,22 @@ class TestRegistrationKeyIsToolName:
 
         cls = getattr(agents, agent_cls)
         assert inspect.signature(cls.__init__).parameters["record_enabled"].default is True
+
+
+class TestSummaryLabels:
+    def test_every_window_turn_is_seeded_and_labels_use_window_positions(self) -> None:
+        from dataclasses import replace
+
+        agent = make_stub_tool_agent()
+        _commit(agent, "a", "b", "c")
+        conv = agent.get_conversation()
+        conv.records[1] = replace(conv.records[1], summary="gist")
+        task = _new_task(agent)
+        agent.summarize(task)
+
+        assert {"task_result_0", "task_result_1", "task_result_2"} <= set(task.context)
+        history = [m["content"] for m in task.historic_messages]
+        assert history[0] == "Recap the earlier work."
+        assert any(c.startswith("task_result_1: str = ") for c in history)
+        assert any(c.startswith("task_result_2: str = ") for c in history)
+        assert not any(c.startswith("task_result_0: ") for c in history)

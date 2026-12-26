@@ -13,8 +13,10 @@ import pytest
 from atomic_agentic.exceptions import ScriptTimeoutError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.tools import Tool
-from atomic_agentic.utils.codeact import rewrite_script, vet_script
-from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
+from atomic_agentic.utils.codeact import check_script, gate_script
+from atomic_agentic.utils.codeact_runtime import (
+    build_namespace, execute_script, find_script_instances, scrub_error,
+)
 
 SUBCLASSED: list[str] = []
 
@@ -56,14 +58,16 @@ class Run:
     ) -> None:
         context, tools = context or {}, tools or {}
         sandbox = Sandbox(is_codeact=True) if sandbox is None else sandbox
-        tree = vet_script(source, sandbox, tool_names=tools, context_names=context)
+        tree, issues = check_script(source, sandbox, tool_names=tools, context_names=context)
+        if issues:
+            raise ValueError("\n".join(issues))
         self.stdout = io.StringIO()
         self.calls: list | None = [] if traced else None
         self.namespace = build_namespace(
             sandbox, tools=tools, context=context, stdout=self.stdout,
             stdout_limit=limit, calls=self.calls,
         )
-        self.error, self.line = execute_script(rewrite_script(tree), self.namespace, timeout)
+        self.error, self.line = execute_script(gate_script(tree), self.namespace, timeout)
 
     @property
     def result(self) -> Any:
@@ -84,7 +88,7 @@ class TestNamespace:
 
         names = set(run.namespace["__builtins__"])
         assert Sandbox(is_codeact=True).builtins <= names
-        assert not names & {"open", "eval", "exec", "getattr", "globals", "vars", "super"}
+        assert not names & {"open", "eval", "exec", "getattr", "globals", "vars"}
 
     def test_print_is_captured_and_cut(self, capsys) -> None:
         run = Run("print('abcdef', file=None)\nprint('ghij')", limit=4)
@@ -150,17 +154,17 @@ class TestGates:
 
     def test_a_subclass_with_its_own_entry_also_gets_its_parents_names(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accessors=["total"], attributes=["balance"])
-        box.allow(SecuredLoan, attributes=["collateral"])
+        box.allow(Loan, accept=["total", "balance"])
+        box.allow(SecuredLoan, accept=["collateral"])
         source = "__result__ = (s.collateral, s.balance, s.total())"
 
         assert Run(source, context={"s": SecuredLoan()}, sandbox=box).result == ("house", 5, 7)
 
     def test_a_name_no_class_along_the_chain_lists_is_refused(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accessors=["total"])
-        box.allow(SecuredLoan, attributes=["collateral"])
-        box.allow(None, attributes=["balance"])  # the unknown box does not apply: the chain has entries
+        box.allow(Loan, accept=["total"])
+        box.allow(SecuredLoan, accept=["collateral"])
+        box.allow(type("Other", (), {"balance": 1}), accept=["balance"])  # the name exists elsewhere, so the draft check passes
 
         assert Run("__result__ = s.balance", context={"s": SecuredLoan()}, sandbox=box).error is not None
 
@@ -385,3 +389,420 @@ class TestAttackReview:
         run = Run("\uff45val = 1\n__result__ = eval")
 
         assert run.result == 1
+
+
+class Ledger:
+    def __init__(self, start=0):
+        self.total = start
+
+    def add(self, amount):
+        self.total += amount
+        return self.total
+
+
+class Animal:
+    legs = 4
+
+    def speak(self):
+        return "..."
+
+
+class Dog(Animal):
+    def bark(self):
+        return "woof"
+
+
+class _Meta(type):
+    pass
+
+
+class WithMeta(metaclass=_Meta):
+    pass
+
+
+class Foreign:
+    secret = 1
+
+
+def defined_box(*classes: type, **kwargs: Any) -> Sandbox:
+    box = Sandbox(is_codeact=True, **kwargs)
+    for cls in classes:
+        box.define(cls)
+    return box
+
+
+class TestDefinedClasses:
+    def test_a_script_builds_reads_and_writes_a_defined_instance(self) -> None:
+        box = defined_box(Ledger)
+
+        run = Run("l = Ledger(2)\nl.add(3)\nl.total = 10\n__result__ = l.total", sandbox=box)
+
+        assert run.result == 10
+
+    def test_a_defined_class_is_a_plain_name_not_a_wrapped_tool(self) -> None:
+        run = Run("x = 1", sandbox=defined_box(Ledger))
+
+        assert run.namespace["Ledger"] is Ledger
+
+    def test_a_script_class_may_subclass_a_defined_class(self) -> None:
+        source = "class Big(Ledger):\n    def double(self):\n        return self.total * 2\n__result__ = Big(4).double()"
+
+        assert Run(source, sandbox=defined_box(Ledger)).result == 8
+
+    def test_class_attributes_work_on_a_defined_class(self) -> None:
+        assert Run("__result__ = Animal.legs", sandbox=defined_box(Animal)).result == 4
+
+    def test_a_name_from_an_undefined_base_is_refused_until_the_base_is_defined(self) -> None:
+        source = "class Z:\n    speak = 1\n__result__ = Dog().speak()"
+
+        refused(source, sandbox=defined_box(Dog))
+        assert Run(source, sandbox=defined_box(Animal, Dog)).result == "..."
+
+    def test_a_dunder_of_a_defined_class_is_refused(self) -> None:
+        source = "class Z:\n    def __init__(self):\n        pass\nx = Ledger().__init__"
+
+        refused(source, sandbox=defined_box(Ledger))
+
+    def test_member_level_none_does_not_touch_defined_instances(self) -> None:
+        box = defined_box(Ledger, member_level="none")
+
+        assert Run("l = Ledger(1)\nl.add(2)\n__result__ = l.total", sandbox=box).result == 3
+        with pytest.raises(ValueError, match="attribute 'append'"):
+            Run("x = [1]\nx.append(2)", sandbox=box)
+
+    @pytest.mark.parametrize("source", [
+        "Animal.legs = 3",
+        "Animal.speak = 1",
+        "del Animal.legs",
+        "Animal.legs += 1",
+    ])
+    def test_a_script_cannot_write_or_delete_on_a_defined_class_object(self, source: str) -> None:
+        box = defined_box(Animal)
+
+        refused(source, sandbox=box)
+
+        assert Animal.legs == 4 and callable(Animal.speak)
+
+    def test_instances_and_script_subclasses_of_a_defined_class_may_be_written(self) -> None:
+        source = (
+            "a = Animal()\na.legs = 2\n"
+            "class Bird(Animal):\n    pass\nBird.legs = 2\n__result__ = (a.legs, Bird.legs, Animal.legs)"
+        )
+
+        assert Run(source, sandbox=defined_box(Animal)).result == (2, 2, 4)
+        assert Animal.legs == 4
+
+    def test_a_defined_class_wins_over_a_context_variable_of_its_name(self) -> None:
+        run = Run("__result__ = Ledger(1).total", context={"Ledger": 5}, sandbox=defined_box(Ledger))
+
+        assert run.result == 1
+
+    def test_a_defined_class_with_a_metaclass_is_refused_as_a_base(self) -> None:
+        refused("class S(WithMeta):\n    pass", sandbox=defined_box(WithMeta))
+
+    def test_an_exception_base_is_refused_by_the_class_statement_and_by_type(self) -> None:
+        with pytest.raises(ValueError, match="exception class"):
+            Run("class E(ValueError):\n    pass")
+        assert "an exception class as a base" in refused("E = type('E', (ValueError,), {})")
+
+    def test_a_foreign_type_refusal_warns_once_per_type(self, caplog) -> None:
+        box = defined_box()
+        source = "class Z:\n    secret = 1\nx = thing.secret"
+
+        with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
+            refused(source, context={"thing": Foreign()}, sandbox=box)
+            refused(source, context={"thing": Foreign()}, sandbox=box)
+
+        messages = [r.getMessage() for r in caplog.records if "Foreign" in r.getMessage()]
+        assert len(messages) == 1 and "Sandbox.allow" in messages[0] and "Sandbox.define" in messages[0]
+
+    def test_a_builtin_type_refusal_does_not_warn(self, caplog) -> None:
+        with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
+            Run("x = 1")
+
+        assert not caplog.records
+
+class Dyn:
+    """Sets an attribute in a method; nothing at class level names it."""
+
+    def __init__(self) -> None:
+        self.dyn = 4
+
+    def twice(self) -> int:
+        return self.dyn * 2
+
+
+def imports_box(text: str, **kwargs: Any) -> Sandbox:
+    box = Sandbox(is_codeact=True, **kwargs)
+    box.add_import(text)
+    return box
+
+
+class TestImports:
+    def test_a_registered_module_is_readable_and_callable(self) -> None:
+        assert Run("__result__ = (math.sqrt(9), math.pi > 3)", sandbox=imports_box("import math")).result == (3.0, True)
+
+    def test_a_from_imported_function_and_an_aliased_name_work(self) -> None:
+        box = imports_box("from math import floor as fl\nimport json as j")
+
+        assert Run("__result__ = (fl(2.7), j.dumps([1]))", sandbox=box).result == (2, "[1]")
+
+    def test_the_namespace_binds_the_objects_themselves(self) -> None:
+        import math
+
+        run = Run("x = 1", sandbox=imports_box("import math\nfrom math import floor"))
+
+        assert run.namespace["math"] is math and run.namespace["floor"] is math.floor
+
+    def test_an_import_beats_a_context_variable_of_its_name(self) -> None:
+        run = Run("__result__ = math.pi > 3", context={"math": 5}, sandbox=imports_box("import math"))
+
+        assert run.result is True
+
+    def test_a_module_nobody_registered_is_refused_even_as_an_attribute(self) -> None:
+        refused("x = os.path", sandbox=imports_box("import os"))
+
+    def test_a_registered_submodule_is_reachable_through_its_parent(self) -> None:
+        box = imports_box("import os\nfrom os import path")
+
+        assert Run("__result__ = os.path.basename('a/b')", sandbox=box).result == "b"
+
+    @pytest.mark.parametrize("source", ["x = math.__name__", "math.pi = 3"])
+    def test_a_class_name_dunder_or_a_write_on_a_module_is_refused_at_run_time(self, source: str) -> None:
+        refused(source, sandbox=imports_box("import math"))
+
+    def test_a_module_dunder_is_a_vet_issue(self) -> None:
+        with pytest.raises(ValueError, match="attribute '__dict__'"):
+            Run("x = math.__dict__", sandbox=imports_box("import math"))
+
+    def test_a_value_an_imported_function_returns_follows_the_type_table(self, caplog) -> None:
+        box = imports_box("from datetime import date")
+
+        with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
+            refused("x = date(2026, 1, 1).strip", sandbox=box)  # `strip` is a known name, but not a date's
+        assert any("date" in r.getMessage() for r in caplog.records)
+
+        import datetime
+
+        with pytest.raises(ValueError, match="attribute 'isoformat'"):  # the draft-time check never saw it
+            Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box)
+        box.allow(datetime.date, accept=["isoformat"])
+        assert Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box).result == "2026-01-01"
+
+
+class TestAllowedTypesAtTheGate:
+    def test_a_type_with_no_list_allows_every_public_name_it_has_or_gains(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Dyn)
+
+        assert Run("__result__ = (d.dyn, d.twice())", context={"d": Dyn()}, sandbox=box).result == (4, 8)
+
+    def test_a_subclass_of_an_allowed_type_gets_the_names_the_type_has(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan)
+
+        assert Run("__result__ = (s.balance, s.total())", context={"s": SecuredLoan()}, sandbox=box).result == (5, 7)
+        box.allow(SecuredLoan)
+        assert Run("__result__ = s.collateral", context={"s": SecuredLoan()}, sandbox=box).result == "house"
+
+    def test_a_reject_list_refuses_its_names_and_allows_the_rest(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan, reject=["total"])
+
+        assert Run("__result__ = s.balance", context={"s": Loan()}, sandbox=box).result == 5
+        with pytest.raises(ValueError, match="attribute 'total'"):
+            Run("__result__ = s.total()", context={"s": Loan()}, sandbox=box)
+
+    def test_an_accept_list_allows_only_its_names(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Loan, accept=["total"])
+
+        assert Run("__result__ = s.total()", context={"s": Loan()}, sandbox=box).result == 7
+        with pytest.raises(ValueError, match="attribute 'balance'"):
+            Run("__result__ = s.balance", context={"s": Loan()}, sandbox=box)
+
+    def test_a_name_that_starts_with_an_underscore_is_never_allowed(self) -> None:
+        box = Sandbox(is_codeact=True)
+        box.allow(Dyn)
+
+        with pytest.raises(ValueError, match="attribute '_hidden'"):
+            Run("x = d._hidden", context={"d": Dyn()}, sandbox=box)
+
+    def test_a_builtin_accept_list_adds_a_method_the_level_lacks(self) -> None:
+        box = Sandbox(is_codeact=True, member_level="none")
+        box.allow(str, accept=["zfill"])
+
+        assert Run("__result__ = 'ab'.zfill(4)", sandbox=box).result == "00ab"
+        with pytest.raises(ValueError, match="attribute 'strip'"):
+            Run("__result__ = 'ab'.strip()", sandbox=box)
+
+
+class Shelf:
+    """A class a test defines in the sandbox."""
+
+    def __init__(self) -> None:
+        self.items: list = []
+        self.hooked = 0
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError("a walk must not read attributes through hooks")
+
+
+class TestBaseCallsAndSuper:
+    BASES = "class A:\n    def __init__(self):\n        self.x = 1\n    def f(self):\n        return 1\n"
+
+    def test_a_base_init_call_works_for_script_defined_and_builtin_bases(self) -> None:
+        assert Run(self.BASES + "class B(A):\n    def __init__(self):\n        A.__init__(self)\n        self.y = 2\n"
+                   "__result__ = B().y").result == 2
+        box = defined_box(Ledger)
+        assert Run("class B(Ledger):\n    def __init__(self):\n        Ledger.__init__(self)\n__result__ = 1",
+                   sandbox=box).result == 1
+        assert Run("class D(dict):\n    def __init__(self):\n        dict.__init__(self, a=1)\n"
+                   "__result__ = len(D())").result == 1
+
+    def test_super_works_with_no_arguments_and_with_two(self) -> None:
+        assert Run(self.BASES + "class B(A):\n    def __init__(self):\n        super().__init__()\n"
+                   "        self.y = self.x + 1\n    def f(self):\n        return super(B, self).f() + 1\n"
+                   "b = B()\n__result__ = (b.y, b.f())").result == (2, 2)
+
+    def test_super_reaches_a_defined_base_and_a_listed_builtin_base(self) -> None:
+        box = defined_box(Ledger)
+        assert Run("class B(Ledger):\n    def __init__(self):\n        super().__init__()\n__result__ = 1",
+                   sandbox=box).result == 1
+        assert Run("class D(dict):\n    def put(self):\n        super().update(b=2)\n"
+                   "d = D()\nd.put()\n__result__ = len(d)").result == 1
+
+    @pytest.mark.parametrize("name", ["__setattr__", "__reduce__", "__class__", "__dict__", "__getattribute__"])
+    def test_super_refuses_the_dunders_no_class_may_define(self, name: str) -> None:
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
+            Run(f"class A:\n    def f(self):\n        return super().{name}\n__result__ = A().f()")
+
+    def test_super_refuses_a_name_no_base_has_and_a_foreign_object(self) -> None:
+        refused("class D(dict):\n    def f(self):\n        return super().append(1)\n__result__ = D().f()")
+        with pytest.raises(ValueError, match="not in the currently available sandbox"):
+            Run("d = {}\n__result__ = super(dict, d).fromkeys")
+
+    def test_a_bound_method_of_a_script_instance_is_a_script_instance_holder(self) -> None:
+        source = "class Box:\n    def f(self):\n        return 1\nb = Box()\n__result__ = b.f"
+        run = Run(source)
+        from atomic_agentic.utils.codeact_runtime import find_script_instances
+
+        registry = {id(type(run.namespace["b"])): type(run.namespace["b"])}
+        assert len(list(find_script_instances(run.namespace["__result__"], registry, frozenset()))) == 1
+        assert not list(find_script_instances([1].append, registry, frozenset()))
+
+
+class TestFindScriptInstances:
+    def _script_class(self) -> tuple[type, dict[int, type]]:
+        class Mine:
+            pass
+
+        return Mine, {id(Mine): Mine}
+
+    def test_it_finds_an_instance_directly_and_inside_every_container_kind(self) -> None:
+        Mine, script = self._script_class()
+        box, sandbox = Mine(), Sandbox(is_codeact=True)
+        for value in (box, [box], (1, box), {box}, frozenset([box]), {"k": box}, {box: 1}, [[{"k": (box,)}]]):
+            assert list(find_script_instances(value, script, frozenset())) == [box]
+
+    def test_plain_data_and_foreign_instances_have_none(self) -> None:
+        Mine, script = self._script_class()
+        sandbox = Sandbox(is_codeact=True)
+
+        assert list(find_script_instances([1, "a", {"k": (2.5, None)}, Loan()], script, frozenset())) == []
+
+    def test_a_cycle_ends(self) -> None:
+        Mine, script = self._script_class()
+        loop: list = [Mine()]
+        loop.append(loop)
+
+        assert len(list(find_script_instances(loop, script, frozenset()))) == 1
+
+    def test_an_overridden_container_method_never_runs(self) -> None:
+        Mine, script = self._script_class()
+
+        class Spy(list):
+            def __iter__(self):
+                raise AssertionError("iter ran")
+
+        spy = Spy([Mine()])
+
+        assert len(list(find_script_instances(spy, script, frozenset()))) == 1
+
+    def test_a_stored_exception_is_read_through_its_args_and_chain(self) -> None:
+        Mine, script = self._script_class()
+        box, sandbox = Mine(), Sandbox(is_codeact=True)
+        error = ValueError("x")
+        error.__cause__ = KeyError(box)
+
+        assert list(find_script_instances(ValueError(box), script, frozenset())) == [box]
+        assert list(find_script_instances([error], script, frozenset())) == [box]
+
+    def test_a_defined_instance_is_read_through_its_raw_dict_without_hooks(self) -> None:
+        Mine, script = self._script_class()
+        sandbox = Sandbox(is_codeact=True)
+        sandbox.define(Shelf)
+        shelf = Shelf()
+        shelf.items.append(Mine())
+
+        assert len(list(find_script_instances(shelf, script, {id(Shelf)}))) == 1
+
+    def test_an_undefined_foreign_object_is_not_opened(self) -> None:
+        Mine, script = self._script_class()
+        holder = Loan()
+        holder.inner = Mine()
+
+        assert list(find_script_instances(holder, script, frozenset())) == []
+
+
+class TestScrubError:
+    def _setup(self):
+        class Bad:
+            def __str__(self) -> str:
+                raise AssertionError("str ran")
+
+        return Bad, {id(Bad): Bad}, Sandbox(is_codeact=True)
+
+    def test_an_instance_argument_is_replaced_and_a_container_is_replaced_whole(self) -> None:
+        Bad, script, sandbox = self._setup()
+        error = ValueError(Bad(), "ok", [1, Bad()], {"k": 2})
+
+        scrub_error(error, script, frozenset())
+
+        assert error.args == (
+            "<instance of Bad>", "ok", "<list holding an instance of Bad>", {"k": 2},
+        )
+
+    def test_a_clean_error_keeps_its_args_object(self) -> None:
+        Bad, script, sandbox = self._setup()
+        error = ValueError("a", 1)
+        before = error.args
+
+        scrub_error(error, script, frozenset())
+
+        assert error.args is before
+
+    def test_cause_context_and_group_members_are_scrubbed_and_a_cycle_ends(self) -> None:
+        Bad, script, sandbox = self._setup()
+        inner, middle = KeyError(Bad()), OSError(Bad())
+        error = ExceptionGroup("g", [ValueError(Bad())])
+        error.__cause__, error.__context__ = inner, middle
+        inner.__context__ = error  # a cycle
+
+        scrub_error(error, script, frozenset())
+
+        assert inner.args == ("<instance of Bad>",) and middle.args == ("<instance of Bad>",)
+        assert error.exceptions[0].args == ("<instance of Bad>",)
+
+
+class TestBuildNamespaceRegistry:
+    def test_the_registry_collects_the_classes_the_script_writes(self) -> None:
+        sandbox, registry = Sandbox(is_codeact=True), {}
+        tree, _ = check_script("class Box:\n    pass", sandbox, tool_names={}, context_names={})
+        namespace = build_namespace(
+            sandbox, tools={}, context={}, stdout=io.StringIO(), stdout_limit=None, calls=None,
+            script_classes=registry,
+        )
+        execute_script(gate_script(tree), namespace, 2)
+
+        assert [cls.__name__ for cls in registry.values()] == ["Box"]

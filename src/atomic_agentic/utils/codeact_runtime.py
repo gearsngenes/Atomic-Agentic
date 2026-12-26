@@ -3,7 +3,7 @@ The run-time sandbox of one CodeAct script: its namespace, its attribute and
 class-creation gates, and the executor. Default-deny: a way out is a bug.
 
 The script holds only what ``build_namespace`` puts there, and reaches every
-attribute through the ``ATTR_ALIAS`` gate (``rewrite_script``). A script can
+attribute through the ``ATTR_ALIAS`` gate (``gate_script``). A script can
 build classes that lie about equality, ``__mro__`` and ``__class__``, so the
 gates compare classes by identity, read an MRO through ``type``'s own
 descriptor, and take an object's class from ``type(obj)``. A class namespace is
@@ -19,8 +19,8 @@ import io
 import sys
 import time
 import traceback
-from collections.abc import Callable, Mapping
-from types import CodeType, GenericAlias
+from collections.abc import Callable, Container, Iterator, Mapping
+from types import CodeType, GenericAlias, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
@@ -28,18 +28,21 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.statement_models import Step
-from .core import best_effort_copy
-from .codeact import _FILENAME
+from .core import _SCALAR_TYPES, best_effort_copy
+from .codeact import _FILENAME, resolve_import
 from .core import run_coro_sync
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
     from ..agents.sandbox import Sandbox
 
-__all__ = ["build_namespace", "execute_script"]
+__all__ = ["build_namespace", "execute_script", "find_script_instances", "scrub_error"]
 
 _mro = type.__dict__["__mro__"].__get__
 _class_name = type.__dict__["__name__"].__get__
+_super_class = super.__dict__["__thisclass__"].__get__
+_super_self_class = super.__dict__["__self_class__"].__get__
+_method_receiver = MethodType.__dict__["__self__"].__get__
 _AUTOMATIC_DUNDERS = frozenset({"__dict__", "__weakref__"})  # on every class, never the script's own
 
 
@@ -88,18 +91,29 @@ def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
     return _Meta("type", (), {})
 
 
-def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., type], type]:
-    """The attribute gate, the class-creation hook and the ``type`` of one namespace; they share its script-class registry."""
-    table = {id(cls): names for cls, names in sandbox.attr_table.items()}
-    unknown = sandbox.unknown_attrs
-    script: dict[int, type] = {}  # classes this script created
+def _make_gates(
+    sandbox: Sandbox, script: dict[int, type],
+) -> tuple[Callable[..., Any], Callable[..., type], type]:
+    """
+    The attribute gate, the class-creation hook and the ``type`` of one namespace.
+    They share its script-class registry ``script`` (the classes built this run) and the sandbox's defined
+    classes; an object of either kind is "own".
+    """
+    table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
+    modules = {id(value) for clause in sandbox.imports if isinstance(value := resolve_import(clause), ModuleType)}
     base_types = [
         value for name in sandbox.builtins
         if isinstance(value := getattr(builtins, name), type) and value is not type
     ]
 
+    base_type_ids = {id(t) for t in base_types} | {id(object)}
+    defined = {id(record.cls): record.cls for record in sandbox.defined.values()}
+
     def is_script(cls: type) -> bool:
         return script.get(id(cls)) is cls
+
+    def is_own(cls: type) -> bool:
+        return is_script(cls) or defined.get(id(cls)) is cls
 
     def listing(cls: type, name: str) -> tuple[type | None, bool]:
         """The first class along ``cls``'s MRO whose entry lists ``name`` (else ``None``), and
@@ -114,9 +128,38 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
     def hidden(chain: tuple[type, ...], name: str) -> bool:
         """Whether a script object's ``name`` comes from a builtin base that does not list it."""
         cls = definer(chain, name)
-        if cls is None or is_script(cls):  # on no class: an instance attribute, or AttributeError
+        if cls is None or is_own(cls):  # on no class: an instance attribute, or AttributeError
             return False
         return listing(cls, name)[0] is None
+
+    def via_super(proxy: Any, name: str) -> Any:
+        """
+        ``super().name``: resolved along the MRO after the class the ``super`` was made in,
+        by the rules of an ordinary read. The proxy's two classes are read through the type's own
+        descriptors, so no hook runs.
+
+        1. The object's class must be the script's own, else refuse.
+        2. ``found``: the first class after the current one with ``name`` (none: refuse).
+        3. A dunder: ``__init__`` on an own class, ``object`` or an approved builtin class; any
+           other only if listed in ``CLASS_DUNDERS`` and defined by an own class.
+        4. Any other name: an own class's, or one a builtin base's entry lists.
+        """
+        selfclass = _super_self_class(proxy)
+        if not is_own(selfclass):
+            _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
+        chain = _mro(selfclass)
+        found = definer(chain[chain.index(_super_class(proxy)) + 1:], name)
+        if found is None:
+            _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
+        if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
+            ok = (name == "__init__" and (is_own(found) or id(found) in base_type_ids)) or (
+                name in CLASS_DUNDERS and is_own(found)
+            )
+        else:
+            ok = is_own(found) or listing(found, name)[0] is not None
+        if not ok:
+            _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
+        return getattr(proxy, name)
 
     def attr(obj: Any, name: str, write: bool = False) -> Any:
         """
@@ -126,22 +169,27 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
         not read (``x.name += y`` reads it past this gate). Reads: by what
         ``obj`` is, in the numbered order below; anything else is refused.
         """
+        if not write and type(obj) is super:
+            return via_super(obj, name)
         is_class = issubclass(type(obj), type)
         owner = obj if is_class else type(obj)
-        own = is_script(owner)
+        own = is_own(owner)
         dunder = DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) is not None
         what = f"attribute {name!r} on {_class_name(owner)!r}"
         chain = (*_mro(obj), *_mro(type(obj))) if is_class else _mro(owner)
 
         if write:
-            if not own or dunder or hidden(chain, name):
+            # a defined class is the developer's own object: scripts may write its instances, never the class
+            if not own or dunder or hidden(chain, name) or (is_class and defined.get(id(obj)) is obj):
                 _refuse(f"assigning {what}")
             return obj
 
-        # 1. A dunder: a class's name, or one Python takes from a script class
+        # 1. A dunder: a class's name, a class's __init__, or one Python takes from a script class
         if dunder:
             if name == "__name__" and is_class:
                 return _class_name(obj)
+            if name == "__init__" and is_class and (own or id(obj) in base_type_ids):
+                return getattr(obj, name)  # Base.__init__(self, ...): what calling the class would run
             source = definer(chain, name)
             if not own or name in _AUTOMATIC_DUNDERS or source is None or not is_script(source):
                 _refuse(what)
@@ -159,12 +207,21 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
             if listed_by is not None:
                 return getattr(listed_by, name)
 
-        # 4. Any other object: its type's entries along the MRO, else the unknown-type names
+        # 3b. A registered module: its public names, never a module nobody registered
+        if type(obj) is ModuleType and id(obj) in modules:
+            if name.startswith("_"):
+                _refuse(what)
+            value = getattr(obj, name)
+            if type(value) is ModuleType and id(value) not in modules:
+                _refuse(what)
+            return value
+
+        # 4. Any other object: its type's entries along the MRO
         base, has_entry = listing(type(obj), name)
         if base is None:
-            if has_entry or name not in unknown:
-                _refuse(what)
-            base = type(obj)
+            if not has_entry and type(obj).__module__ != "builtins":
+                sandbox._warn_foreign(type(obj))
+            _refuse(what)
         for cls in _mro(base):  # bind from the listed class, never an instance override
             if name in vars(cls):
                 raw = vars(cls)[name]
@@ -175,7 +232,10 @@ def _make_gates(sandbox: Sandbox) -> tuple[Callable[..., Any], Callable[..., typ
 
     def check_bases(name: str, bases: tuple[type, ...]) -> None:
         for base in bases:
-            if not (any(base is t for t in base_types) or is_script(base)):
+            if isinstance(base, type) and issubclass(base, BaseException):
+                _refuse(f"an exception class as a base of class {name!r}")
+            # a defined class with a metaclass would bring that metaclass in implicitly
+            if not (any(base is t for t in base_types) or (is_own(base) and type(base) is type)):
                 _refuse(f"a base of class {name!r}")
 
     def build_class(func: Callable[..., Any], name: str, /, *bases: Any, **kwargs: Any) -> type:
@@ -233,6 +293,7 @@ def build_namespace(
     stdout: io.StringIO,
     stdout_limit: int | None,
     calls: list[Step] | None,
+    script_classes: dict[int, type] | None = None,
 ) -> dict[str, Any]:
     """
     The globals one script runs in: approved builtins and the gates under
@@ -240,7 +301,9 @@ def build_namespace(
     script: an object that cannot be copied is shared, never the containers
     around it) and each tool, callable as it is. ``print`` writes to
     ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
-    ``calls`` collects tool calls, ``None`` for no tracing.
+    ``calls`` collects tool calls, ``None`` for no tracing. ``script_classes``,
+    when given, is the registry the run fills with the classes the script
+    writes (``Sandbox.run`` reads it afterwards); a fresh one otherwise.
     """
 
     def script_print(*args: Any, **kwargs: Any) -> None:
@@ -254,7 +317,7 @@ def build_namespace(
     allowed = {name: getattr(builtins, name) for name in sandbox.builtins}
     if "print" in allowed:
         allowed["print"] = script_print
-    attr, build_class, script_type = _make_gates(sandbox)
+    attr, build_class, script_type = _make_gates(sandbox, {} if script_classes is None else script_classes)
     if "type" in allowed:
         allowed["type"] = script_type
     allowed.update({ATTR_ALIAS: attr, "__build_class__": build_class, "__import__": _guarded_import})
@@ -267,6 +330,10 @@ def build_namespace(
     for name, tool in tools.items():
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
+    for name, record in sandbox.defined.items():  # a plain class: not wrapped, not traced
+        namespace[name] = record.cls
+    for clause in sandbox.imports:  # a plain object: a registered import is not traced either
+        namespace[clause.bound] = resolve_import(clause)
     return namespace
 
 
@@ -332,3 +399,100 @@ def execute_script(
             if frame.f_code.co_filename == _FILENAME:
                 line = number
     return error, line
+
+
+_CONTAINERS = (dict, list, tuple, set, frozenset)
+
+
+def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: Container[int]) -> Iterator[Any]:
+    """
+    Yield each instance, found in ``value``, of a class the script wrote
+    (``script[id(cls)] is cls``). Never runs script code.
+
+    1. A stack walk with a visited set of ids; a scalar is skipped at once.
+    2. An item of a script class is yielded and not looked into.
+    3. A dict, list, tuple, set or frozenset is read through its base type's own
+       iterators (an override never runs): its items, a dict's keys and values.
+    4. A builtin exception is read through its ``args``, ``__cause__`` and
+       ``__context__``.
+    4b. A bound method is read through its receiver (``MethodType``'s descriptor).
+    5. An instance of a defined class (one along its MRO, read through ``type``'s
+       descriptor) is read through its raw instance dictionary,
+       ``object.__getattribute__(item, "__dict__")``, so no attribute hook runs.
+       Nothing else is read: not ``__slots__``, properties or C-level state.
+    """
+    stack: list[Any] = [value]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        cls = type(item)
+        if cls in _SCALAR_TYPES or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if script.get(id(cls)) is cls:
+            yield item
+            continue
+        if cls is MethodType:  # a bound method holds its receiver
+            stack.append(_method_receiver(item))
+            continue
+        if isinstance(item, BaseException):  # a script cannot subclass one: a builtin error holds what it was given
+            stack.extend(BaseException.__getattribute__(item, "args"))
+            stack.extend(
+                linked for linked in (item.__cause__, item.__context__) if linked is not None
+            )
+            continue
+        for base in _CONTAINERS:
+            if isinstance(item, base):
+                if base is dict:
+                    for pair in dict.items(item):
+                        stack.extend(pair)
+                else:
+                    stack.extend(base.__iter__(item))
+                break
+        else:
+            if any(id(c) in defined_ids for c in _mro(cls)):
+                try:
+                    fields = object.__getattribute__(item, "__dict__")
+                except AttributeError:
+                    continue
+                if type(fields) is dict:
+                    stack.extend(dict.values(fields))
+
+
+def scrub_error(error: BaseException, script: Mapping[int, type], defined_ids: Container[int]) -> None:
+    """
+    Make ``error`` safe to print or log: rewrite, in place, every ``args`` entry
+    that is or holds an instance of a script-written class, in ``error``, its
+    ``__cause__`` / ``__context__`` chain and an ``ExceptionGroup``'s members
+    (a visited set ends cycles). No script code runs.
+
+    1. An entry that is itself such an instance: ``<instance of Name>``.
+    2. An entry that holds one: ``<list holding an instance of Name>``.
+    3. Any entry changed: ``error.args`` is set to the new tuple.
+    """
+    stack: list[BaseException] = [error]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        args = BaseException.__getattribute__(current, "args")
+        replaced = []
+        for entry in args:
+            found = next(find_script_instances(entry, script, defined_ids), None)
+            if found is None:
+                replaced.append(entry)
+                continue
+            name = _class_name(type(found))
+            if found is entry:
+                replaced.append(f"<instance of {name}>")
+            else:
+                replaced.append(f"<{type(entry).__name__} holding an instance of {name}>")
+        if any(new is not old for new, old in zip(replaced, args)):
+            current.args = tuple(replaced)
+        stack.extend(
+            linked for linked in (current.__cause__, current.__context__) if linked is not None
+        )
+        if isinstance(current, BaseExceptionGroup):
+            stack.extend(current.exceptions)

@@ -293,13 +293,72 @@ print(result.result)
 The `sandbox` argument takes a list of tools, as above, or a `Sandbox` you build
 yourself. A `Sandbox` holds the tools and the limits on what a script may do:
 `builtin_level` (`"none"` for tools only, `"standard"`, `"file"` which adds
-`open`) and `attr_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
+`open`) and `member_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
 for the methods a script may call on built-in types, and
-`allow(type_, accessors=..., mutators=..., attributes=...)` / `revoke(type_, names)`
-for your own classes (accessors return a value, mutators change the object in
-place, attributes are read without calling). `agent.sandbox` is the agent's own;
+`allow(type_, accept=[...])` / `allow(type_, reject=[...])` / `revoke(type_)`
+for the types a tool or an import hands back: an accept list names exactly what a
+script may use, a reject list allows every public name but those, and a type given
+neither allows every public name (names starting with an underscore never work). A
+built-in type takes an accept list only, which adds names to what `member_level` permits. `agent.sandbox` is the agent's own;
 give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
+
+`allow` is for types the model already knows from training. For a class of your
+own that the model has never seen, register it with `define(MyClass)` on a CodeAct sandbox
+(`Sandbox(..., is_codeact=True)`, or the agent's own `agent.sandbox`): scripts
+build it by name, the model is shown its source exactly as you wrote it, and
+an instance of it, like an instance of a class the script wrote, is used
+freely through its public names (names starting with an underscore, dunders
+and names inherited from a base you did not define as well are not available;
+`undefine(name)` removes one). The sandbox runs none of the class's code and
+vets none of it: what a method does is your responsibility, as with a tool. A
+script cannot subclass an exception class at any level, and a class with its
+own metaclass (a pydantic model, say) can be defined but not subclassed.
+
+A class a script writes may define `__init__`, the operator, comparison, conversion,
+container and context-manager methods, `__str__`, `__repr__`, `__hash__`, `__eq__` and
+`__getitem__`; it may not define `__getattr__`, `__setattr__`, `__getattribute__`,
+`__delattr__`, `__del__`, `__init_subclass__`, the copy and pickle methods, or `__slots__`
+(none has a use inside a run, or each would run script code where no time limit applies).
+The framework itself can call `__str__`, `__repr__`, `__hash__`, `__eq__` and `__getitem__`
+on an instance that survives the run; that cannot happen under `instance_level="forget"`, and
+under `remember` and `retain` the cost is yours. `super()` and `Base.__init__(self, ...)`
+work for script bases, defined bases and the builtin bases a script may subclass; `super()`
+reaches only names an ordinary read of that base would.
+
+On a CodeAct sandbox, `add_import("import math\nfrom datetime import date")` (or an
+`ImportClause(module, target, alias)`, or a list of either) gives a script those names
+without an import statement: they are imported on the host when you register them, and a
+script that writes the same import has it dropped (any other import is reported, with the
+list of what is imported). A registered module's public names work, and a module you did
+not register is never reachable through it (`from os import path` registers `os.path`).
+What an imported function returns follows the normal rules, so open a returned type with
+`allow(date)`. `remove_import(alias)` removes one. An import runs the module's own code with
+your permissions: register only modules you would let a script call. A call into an
+imported function, like a tool call, finishes before the script's time limit is
+checked (`time.sleep(60)` waits the full minute).
+
+A `Sandbox` also vets and runs a CodeAct-style script on its own, with no agent
+(build it with `is_codeact=True`; the flag picks the builtin and attribute
+tables):
+
+```python
+from atomic_agentic.agents import Sandbox
+
+def add(a: float, b: float) -> float:
+    """Return the sum of two numbers."""
+    return a + b
+
+sandbox = Sandbox([add], is_codeact=True)
+print(sandbox.vet("x = add(1, 2)"))              # []: no problems
+namespace, attempt = sandbox.run("x = add(1, 2)")
+print(namespace["x"], attempt.error)             # 3 None
+```
+
+`vet` returns the problems, one `line N: ...` string each. `run` checks the
+script again, so an unvetted script never runs. A failed run does not raise: it
+returns an empty namespace and the error in `attempt.error`. `async_run` is the
+same call for async code.
 
 Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
 builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
@@ -345,7 +404,7 @@ Neither agent needs tools to be useful: allowed Python builtins such as
 planners, a story builder, builtin-only planning, concurrent statements,
 repair rounds), `02_ReActAgent.py` (a build and review loop, incident
 response, math), `03_CodeActAgent.py` (a story script, orchestration with a
-rewrite, a saved class) and `04_cross_turn_chat.py` (a chat with any of the
+rewrite, a defined class, imports, a retained class) and `04_cross_turn_chat.py` (a chat with any of the
 three tool agents). Pick cases by name on the command line; shared pieces live
 in `examples/shared_helpers.py` and `examples/story_agents.py`. Plus
 `examples/MCP_Examples/` for MCP tools.
@@ -388,9 +447,20 @@ print(result.result)
 
 Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
 successful run, the script's data variables are written back to the names the
-conversation already holds or the agent declares (read-only ones excepted). To reuse a class the model
-wrote, hold its name in context and register its attributes with
-`agent.sandbox.allow`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a saved class).
+conversation already holds or the agent declares (read-only ones excepted). A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
+class of your own, register it with `agent.sandbox.define`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a defined class).
+
+`sandbox.instance_level` decides whether an instance of a class the script wrote may leave its run:
+
+| Value | Meaning |
+| --- | --- |
+| `"forget"` (default) | None may: a run that ends with one in any variable (`__result__` included), or in a list, tuple, set or dict inside one, or in the attributes of an instance of a `define`d class, fails with a `ScriptContainmentError` and the model rewrites with plain data. The only value a statement sandbox (`is_codeact=False`) takes |
+| `"remember"` | Saved like any data. The class is not trusted later: a later script that uses the instance's attributes is refused |
+| `"retain"` | Saved, and its class (with the script classes it builds on) becomes a defined class, as if you had called `define`: later scripts use it by name, the model is shown the text of its top-level `class` statement, and `sandbox.undefine(name)` removes it. A class written inside a function or with `type()`, or whose name a tool or another defined class already has, fails the attempt with a message to rewrite. Classes already defined stay when you leave `retain` |
+
+The check looks only through containers, a bound method's receiver, a builtin exception's arguments and a defined-class instance's own `__dict__`; it does not read `__slots__`, properties, a reference a tool keeps elsewhere. Under `remember` and `retain` a saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Whatever the level, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
+
+**Tool arguments are untrusted.** An instance of a script's class (or a `str` subclass) passes a tool's `str` annotation; a tool that needs a real `str` should check `type(x) is str`.
 
 ### Limits
 
@@ -404,7 +474,7 @@ not treat it as a boundary against a hostile author.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
-- A saved class or a returned function keeps access to the tools of its run, also in another agent that
+- A saved instance (`instance_level` `"remember"` or `"retain"`) or a returned function keeps access to the tools of its run, also in another agent that
   receives it through context; those later calls are not counted in that agent's `usage_report`.
 - No family interrupts a tool call that is slow. `PlanActAgent` and `ReActAgent` run no loops of the
   model's own, so only a tool, or a constant the parser folds (`10**10**7`), can make them wait.
@@ -414,7 +484,7 @@ not treat it as a boundary against a hostile author.
   is used: your own `str(result)` or `result.method()`, and the history render of the next turn (a
   `__str__` that loops or raises there hangs or fails that turn).
 - A context object that cannot be deep-copied is shared with the script, not
-  copied (the lists, dicts and sets around it are still copies).
+  copied (the lists, dicts and sets around it are still copies); a script's own variable that cannot be copied is not saved by `CodeActAgent` (`PlanActAgent` and `ReActAgent` still share such an object when they save).
 - With tracing on, tool outputs stay in memory as long as the record does.
 
 ------------------------------------------------------------------------
@@ -464,6 +534,34 @@ A `Graph` takes the same maps by node name, `Graph(..., state_maps={"triple": "v
 An agent does the same through `post_invoke` (with `response_to_post="result"`): the function receives the agent's reply and returns the dict.
 
 ------------------------------------------------------------------------
+
+## Long Conversations: Summaries
+
+An agent that records its turns can keep a long conversation inside a model's window by summarizing it. Give it `summary_instructions` and a `records_window` of at least 2; the agent's own model writes the summary:
+
+```python
+agent = ReActAgent(
+    name="researcher",
+    description="Answers research questions.",
+    llm_engine=engine,
+    tools=[search],
+    records_window=6,  # the history the agent reads, and the span it summarizes
+    summary_instructions=(
+        "Summarize the conversation so far in at most 150 words. Keep the user's "
+        "goal, decisions made, facts and values found, and anything unfinished. "
+        "Reply with the summary only."
+    ),
+)
+```
+
+When the last six turns hold no summary, the next call first asks the model for one (the turns as plain `user:` / `assistant:` text, your instructions as the system message), stores it on that call's record, and shows the history as that summary alone. The following calls show the summary and the records from it on, until the window slides past it and a new summary is written. A summary never summarizes an earlier summary, so memory stays inside the window. Nothing is deleted: every record stays stored, and an earlier answer is still reachable as `task_result_i` (tool agents number it by its position in the window).
+
+- `summary_instructions` is a prompt like any other: a `str` becomes a template (a `{placeholder}` becomes an input of the agent) or pass any invokable. It is fixed when the agent is built. With it set, `records_window` must be an int of at least 2 and `record_enabled` must stay `True`.
+- `read_summaries` (default `True`, changeable) decides whether an agent shows the latest summary in its window. Reading and writing are independent: an agent without `summary_instructions` only reads summaries other agents wrote to the same conversation, and one with `read_summaries=False` still writes them but keeps showing the plain window.
+- `conversation.summary_preview_limit` cuts a summary where it is shown; the stored record keeps the whole text. Keeping a summary short is the job of your instructions.
+- The extra model call is counted in the result's usage, and a failure in it raises with nothing stored.
+
+A runnable version is `examples/Agent_Examples/10_Summaries.py`.
 
 ## Agents Inside Agents
 
@@ -620,6 +718,8 @@ like token usage, step traces, and tool-call accounting) carry timing
 and provenance. `run_id` appears only on agent results. Composites return `GraphResult` (with a node-name
 `trace`) or `RouterResult` (with `route` and `branch`); `Pipeline` returns
 the plain `AtomicResult`.
+
+**Conversation memory that scales.** Agents keep their turns in named conversations, share them, branch them, and (`summary_instructions`) summarize a long one so the model reads a short recap instead of every turn; see [Long Conversations: Summaries](#long-conversations-summaries).
 
 For a full breakdown of breaking changes and a v1→v2 migration guide:
 - [`docs/MIGRATION.md`](docs/MIGRATION.md) — v1→v2 migration guide *(coming soon)*

@@ -51,9 +51,9 @@ def find_non_data(value: Any) -> str | None:
     """
     What keeps ``value`` from being data, as a short phrase; ``None`` if it is data.
 
-    Data is anything but a callable that is not a class, a coroutine, or an
-    iterator or async iterator that is not a collection, also when one sits in a
-    list, tuple, set, frozenset or dict. Attributes of other objects are not
+    Data is anything but a callable, a class, a coroutine, or an iterator or
+    async iterator that is not a collection, also when one sits in a list,
+    tuple, set, frozenset or dict. Attributes of other objects are not
     walked. Containers are read through the base type's own methods, so an
     override never runs.
     """
@@ -64,7 +64,7 @@ def find_non_data(value: Any) -> str | None:
         if type(item) in _SCALAR_TYPES:  # the bulk of any large payload
             continue
         if isinstance(item, type):
-            continue
+            return f"a class ({item.__name__})"
         kind = type(item).__name__
         if callable(item):
             return f"a function or other callable ({kind})"

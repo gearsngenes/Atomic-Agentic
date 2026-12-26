@@ -1,25 +1,33 @@
 """
 Pure functions over one CodeAct script; nothing here executes it.
 
-``vet_script`` accepts a script or reports every problem; ``rewrite_script``
-routes its attribute access through the ``ATTR_ALIAS`` gate and compiles it.
+``check_script`` returns a script's parsed tree and every problem with it;
+``gate_script`` routes its attribute access through the ``ATTR_ALIAS`` gate and
+compiles it. ``Sandbox.vet`` and ``Sandbox.run`` call them.
 ``render_script_failure`` writes a failed run out for the model.
 Four vet checks protect that gate: the node allowlist, framework names (a script
 rebinding the gate would bypass it), the dunders a class may define, and ``match``
 patterns that read attributes (they have nothing to rewrite). Every other check is
-early feedback, deliberately loose, and the run-time gates are the authority.
+early feedback, deliberately loose, and the run-time gates are the authority. A class
+registered with ``Sandbox.define`` counts as a known name and its attribute names as
+known attributes. A registered import (``Sandbox.add_import``) is already done: a matching
+top-level import statement is dropped from the tree, any other import is a problem that lists
+what is available.
 """
 
 from __future__ import annotations
 
 import ast
+import inspect
 import symtable
 import builtins
+import importlib
+import textwrap
 import traceback
 from collections.abc import Iterable, Iterator
 from itertools import groupby
-from types import CodeType
-from typing import TYPE_CHECKING
+from types import CodeType, ModuleType
+from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
 from ..constants.prompts import (
@@ -30,18 +38,32 @@ from ..constants.prompts import (
     SANDBOX_REFUSAL,
 )
 from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
+from ..models.agents.sandbox import ImportClause
 from .script import attr_name_possible
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
     from ..models.agents.script_models import ScriptAttempt
 
-__all__ = ["vet_script", "rewrite_script", "render_script_failure"]
+__all__ = [
+    "check_script",
+    "class_attribute_names",
+    "class_source_text",
+    "gate_script",
+    "imported_names",
+    "render_script_failure",
+    "resolve_import",
+    "type_attribute_names",
+]
 
 _FILENAME = "<script>"
 _FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 # `__import__` and `__build_class__` sit in the script's builtins for the compiled code's own use
 _FRAMEWORK_NAMES = (RESERVED_SCRIPT_NAMES - {SCRIPT_RESULT_NAME}) | {"__import__", "__build_class__"}
+_TOO_DEEP = (
+    "the script is nested too deeply (a very long expression or a very deep "
+    "structure); write it flatter."
+)
 
 
 def _identifier(node: ast.AST) -> str | None:
@@ -135,27 +157,180 @@ def _local_result_lines(source: str) -> list[int]:
     return found
 
 
-def vet_script(
+def class_source_text(cls: type) -> str:
+    """
+    The text the model is shown for a defined class.
+
+    1. The class's own source, dedented, when ``inspect`` can find it.
+    2. Otherwise (a REPL or ``exec`` class, a C extension) a stub: ``class
+       Name:``, its docstring, ``def __init__`` from ``inspect.signature(cls)``
+       (generated dataclass and pydantic constructors included), then one
+       ``def`` line with its docstring for each public function, classmethod
+       or staticmethod in ``vars(cls)``. A signature that cannot be read
+       prints ``(...)``.
+    """
+    try:
+        return textwrap.dedent(inspect.getsource(cls)).rstrip("\n")
+    except (OSError, TypeError):
+        pass
+
+    class _Text(str):
+        """An annotation kept as written (a string annotation prints without quotes)."""
+
+        def __repr__(self) -> str:
+            return str(self)
+
+    def signature(target: object, receiver: bool = False) -> str:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return "(...)"
+        params = [
+            p.replace(annotation=_Text(p.annotation)) if isinstance(p.annotation, str) else p
+            for p in sig.parameters.values()
+        ]
+        if receiver:  # the constructor's signature has no self
+            params.insert(0, inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD))
+        ret = sig.return_annotation
+        return str(sig.replace(parameters=params, return_annotation=_Text(ret) if isinstance(ret, str) else ret))
+
+    def line(name: str, target: object, doc: str | None, receiver: bool = False, indent: str = "    ") -> list[str]:
+        out = [f"{indent}def {name}{signature(target, receiver)}:"]
+        out.append(f'{indent}    """{doc.strip().splitlines()[0]}"""' if doc and doc.strip() else f"{indent}    ...")
+        return out
+
+    lines = [f"class {cls.__name__}:"]
+    if cls.__doc__ and cls.__doc__.strip():
+        lines.append(f'    """{inspect.cleandoc(cls.__doc__)}"""')
+    lines += line("__init__", cls, None, receiver=True)
+    for name, value in vars(cls).items():
+        if name.startswith("_"):
+            continue
+        target = value.__func__ if isinstance(value, (staticmethod, classmethod)) else value
+        if inspect.isfunction(target):
+            lines += line(name, target, target.__doc__)
+    return "\n".join(lines)
+
+
+def class_attribute_names(cls: type, source: str) -> frozenset[str]:
+    """
+    The public attribute names the draft-time check accepts for ``cls``: the
+    names in ``vars(cls)``, its own annotations and every ``x.name = ...``
+    store target found by parsing ``source`` (a stub that does not parse adds
+    none). Names starting with ``_`` are dropped. Only ``cls`` is read, never
+    its bases: a base counts only when it is defined too.
+    """
+    names = set(vars(cls)) | set(inspect.get_annotations(cls))
+    try:
+        names |= {
+            node.attr for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+        }
+    except SyntaxError:
+        pass
+    return frozenset(name for name in names if not name.startswith("_"))
+
+
+def type_attribute_names(cls: type) -> frozenset[str]:
+    """
+    The public names a draft-time check should know on an instance of ``cls``:
+    ``dir(cls)`` names plus, for each class along its MRO outside ``builtins``,
+    that class's own names (``class_attribute_names``: attributes, annotations and
+    ``self.x`` stores in its source). Names starting with ``_`` are dropped.
+    """
+    names = {name for name in dir(cls) if not name.startswith("_")}
+    for base in cls.__mro__:
+        if base.__module__ != "builtins":
+            names |= class_attribute_names(base, class_source_text(base))
+    return frozenset(names)
+
+
+def resolve_import(clause: ImportClause) -> Any:
+    """
+    The object ``clause`` binds, imported on the host.
+
+    1. ``importlib.import_module(clause.module)``; an ``ImportError`` propagates.
+    2. No target: the module.
+    3. A target: ``getattr`` of it, else the submodule ``module.target``; neither is
+       a ``ValueError``.
+    """
+    module = importlib.import_module(clause.module)
+    if clause.target is None:
+        return module
+    try:
+        return getattr(module, clause.target)
+    except AttributeError:
+        pass
+    try:
+        return importlib.import_module(f"{clause.module}.{clause.target}")
+    except ImportError:
+        raise ValueError(f"module {clause.module!r} has no name {clause.target!r}.") from None
+
+
+def imported_names(clause: ImportClause) -> frozenset[str]:
+    """The public names a script may read on what ``clause`` binds: a module's ``dir`` without
+    names starting with ``_``; empty for anything else."""
+    value = resolve_import(clause)
+    if not isinstance(value, ModuleType):
+        return frozenset()
+    return frozenset(name for name in dir(value) if not name.startswith("_"))
+
+
+def _registered_import(node: ast.stmt, sandbox: Sandbox) -> bool:
+    """Whether ``node`` is an import statement whose every alias is registered exactly as written."""
+    if isinstance(node, ast.Import):
+        parts = [(alias.name, None, alias.asname) for alias in node.names]
+    elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+        parts = [(node.module, alias.name, alias.asname) for alias in node.names]
+    else:
+        return False
+    try:
+        clauses = [ImportClause(*part) for part in parts]
+    except ValueError:  # a star import, or a dotted module without `as`
+        return False
+    return all(clause in sandbox.imports for clause in clauses)
+
+
+def check_script(
     source: str,
     sandbox: Sandbox,
     *,
     tool_names: Iterable[str],
     context_names: Iterable[str],
-) -> ast.Module:
+) -> tuple[ast.Module | None, list[str]]:
     """
-    Return the parsed tree of ``source``, or raise ``ValueError``.
+    The parsed tree of ``source`` and every problem with it; no problems means
+    the script is clean.
 
-    A syntax or compile error is reported alone; every other problem is
-    reported together, one ``line N: ...`` each. ``source`` has no code fence.
+    A syntax or compile error, an empty script, or a script nested past the
+    recursion limit is reported alone, with no tree; every other problem is
+    reported together, one ``line N: ...`` each in line order, with the tree
+    (returned even when there are problems). ``source`` has no code fence.
+    Pure; raises nothing for a bad script.
     """
+    try:
+        return _find_problems(source, sandbox, tool_names, context_names)
+    except RecursionError:
+        return None, [_TOO_DEEP]
+
+
+def _find_problems(
+    source: str,
+    sandbox: Sandbox,
+    tool_names: Iterable[str],
+    context_names: Iterable[str],
+) -> tuple[ast.Module | None, list[str]]:
+    """``check_script`` without the recursion guard."""
     # 1. Parse and compile (compile rejects e.g. a top-level return)
     try:
         tree = ast.parse(source)
         compile(source, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
     except SyntaxError as e:
-        raise ValueError(f"line {e.lineno or 1}: {e.msg}") from e
+        return None, [f"line {e.lineno or 1}: {e.msg}"]
+    # 1b. Registered imports are already done: drop them (the other lines keep their numbers)
+    tree.body = [node for node in tree.body if not _registered_import(node, sandbox)]
     if not tree.body:
-        raise ValueError("no code found in the reply; reply with one ```python block.")
+        return None, ["no code found in the reply; reply with one ```python block."]
 
     # 2. What the script defines, anywhere: a definition may sit below its use
     nodes = list(ast.walk(tree))
@@ -164,8 +339,14 @@ def vet_script(
         node.attr for node in nodes
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
-    known_names = defined.union(sandbox.builtins, tool_names, context_names, {"__name__"})
-    known_attrs = defined | assigned_attrs | {"__name__"}  # a class's name is readable
+    known_names = defined.union(
+        sandbox.builtins, tool_names, context_names, sandbox.defined, (c.bound for c in sandbox.imports), {"__name__"},
+    )
+    known_attrs = (  # a class's name is readable
+        defined | assigned_attrs | {"__name__"}
+        | frozenset().union(*(record.attrs for record in sandbox.defined.values()))
+        | frozenset().union(*(imported_names(clause) for clause in sandbox.imports))
+    )
 
     # 3. Check each node
     problems: set[tuple[int, str]] = set()
@@ -174,7 +355,12 @@ def vet_script(
         kind = type(node).__name__
         if kind == "alias":
             continue  # reported through its Import
-        if kind not in CODE_NODES:
+        if kind in ("Import", "ImportFrom") and sandbox.imports:
+            text = (
+                f"this import is {SANDBOX_REFUSAL}. Already imported: "
+                f"{', '.join(sorted(c.bound for c in sandbox.imports))}. Do not write imports."
+            )
+        elif kind not in CODE_NODES:
             text = f"{kind} syntax is not available."
         elif _reads_in_pattern(node):
             text = "dotted-name patterns are not available in match."
@@ -203,10 +389,14 @@ def vet_script(
     for node, name in _class_body_bindings(tree):
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                found = getattr(builtins, base.id, None) if isinstance(base, ast.Name) else None
+                if isinstance(found, type) and issubclass(found, BaseException):
+                    problems.add((node.lineno, f"a base of class {node.name!r} that is an exception class is {SANDBOX_REFUSAL}."))
 
-    if problems:
-        raise ValueError("\n".join(f"line {line}: {text}" for line, text in sorted(problems)))
-    return tree
+    return tree, [f"line {line}: {text}" for line, text in sorted(problems)]
 
 
 class _GateRewriter(ast.NodeTransformer):
@@ -250,11 +440,18 @@ class _GateRewriter(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def rewrite_script(tree: ast.Module) -> CodeType:
-    """Gate and compile a tree ``vet_script`` returned; the tree is changed in place."""
-    _GateRewriter().visit(tree)
-    ast.fix_missing_locations(tree)
-    return compile(tree, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+def gate_script(tree: ast.Module) -> CodeType:
+    """
+    Gate and compile a tree ``check_script`` returned; the tree is changed in
+    place. Unrelated to the agent's rewrite budget (``rewrite_limit``). A tree
+    nested past the recursion limit raises ``ValueError``.
+    """
+    try:
+        _GateRewriter().visit(tree)
+        ast.fix_missing_locations(tree)
+        return compile(tree, _FILENAME, "exec", flags=_FLAGS, dont_inherit=True)
+    except RecursionError:
+        raise ValueError(_TOO_DEEP) from None
 
 
 def _script_traceback(attempt: ScriptAttempt) -> str:

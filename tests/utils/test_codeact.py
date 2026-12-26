@@ -1,4 +1,4 @@
-"""``utils/codeact.py``: the static vet, the AST rewrite and the failed-run view."""
+"""``utils/codeact.py``: the static check, the AST gate and the failed-run view."""
 
 from __future__ import annotations
 
@@ -10,12 +10,28 @@ import pytest
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
-from atomic_agentic.utils.codeact import render_script_failure, rewrite_script, vet_script
+from atomic_agentic.utils.codeact import (
+    check_script,
+    class_attribute_names,
+    class_source_text,
+    gate_script,
+    render_script_failure,
+    type_attribute_names,
+)
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
 
 
+class _BadStr(Exception):
+    def __str__(self) -> str:
+        raise Exception()
+
+
 def vet(source: str, *, tools=(), context=()) -> ast.Module:
-    return vet_script(source, Sandbox(is_codeact=True), tool_names=tools, context_names=context)
+    """The tree of a clean script; any problem raises ``ValueError`` (the problems joined by newlines)."""
+    tree, issues = check_script(source, Sandbox(is_codeact=True), tool_names=tools, context_names=context)
+    if issues:
+        raise ValueError("\n".join(issues))
+    return tree
 
 
 def failed_attempt(source: str, *, timeout: float | None = 2, limit: int | None = 2000) -> ScriptAttempt:
@@ -24,7 +40,7 @@ def failed_attempt(source: str, *, timeout: float | None = 2, limit: int | None 
     namespace = build_namespace(
         Sandbox(is_codeact=True), tools={}, context={}, stdout=out, stdout_limit=limit, calls=None,
     )
-    error, line = execute_script(rewrite_script(vet(source)), namespace, timeout)
+    error, line = execute_script(gate_script(vet(source)), namespace, timeout)
     assert error is not None
     return ScriptAttempt(source, (), out.getvalue(), error, line)
 
@@ -74,6 +90,110 @@ class TestVetRejects:
 
         lines = str(caught.value).splitlines()
         assert [line.split(":")[0] for line in lines] == ["line 1", "line 2", "line 3"]
+
+
+class TestCheckScript:
+    def check(self, source: str, **kwargs):
+        return check_script(source, Sandbox(is_codeact=True), tool_names=(), context_names=(), **kwargs)
+
+    def test_a_clean_script_returns_its_tree_and_no_issues(self) -> None:
+        tree, issues = self.check("x = 1")
+
+        assert isinstance(tree, ast.Module)
+        assert issues == []
+
+    def test_problems_come_back_with_the_tree_in_line_order(self) -> None:
+        tree, issues = self.check("y = open\nimport os\nx = nope")
+
+        assert isinstance(tree, ast.Module)
+        assert [issue.split(":")[0] for issue in issues] == ["line 1", "line 2", "line 3"]
+
+    def test_a_syntax_error_has_no_tree_and_one_issue(self) -> None:
+        tree, issues = self.check("x = (")
+
+        assert tree is None
+        assert len(issues) == 1 and issues[0].startswith("line 1")
+
+    def test_an_empty_script_has_no_tree_and_one_issue(self) -> None:
+        tree, issues = self.check("")
+
+        assert tree is None
+        assert issues == ["no code found in the reply; reply with one ```python block."]
+
+    def test_a_script_nested_past_the_recursion_limit_is_one_issue(self) -> None:
+        tree, issues = self.check("x = " + "+".join(["1"] * 1500))
+
+        assert tree is None
+        assert issues and "nested too deeply" in issues[0]
+
+    def test_gating_a_tree_nested_past_the_recursion_limit_raises_value_error(self) -> None:
+        tree = ast.parse("x = " + "+".join(["1"] * 800))
+
+        with pytest.raises(ValueError, match="nested too deeply"):
+            gate_script(tree)
+
+
+class Stock:
+    """Counts items."""
+
+    count: int
+    label = "stock"
+
+    def __init__(self, count):
+        self.count = count
+        self.note = "n"
+
+    def restock(self, n):
+        """Add n."""
+        self.count += n
+
+
+class TestDefinedClassHelpers:
+    def box(self) -> Sandbox:
+        box = Sandbox(is_codeact=True)
+        box.define(Stock)
+        return box
+
+    def test_defined_names_and_attributes_are_known(self) -> None:
+        _, issues = check_script(
+            "s = Stock(1)\ns.restock(2)\nx = (s.count, s.note, s.label)",
+            self.box(), tool_names=(), context_names=(),
+        )
+
+        assert issues == []
+
+    def test_an_attribute_no_defined_class_has_is_still_refused(self) -> None:
+        _, issues = check_script("x = Stock(1).nope", self.box(), tool_names=(), context_names=())
+
+        assert issues == ["line 1: attribute 'nope' is not in the currently available sandbox, try a different strategy."]
+
+    def test_an_exception_base_is_reported_with_its_line(self) -> None:
+        _, issues = check_script(
+            "x = 1\nclass E(ValueError):\n    pass", Sandbox(is_codeact=True), tool_names=(), context_names=(),
+        )
+
+        assert issues == ["line 2: a base of class 'E' that is an exception class is not in the currently available sandbox, try a different strategy."]
+
+    def test_attribute_names_come_from_vars_annotations_and_self_stores(self) -> None:
+        names = class_attribute_names(Stock, class_source_text(Stock))
+
+        assert names == {"count", "label", "note", "restock"}
+
+    def test_source_text_is_the_source_as_written(self) -> None:
+        import inspect
+
+        assert class_source_text(Stock) == inspect.getsource(Stock).rstrip("\n")
+        assert class_source_text(Stock).startswith("class Stock:\n    \"\"\"Counts items.\"\"\"")
+
+    def test_a_class_with_no_source_gets_a_stub(self) -> None:
+        namespace: dict = {}
+        exec("class Dyn:\n    \"\"\"Dynamic.\"\"\"\n    def go(self, x: int) -> int:\n        \"\"\"Goes.\"\"\"\n        return x\n", namespace)
+
+        text = class_source_text(namespace["Dyn"])
+
+        assert text.splitlines()[0] == "class Dyn:" and '"""Dynamic."""' in text
+        assert "def __init__(self):" in text and "def go(self, x: int) -> int:" in text and '"""Goes."""' in text
+        assert class_attribute_names(namespace["Dyn"], text) == {"go"}
 
 
 class TestVetClassDunders:
@@ -168,7 +288,7 @@ class TestRewrite:
         source = "class A:\n    pass\na = A()\na.x = 1\na.x += 1\ny = a.x\ndel a.x"
         tree = vet(source)
 
-        rewrite_script(tree)
+        gate_script(tree)
 
         attributes = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
         assert attributes  # writes and deletes keep their statement
@@ -179,7 +299,7 @@ class TestRewrite:
     def test_private_names_are_mangled_in_the_gate_call(self) -> None:
         tree = vet("class A:\n    def f(self):\n        return self.__x\n    __x = 1")
 
-        rewrite_script(tree)
+        gate_script(tree)
 
         strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
         assert "_A__x" in strings
@@ -187,7 +307,7 @@ class TestRewrite:
     def test_a_bare_except_cannot_catch_the_timeout(self) -> None:
         tree = vet("try:\n    pass\nexcept:\n    pass")
 
-        rewrite_script(tree)
+        gate_script(tree)
 
         assert tree.body[0].handlers[0].type.id == "Exception"
 
@@ -231,11 +351,58 @@ class TestRenderScriptFailure:
         assert len(text.splitlines()) < 30
 
     def test_a_failing_str_does_not_break_the_view(self) -> None:
-        source = "class E(Exception):\n    def __str__(self):\n        raise Exception()\nraise E()"
+        try:
+            raise _BadStr()
+        except _BadStr as error:
+            attempt = ScriptAttempt("raise E()", (), "", error, 1)
 
-        assert "E: <its message could not be read>" in render_script_failure(failed_attempt(source), 2000)
+        assert "_BadStr: <its message could not be read>" in render_script_failure(attempt, 2000)
 
     def test_the_timeout_reads_as_an_error(self) -> None:
         attempt = failed_attempt("while True:\n    pass", timeout=0.2)
 
         assert "ScriptTimeoutError: the script ran past its 0.2 second limit" in render_script_failure(attempt, 2000)
+
+class TestTypeAttributeNames:
+    def test_a_plain_class_gives_class_names_annotations_and_stores(self) -> None:
+        class Plain:
+            kind = 1
+            size: int
+
+            def __init__(self) -> None:
+                self.stored = 2
+
+            def go(self) -> None:
+                pass
+
+        assert {"kind", "size", "stored", "go"} <= type_attribute_names(Plain)
+        assert not any(name.startswith("_") for name in type_attribute_names(Plain))
+
+    def test_names_a_base_gives_are_included_and_a_builtin_base_adds_its_public_names(self) -> None:
+        class Base:
+            from_base = 1
+
+        class Child(Base, dict):
+            own = 2
+
+        names = type_attribute_names(Child)
+
+        assert {"from_base", "own", "get", "items"} <= names
+
+    def test_a_dataclass_gives_its_fields(self) -> None:
+        import dataclasses
+
+        @dataclasses.dataclass
+        class Row:
+            label: str
+            count: int = 0
+
+        assert {"label", "count"} <= type_attribute_names(Row)
+
+    def test_a_pydantic_model_gives_its_fields_and_inherited_methods(self) -> None:
+        pydantic = pytest.importorskip("pydantic")
+
+        class Item(pydantic.BaseModel):
+            name: str
+
+        assert {"name", "model_dump"} <= type_attribute_names(Item)

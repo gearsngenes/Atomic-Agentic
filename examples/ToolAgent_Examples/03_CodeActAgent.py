@@ -33,9 +33,17 @@ orchestration  A library's late-fee report. One tool lists overdue loans, one gi
                and ``exchange_rate`` returns text, not a number. A first script
                often trips on one of them and the rewrite fixes it. Prints every
                script that ran.
-class          A class the model writes in one turn and reuses in a later one.
-               You choose which attributes a later script may use with
-               ``sandbox.allow``.
+class          A class you write in Python (``LateFees``) and give the sandbox with
+               ``sandbox.define``. The model is shown its source, builds it by name
+               and uses its methods in one script.
+imports        Date arithmetic with the standard library. ``sandbox.add_import`` hands
+               the script ``date`` and ``timedelta`` without an import statement, and
+               ``sandbox.allow`` opens the methods and attributes of the values they
+               produce. Prints the sandbox's text, which lists what is imported.
+retain         ``instance_level="retain"``: one invoke has the script write a class
+               and save an instance of it; the class then becomes a defined class
+               (the printed sandbox lists it) and a second invoke uses the instance's
+               methods. Under the default ``forget`` the first run would fail.
 """
 import logging
 import sys
@@ -43,7 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from atomic_agentic.agents import CodeActAgent
+from atomic_agentic.agents import CodeActAgent, Sandbox
 
 from shared_engine import llm_engine
 from shared_helpers import run_cases
@@ -141,41 +149,95 @@ def orchestration() -> None:
 # ---------------------------------------------------------------------- #
 # class
 # ---------------------------------------------------------------------- #
-def saved_class() -> None:
+class LateFees:
+    """What one member owes for overdue books."""
+
+    def __init__(self, member: str) -> None:
+        self.member = member
+        self.loans: list[tuple[str, int]] = []
+
+    def add(self, isbn: str, days_late: int) -> None:
+        """Record one overdue book."""
+        self.loans.append((isbn, days_late))
+
+    def total(self) -> float:
+        """What is owed in USD, from each book's daily fee."""
+        return sum(fee_per_day(isbn) * days for isbn, days in self.loans)
+
+
+def defined_class() -> None:
+    sandbox = Sandbox([list_loans, fee_per_day], is_codeact=True)
+    sandbox.define(LateFees)
     agent = CodeActAgent(
         name="Library_Builder",
-        description="Writes and reuses small classes for the library.",
+        description="Totals late fees with the library's LateFees class.",
         llm_engine=llm_engine,
-        sandbox=[fee_per_day],
+        sandbox=sandbox,
         rewrite_limit=2,
     )
-    conversation = agent.get_conversation()
-    # The context holds the name first, so the class the script defines is kept.
-    conversation.remember("LateFees", None, "The library's late-fee class, once written.")
+    print(sandbox.render())
+
+    result = agent.invoke({"prompt": (
+        "Using the LateFees class, work out what Bo owes for 978-2 (4 days late) and 978-3 (10 days late)."
+    )})
+    show_attempts(agent, result)
+    print(f"\nRESULT: {result.result}")
+
+
+# ---------------------------------------------------------------------- #
+# imports
+# ---------------------------------------------------------------------- #
+def imports() -> None:
+    sandbox = Sandbox([list_loans], is_codeact=True)
+    sandbox.add_import("from datetime import date, timedelta")
+    sandbox.allow(date)  # a date's methods and attributes
+    sandbox.allow(timedelta)
+    agent = CodeActAgent(
+        name="Library_Calendar",
+        description="Answers calendar questions about the library's overdue loans.",
+        llm_engine=llm_engine,
+        sandbox=sandbox,
+        rewrite_limit=2,
+    )
+    print(sandbox.render())
+
+    result = agent.invoke({"prompt": (
+        "Today is 2026-12-24. Each overdue loan's days_late counts back from today. "
+        "For each member, give the ISO date their oldest overdue book was due."
+    )})
+    show_attempts(agent, result)
+    print(f"\nRESULT: {result.result}")
+
+
+# ---------------------------------------------------------------------- #
+# retain
+# ---------------------------------------------------------------------- #
+def retained() -> None:
+    sandbox = Sandbox([list_loans], is_codeact=True, instance_level="retain")
+    agent = CodeActAgent(
+        name="Library_Keeper",
+        description="Keeps a small tally object between turns.",
+        llm_engine=llm_engine,
+        sandbox=sandbox,
+        rewrite_limit=2,
+    )
 
     first = agent.invoke({"prompt": (
-        "Define a class named LateFees at top level. LateFees(member) starts with no loans; "
-        "add(isbn, days_late) records one overdue book; total() returns what is owed in USD, using "
-        "the tool for the daily fee. Then try it on book 978-1, 3 days late, and answer with that total."
+        "Write a class Tally with an add(amount) method and a total() method, make an instance in a "
+        "variable called tally, add 5 and 7 to it, and return its total()."
     )})
-    print("TURN 1")
     show_attempts(agent, first)
-    print(f"\nTURN 1 RESULT: {first.result}")
+    print(f"\nFIRST: {first.result}  defined: {sorted(sandbox.defined)}")
 
-    saved = conversation.context["LateFees"].value
-    if not isinstance(saved, type):
-        sys.exit("Turn 1 did not save a LateFees class, so there is nothing to reuse; run the case again.")
-    # You choose which attributes a later script may use.
-    agent.sandbox.allow(saved, mutators=["add"], accessors=["total"])
-    conversation.describe("LateFees", "Late-fee class: LateFees(member), then add(isbn, days_late) for each book, then total().")
-
-    second = agent.invoke({"prompt": "Using the saved LateFees class, work out what Bo owes for 978-2 (4 days late) and 978-3 (10 days late)."})
-    print("\nTURN 2")
+    second = agent.invoke({"prompt": "Add 10 to the variable tally and return its total()."})
     show_attempts(agent, second)
-    print(f"\nTURN 2 RESULT: {second.result}")
+    print(f"\nSECOND: {second.result}")
 
 
-CASES = {"story": story, "orchestration": orchestration, "class": saved_class}
+CASES = {
+    "story": story, "orchestration": orchestration, "class": defined_class, "imports": imports,
+    "retain": retained,
+}
 
 if __name__ == "__main__":
     run_cases(CASES, "story")

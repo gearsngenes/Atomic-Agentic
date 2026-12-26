@@ -166,6 +166,11 @@ class AgentRecord:
         commits append to it in place. Never reassigned after construction;
         expected to always start empty (a record cannot have children before
         it exists).
+
+    summary:
+        A summary of the turns before this record, written by the call that
+        produced it, or ``None``. An agent that reads summaries shows it in
+        place of every turn before this record.
     """
 
     user_prompt: str
@@ -176,8 +181,11 @@ class AgentRecord:
     llm_records: tuple[LLMRecord, ...] = ()
     prev: AgentRecord | None = None
     children: list["AgentRecord"] = field(default_factory=list, hash=False, compare=False)
+    summary: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.summary is not None and (not isinstance(self.summary, str) or not self.summary.strip()):
+            raise ValueError("AgentRecord.summary must be a non-empty str or None.")
         if not isinstance(self.user_prompt, str):
             raise TypeError(
                 f"AgentRecord.user_prompt must be a str, "
@@ -203,6 +211,7 @@ class AgentRecord:
             "llm_records": [r.to_dict() for r in self.llm_records],
             "prev_run_id": self.prev.run_id if self.prev is not None else None,
             "child_ids": [c.run_id for c in self.children],
+            "summary": self.summary,
         }
 
 

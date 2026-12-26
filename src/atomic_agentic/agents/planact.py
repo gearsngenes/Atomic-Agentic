@@ -137,6 +137,8 @@ class PlanActAgent(ToolStatementAgent):
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
         record_enabled: bool = True,
         records_window: Optional[int] = None,
+        read_summaries: bool = True,
+        summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
         *,
         tool_calls_limit: Optional[int] = None,
         regeneration_limit: int = 5,
@@ -168,6 +170,8 @@ class PlanActAgent(ToolStatementAgent):
             context_map=context_map,
             response_to_post=response_to_post,
             records_window=records_window,
+            read_summaries=read_summaries,
+            summary_instructions=summary_instructions,
             sandbox=sandbox,
             instructions=instructions,
         )

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from types import CodeType
 from typing import Any, Optional
 
 from .script_models import ScriptAttempt
@@ -119,6 +118,12 @@ class AgentTask:
         Identity shared by the result and the record built from this task.
         ``None`` when the agent does not record (``record_enabled`` False).
         Set by ``create_task``.
+
+    summary : str | None
+        The summary standing in for earlier turns this call: the latest one
+        read from the window (``create_task``, when the agent reads summaries)
+        or one generated this call (``Agent.summarize``), else ``None``.
+        ``turns`` is never trimmed.
     """
     turns: list[AgentRecord]
     inputs: dict[str, Any]
@@ -134,6 +139,7 @@ class AgentTask:
     context: dict[str, ContextVariable] = field(default_factory=dict)
     context_map: dict[Any, str] = field(default_factory=dict)
     run_id: str | None = None
+    summary: str | None = None
     thinking_complete: bool = True
     instructions: str = ""
 
@@ -275,14 +281,10 @@ class CodeActTask(ToolAgentTask):
         The accepted draft staged for ``act``; ``""`` when none is staged.
         ``think`` sets it, ``act`` clears it.
 
-    code : CodeType | None
-        That draft rewritten and compiled; set and cleared with ``script``.
-
     attempts : list[ScriptAttempt]
         Every script run this invoke, failed ones included; ``act`` appends.
     """
     script: str = ""
-    code: Optional[CodeType] = None
     attempts: list[ScriptAttempt] = field(default_factory=list)
 
     @property

@@ -4,7 +4,23 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.utils.core import best_effort_copy, check_text, check_text_list
+from atomic_agentic.utils.core import best_effort_copy, check_text, check_text_list, find_non_data
+
+
+class TestFindNonData:
+    class Thing:
+        pass
+
+    @pytest.mark.parametrize("value", [int, Thing, [1, Thing], {"k": (Thing,)}, {Thing}])
+    def test_a_class_is_not_data_alone_or_inside_a_container(self, value: Any) -> None:
+        assert "a class" in find_non_data(value)
+
+    @pytest.mark.parametrize("value", [1, "a", None, [1, {"k": (2, 3)}], Thing(), range(3)])
+    def test_plain_values_are_data(self, value: Any) -> None:
+        assert find_non_data(value) is None
+
+    def test_a_function_is_still_not_data(self) -> None:
+        assert "callable" in find_non_data(len)
 
 
 class TestCheckText:

@@ -241,11 +241,17 @@ class TestContextVariableDataOnly:
         finally:
             coroutine.close()
 
-    @pytest.mark.parametrize(
-        "value", [int, _Holder, type(1), range(3), {1: 2}.items(), _Holder(), "text", None]
-    )
-    def test_classes_and_plain_values_are_accepted(self, value: Any) -> None:
+    @pytest.mark.parametrize("value", [range(3), {1: 2}.items(), _Holder(), "text", None])
+    def test_plain_values_are_accepted(self, value: Any) -> None:
         assert ContextVariable(name="x", value=value).value is value
+
+    @pytest.mark.parametrize("value", [int, _Holder, type(1), [1, _Holder], {"k": (_Holder,)}])
+    def test_a_class_is_not_data_alone_or_inside_a_container(self, value: Any) -> None:
+        with pytest.raises(TypeError, match="a class"):
+            ContextVariable(name="x", value=value)
+
+    def test_a_working_variable_still_holds_a_class(self) -> None:
+        assert WorkingVariable(name="x", value=int).value is int
 
     def test_a_self_containing_list_ends(self) -> None:
         value: list[Any] = [1]
@@ -453,6 +459,7 @@ class TestAgentRecord:
             "llm_records": [],
             "prev_run_id": None,
             "child_ids": [],
+            "summary": None,
         }
 
     def test_to_dict_includes_inputs_field(self) -> None:
@@ -822,6 +829,7 @@ class TestThinkingAgentRecord:
             "llm_records": [],
             "prev_run_id": None,
             "child_ids": [],
+            "summary": None,
             "thoughts": ["a thought", {"k": "v"}, 3],
         }
 
@@ -878,3 +886,23 @@ class TestPlanActAgentRecord:
         assert d["failed_statements"][0]["steps"][0]["error"] == repr(ValueError("boom"))
         assert d["repair_rounds_used"] == 1
         assert "dispatch_breakdown" not in dir(record)
+
+
+class TestRecordSummary:
+    def test_a_record_has_no_summary_by_default_and_to_dict_carries_it(self) -> None:
+        record = AgentRecord(user_prompt="p", generated_response="r", run_id="a")
+        assert record.summary is None and record.to_dict()["summary"] is None
+
+        kept = AgentRecord(user_prompt="p", generated_response="r", run_id="b", summary="so far")
+        assert kept.to_dict()["summary"] == "so far"
+
+    @pytest.mark.parametrize("value", ["", "  ", 5])
+    def test_a_summary_is_a_non_empty_str_or_none(self, value: object) -> None:
+        with pytest.raises(ValueError):
+            AgentRecord(user_prompt="p", generated_response="r", run_id="a", summary=value)  # type: ignore[arg-type]
+
+    def test_a_subclass_record_takes_the_field_too(self) -> None:
+        from atomic_agentic.models.agents.records import ToolAgentRecord
+
+        record = ToolAgentRecord(user_prompt="p", generated_response="r", run_id="a", summary="s")
+        assert record.summary == "s"
