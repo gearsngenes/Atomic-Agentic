@@ -727,7 +727,7 @@ EARLIER_WORK_FRAME_NAME = "EARLIER WORK"
 SUMMARY_REQUEST = "Recap the earlier work."
 """The fixed user message that opens a history led by a summary (the summary is the assistant's reply)."""
 
-SUMMARY_FRAME_NAME = "SUMMARY OF EARLIER TURNS"
+SUMMARY_FRAME_NAME = "SUMMARY OF EARLIER WORK"
 """The frame name around a summary in the history (``frame_content`` elides forged markers)."""
 
 __all__ = [

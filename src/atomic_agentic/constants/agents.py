@@ -45,7 +45,7 @@ FRAME_SUBJECTS: tuple[str, ...] = (
     "SELF-ASK INSTRUCTIONS",
     "USER-DEFINED INSTRUCTIONS",
     "USER-DEFINED THINKING INSTRUCTIONS",
-    "SUMMARY OF EARLIER TURNS",
+    "SUMMARY OF EARLIER WORK",
     "EARLIER WORK",
 )
 """Subjects of the ``==== SUBJECT [START] ====`` / ``[END]`` frames built by

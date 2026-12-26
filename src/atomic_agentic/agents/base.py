@@ -172,6 +172,13 @@ class Agent(AtomicInvokable, ABC):
     the history (kept), and its summary stands in for every turn before it.
     ``False`` renders the plain window.
 
+    ``summary_instructions`` (default ``None``) makes the agent write summaries:
+    a slot (a ``str`` becomes a template; its parameters join the signature)
+    fixed at construction. When the window is full and holds no summary, the
+    agent's own engine summarizes it under those instructions and the reply is
+    stored on the call's record. While it is set, ``records_window`` must be an
+    int >= 2 and ``record_enabled`` must stay ``True``.
+
     Conversation storage
     --------------------
     History is stored per-conversation in ``self._conversations: dict[str,
@@ -855,6 +862,7 @@ class Agent(AtomicInvokable, ABC):
                     f"{self.full_name}: summary instructions ({source.name!r}) returned "
                     f"{type(text).__name__}; they must render to a str."
                 )
+            # the base render_turn on purpose: a ToolAgent's would add task_result labels
             rounds = "\n---\n".join(
                 "\n".join(
                     f"{m['role']}: {m['content']}"
