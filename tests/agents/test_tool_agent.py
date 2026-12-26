@@ -1428,3 +1428,22 @@ class TestRegistrationKeyIsToolName:
 
         cls = getattr(agents, agent_cls)
         assert inspect.signature(cls.__init__).parameters["record_enabled"].default is True
+
+
+class TestSummaryLabels:
+    def test_every_window_turn_is_seeded_and_labels_use_window_positions(self) -> None:
+        from dataclasses import replace
+
+        agent = make_stub_tool_agent()
+        _commit(agent, "a", "b", "c")
+        conv = agent.get_conversation()
+        conv.records[1] = replace(conv.records[1], summary="gist")
+        task = _new_task(agent)
+        agent.summarize(task)
+
+        assert {"task_result_0", "task_result_1", "task_result_2"} <= set(task.context)
+        history = [m["content"] for m in task.historic_messages]
+        assert history[0] == "Recap the earlier work."
+        assert any(c.startswith("task_result_1: str = ") for c in history)
+        assert any(c.startswith("task_result_2: str = ") for c in history)
+        assert not any(c.startswith("task_result_0: ") for c in history)

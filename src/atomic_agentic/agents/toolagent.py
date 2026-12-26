@@ -150,6 +150,7 @@ class ToolAgent(Agent, ABC):
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         read_summaries: bool = True,
+        summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
         *,
         regeneration_limit: int = 5,
         trace_tool_calls: bool = True,
@@ -212,6 +213,7 @@ class ToolAgent(Agent, ABC):
             response_to_post=response_to_post,
             records_window=records_window,
             read_summaries=read_summaries,
+            summary_instructions=summary_instructions,
         )
 
         self.sandbox = sandbox if isinstance(sandbox, Sandbox) else Sandbox(sandbox, is_codeact=self._IS_CODEACT)

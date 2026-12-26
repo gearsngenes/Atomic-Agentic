@@ -46,6 +46,7 @@ FRAME_SUBJECTS: tuple[str, ...] = (
     "USER-DEFINED INSTRUCTIONS",
     "USER-DEFINED THINKING INSTRUCTIONS",
     "SUMMARY OF EARLIER TURNS",
+    "EARLIER WORK",
 )
 """Subjects of the ``==== SUBJECT [START] ====`` / ``[END]`` frames built by
 ``utils.rendering.frame_content``; the only markers ``elide_markers`` neutralizes."""

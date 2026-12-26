@@ -60,9 +60,9 @@ class Conversation:
         reserved and rejected at construction, ``remember`` and
         ``remember_many``; ``commit`` creates the absent names its caller
         passes.
-    response_preview_limit, prompt_preview_limit, context_preview_limit:
-        Character budgets applied when history responses, history prompts and
-        context-variable values are rendered into a prompt. ``None`` is
+    response_preview_limit, prompt_preview_limit, context_preview_limit, summary_preview_limit:
+        Character budgets applied when history responses, history prompts,
+        context-variable values and a history summary are rendered into a prompt. ``None`` is
         unlimited, ``0`` hides the text, a positive ``int`` truncates. Owned
         by the conversation (not the agent), copied by ``slice``, and
         validated on every assignment, including construction (``None`` or an
@@ -81,6 +81,7 @@ class Conversation:
     response_preview_limit: int | None = None
     prompt_preview_limit: int | None = None
     context_preview_limit: int | None = None
+    summary_preview_limit: int | None = None
     render_mode: str = "s"
     _lock: Any = field(
         default_factory=threading.RLock, init=False, repr=False, compare=False
@@ -265,6 +266,7 @@ class Conversation:
                 response_preview_limit=self.response_preview_limit,
                 prompt_preview_limit=self.prompt_preview_limit,
                 context_preview_limit=self.context_preview_limit,
+                summary_preview_limit=self.summary_preview_limit,
                 render_mode=self.render_mode,
             )
 

@@ -326,7 +326,7 @@ class TestNameNormalization:
 
 
 class TestPreviewLimits:
-    LIMITS = ("response_preview_limit", "prompt_preview_limit", "context_preview_limit")
+    LIMITS = ("response_preview_limit", "prompt_preview_limit", "context_preview_limit", "summary_preview_limit")
 
     def test_default_to_none(self) -> None:
         conv = Conversation()
@@ -719,3 +719,10 @@ class TestCommit:
             t.join()
 
         assert all(conv.context[f"k{t}"].value == 25 for t in range(8))
+
+
+class TestSummaryPreviewLimitSlice:
+    def test_slice_copies_the_summary_limit(self) -> None:
+        conv = Conversation(summary_preview_limit=9)
+
+        assert conv.slice(0, 0).summary_preview_limit == 9

@@ -535,6 +535,32 @@ An agent does the same through `post_invoke` (with `response_to_post="result"`):
 
 ------------------------------------------------------------------------
 
+## Long Conversations: Summaries
+
+An agent that records its turns can keep a long conversation inside a model's window by summarizing it. Give it `summary_instructions` and a `records_window` of at least 2; the agent's own model writes the summary:
+
+```python
+agent = ReActAgent(
+    name="researcher",
+    description="Answers research questions.",
+    llm_engine=engine,
+    tools=[search],
+    records_window=6,  # the history the agent reads, and the span it summarizes
+    summary_instructions=(
+        "Summarize the conversation so far in at most 150 words. Keep the user's "
+        "goal, decisions made, facts and values found, and anything unfinished. "
+        "Reply with the summary only."
+    ),
+)
+```
+
+When the last six turns hold no summary, the next call first asks the model for one (the turns as plain `user:` / `assistant:` text, your instructions as the system message), stores it on that call's record, and shows the history as that summary alone. The following calls show the summary and the records from it on, until the window slides past it and a new summary is written. A summary never summarizes an earlier summary, so memory stays inside the window. Nothing is deleted: every record stays stored, and an earlier answer is still reachable as `task_result_i` (tool agents number it by its position in the window).
+
+- `summary_instructions` is a prompt like any other: a `str` becomes a template (a `{placeholder}` becomes an input of the agent) or pass any invokable. It is fixed when the agent is built. With it set, `records_window` must be an int of at least 2 and `record_enabled` must stay `True`.
+- `read_summaries` (default `True`, changeable) decides whether an agent shows the latest summary in its window. Reading and writing are independent: an agent without `summary_instructions` only reads summaries other agents wrote to the same conversation, and one with `read_summaries=False` still writes them but keeps showing the plain window.
+- `conversation.summary_preview_limit` cuts a summary where it is shown; the stored record keeps the whole text. Keeping a summary short is the job of your instructions.
+- The extra model call is counted in the result's usage, and a failure in it raises with nothing stored.
+
 ## Agents Inside Agents
 
 `instructions`, `thinking_instructions`, `pre_invoke` and `post_invoke` each accept a string (a prompt template), a callable, or any `AtomicInvokable`, agents included. An agent used this way is invoked once per call of the outer agent, and its parameters join the outer agent's signature. There is no cycle guard, so avoid an agent that (directly or not) uses itself.

@@ -120,9 +120,10 @@ class AgentTask:
         Set by ``create_task``.
 
     summary : str | None
-        The summary standing in for the turns ``create_task`` dropped from
-        ``turns`` (an earlier record's ``summary``), or ``None``. Only
-        ``create_task`` sets it; ``Agent.summarize`` renders it ahead of the turns.
+        The summary standing in for earlier turns this call: the latest one
+        read from the window (``create_task``, when the agent reads summaries)
+        or one generated this call (``Agent.summarize``), else ``None``.
+        ``turns`` is never trimmed.
     """
     turns: list[AgentRecord]
     inputs: dict[str, Any]

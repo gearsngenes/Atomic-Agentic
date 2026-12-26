@@ -297,6 +297,8 @@ def make_agent(
     agent_cls: type[_EchoAgent] = _EchoAgent,
     name: str = "writer_agent",
     sources: Any = (),
+    summary_instructions: Any = None,
+    read_summaries: bool = True,
 ) -> _EchoAgent:
     # Default binding "result" matches the first parameter of the default
     # post (package_response) and most helper posts below; it applies only
@@ -324,6 +326,8 @@ def make_agent(
         response_to_post=response_to_post,
         context_map=context_map,
         sources=sources,
+        summary_instructions=summary_instructions,
+        read_summaries=read_summaries,
     )
 
 
@@ -4007,7 +4011,7 @@ class TestConstructorRule:
             "name", "description", "llm_engine",
             "pre_invoke", "post_invoke",
             "context_map", "response_to_post",
-            "record_enabled", "records_window", "read_summaries",
+            "record_enabled", "records_window", "read_summaries", "summary_instructions",
         ]
         assert all(
             p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
@@ -4111,7 +4115,7 @@ class TestSummaryReading:
         task = _task_for(_agent_with(records))
 
         assert task.summary == "first two"
-        assert [r.run_id for r in task.turns] == ["r3", "r4"]
+        assert [r.run_id for r in task.turns] == ["r1", "r2", "r3", "r4"]  # the window is never trimmed
 
     def test_with_two_summaries_in_the_window_the_later_one_wins(self) -> None:
         records = [
@@ -4120,7 +4124,7 @@ class TestSummaryReading:
         ]
         task = _task_for(_agent_with(records))
 
-        assert task.summary == "b" and [r.run_id for r in task.turns] == ["r4", "r5"]
+        assert task.summary == "b" and len(task.turns) == 5
 
     def test_a_summary_outside_the_window_is_not_seen(self) -> None:
         records = [_summary_record("r1", summary="old"), _summary_record("r2"), _summary_record("r3")]
@@ -4170,3 +4174,195 @@ class TestSummaryRendering:
         task = agent.summarize(_task_for(agent))
 
         assert [m["role"] for m in task.historic_messages] == ["user", "assistant"]
+
+
+SUMMARY_TEXT = "THE SUMMARY"
+
+
+def _summarizing_engine(calls: list[list[dict[str, str]]] | None = None, *, fail: bool = False) -> FakeLLMEngine:
+    """Answers a summary request (system message starts with 'Summarize') with SUMMARY_TEXT, anything else 'answer'."""
+
+    def respond(messages: list[dict[str, str]]) -> str:
+        is_summary = messages[0]["role"] == "system" and messages[0]["content"].startswith("Summarize")
+        if is_summary:
+            if calls is not None:
+                calls.append(messages)
+            if fail:
+                raise RuntimeError("engine down")
+            return SUMMARY_TEXT
+        return "answer"
+
+    return FakeLLMEngine(response_fn=respond)
+
+
+def _summarizer(window: int | None = 2, *, instructions: Any = "Summarize the turns.", engine: Any = None, **kwargs: Any) -> _EchoAgent:
+    return make_agent(
+        engine=engine or _summarizing_engine(), record_enabled=True, records_window=window,
+        summary_instructions=instructions, **kwargs,
+    )
+
+
+_INVOKE = {"topic": "t", "tone": "x"}
+
+
+class TestSummaryInstructionsConstruction:
+    def test_a_string_becomes_a_template_and_a_plain_one_adds_no_parameter(self) -> None:
+        plain = _summarizer()
+        assert isinstance(plain._summary_instructions, PromptTemplate)
+        assert [p.name for p in plain.parameters] == [p.name for p in make_agent().parameters]
+
+        with_slot = _summarizer(instructions="Summarize with a focus on {focus}.")
+        assert "focus" in [p.name for p in with_slot.parameters]
+
+    def test_to_dict_lists_the_source_or_none(self) -> None:
+        assert make_agent().to_dict()["summary_instructions"] is None
+        assert _summarizer().to_dict()["summary_instructions"]["name"].endswith("summary_instructions")
+
+    @pytest.mark.parametrize("window", [None, 0, 1])
+    def test_a_window_under_two_is_refused_with_a_source(self, window: int | None) -> None:
+        with pytest.raises(ValueError, match="records_window"):
+            _summarizer(window)
+
+    def test_recording_off_is_refused_with_a_source(self) -> None:
+        with pytest.raises(ValueError, match="record_enabled"):
+            make_agent(record_enabled=False, records_window=2, summary_instructions="Summarize.")
+
+    def test_the_setters_refuse_the_same_conflicts_and_allow_other_changes(self) -> None:
+        agent = _summarizer(3)
+        agent.records_window = 5
+        with pytest.raises(ValueError, match="records_window"):
+            agent.records_window = 1
+        with pytest.raises(ValueError, match="records_window"):
+            agent.records_window = None
+        with pytest.raises(ValueError, match="record_enabled"):
+            agent.record_enabled = False
+        assert agent.records_window == 5 and agent.record_enabled is True
+
+    def test_without_a_source_nothing_changes(self) -> None:
+        agent = make_agent(record_enabled=False, records_window=0)
+        agent.records_window = None
+        assert agent.record_enabled is False
+
+
+class TestSummaryWriting:
+    def test_a_full_window_with_no_summary_writes_one_and_the_next_calls_do_not(self) -> None:
+        calls: list = []
+        agent = _summarizer(2, engine=_summarizing_engine(calls))
+
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        assert not calls  # the window was not full before the third call
+        agent.invoke(_INVOKE)
+        records = agent.get_conversation().records
+
+        assert len(calls) == 1 and [r.summary for r in records] == [None, None, SUMMARY_TEXT]
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        assert len(calls) == 1 and records[3].summary is None and records[4].summary is None
+        agent.invoke(_INVOKE)
+        assert len(calls) == 2 and records[-1].summary == SUMMARY_TEXT
+
+    def test_the_engine_gets_the_instruction_text_and_the_plain_history(self) -> None:
+        calls: list = []
+        agent = _summarizer(2, instructions="Summarize in one line.", engine=_summarizing_engine(calls))
+        for _ in range(3):
+            agent.invoke(_INVOKE)
+
+        from atomic_agentic.constants.prompts import SUMMARY_REQUEST
+
+        system, user = calls[0]
+        content = user["content"]
+        assert system == {"role": "system", "content": "Summarize in one line."}
+        assert user["role"] == "user" and content.count("user:") == 2 and content.count("assistant:") == 2
+        assert content.startswith("==== EARLIER WORK [START] ====") and content.count("\n---\n") == 1
+        assert content.endswith(f"==== EARLIER WORK [END] ====\n\n{SUMMARY_REQUEST}")
+        assert "task_result" not in content
+
+    def test_the_summary_call_is_counted_and_a_reading_agent_shows_the_summary_alone(self) -> None:
+        agent = _summarizer(2)
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        task = _task_for(agent)
+        agent.summarize(task)
+
+        assert task.summary == SUMMARY_TEXT and len(task.llm_records) == 1 and len(task.turns) == 2
+        assert [m["role"] for m in task.historic_messages] == ["user", "assistant"]
+        assert SUMMARY_TEXT in task.historic_messages[1]["content"]
+
+    def test_a_write_only_agent_stores_the_summary_and_renders_the_plain_window(self) -> None:
+        agent = _summarizer(2, read_summaries=False)
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        task = _task_for(agent)
+        agent.summarize(task)
+
+        assert task.summary == SUMMARY_TEXT and len(task.historic_messages) == 4
+        agent.invoke(_INVOKE)
+        assert agent.get_conversation().records[-1].summary == SUMMARY_TEXT
+
+    def test_a_summary_read_from_the_window_is_not_copied_onto_the_new_record(self) -> None:
+        agent = _summarizer(2)
+        for _ in range(3):
+            agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+
+        assert agent.get_conversation().records[-1].summary is None
+
+    def test_a_summary_in_the_window_stops_a_write_only_agent_too(self) -> None:
+        calls: list = []
+        agent = _summarizer(2, read_summaries=False, engine=_summarizing_engine(calls))
+        for _ in range(4):
+            agent.invoke(_INVOKE)
+
+        assert len(calls) == 1
+
+    def test_a_reader_shows_the_latest_summary_then_the_records_from_it_on(self) -> None:
+        records = [_summary_record("r1"), _summary_record("r2"), _summary_record("r3", summary="gist"), _summary_record("r4")]
+        agent = _agent_with(records)
+        task = _task_for(agent)
+        agent.summarize(task)
+        text = str(task.historic_messages)
+
+        assert "ask r1" not in text and "ask r2" not in text and "ask r3" in text and "ask r4" in text
+        assert [m["role"] for m in task.historic_messages] == ["user", "assistant"] * 3
+
+    def test_a_non_str_instruction_result_raises_type_error(self) -> None:
+        def bad() -> int:
+            return 5
+
+        agent = _summarizer(2, instructions=bad)
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        with pytest.raises(TypeError, match="summary instructions"):
+            agent.invoke(_INVOKE)
+
+    def test_an_engine_failure_surfaces_and_stores_nothing(self) -> None:
+        agent = _summarizer(2, engine=_summarizing_engine(fail=True))
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        with pytest.raises(RuntimeError, match="engine down"):
+            agent.invoke(_INVOKE)
+
+        assert len(agent.get_conversation().records) == 2
+
+    def test_the_summary_limit_cuts_what_is_shown_and_not_what_is_stored(self) -> None:
+        agent = _summarizer(2)
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        agent.invoke(_INVOKE)
+        agent.get_conversation().summary_preview_limit = 3
+        task = _task_for(agent)
+        agent.summarize(task)
+
+        assert SUMMARY_TEXT not in task.historic_messages[1]["content"]
+        assert agent.get_conversation().records[-1].summary == SUMMARY_TEXT
+
+    def test_async_invoke_writes_the_same_summary(self) -> None:
+        agent = _summarizer(2)
+
+        async def run() -> None:
+            for _ in range(3):
+                await agent.async_invoke(_INVOKE)
+
+        asyncio.run(run())
+        assert agent.get_conversation().records[-1].summary == SUMMARY_TEXT

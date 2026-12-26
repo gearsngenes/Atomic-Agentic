@@ -92,6 +92,7 @@ class CodeActAgent(ToolAgent):
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         read_summaries: bool = True,
+        summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
         *,
         regeneration_limit: int = 5,
         rewrite_limit: int = 0,
@@ -113,6 +114,7 @@ class CodeActAgent(ToolAgent):
             record_enabled=record_enabled,
             records_window=records_window,
             read_summaries=read_summaries,
+            summary_instructions=summary_instructions,
             regeneration_limit=regeneration_limit,
             trace_tool_calls=trace_tool_calls,
         )

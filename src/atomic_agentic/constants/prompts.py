@@ -721,13 +721,17 @@ failed and lists the sub-steps that already ran, with their values.
 Read the error and adjust; never resend the identical failed statement.
 """
 
-SUMMARY_REQUEST = "Recap the earlier turns."
+EARLIER_WORK_FRAME_NAME = "EARLIER WORK"
+"""The frame around the turns a summary is written from (``frame_content`` elides forged markers)."""
+
+SUMMARY_REQUEST = "Recap the earlier work."
 """The fixed user message that opens a history led by a summary (the summary is the assistant's reply)."""
 
 SUMMARY_FRAME_NAME = "SUMMARY OF EARLIER TURNS"
 """The frame name around a summary in the history (``frame_content`` elides forged markers)."""
 
 __all__ = [
+    "EARLIER_WORK_FRAME_NAME",
     "SUMMARY_REQUEST",
     "SUMMARY_FRAME_NAME",
     # Frame prose

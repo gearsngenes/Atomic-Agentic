@@ -21,7 +21,7 @@ from ..llm.base import LLMEngine
 from ..models.results import AgentResult
 from ..adapters import to_tool
 from ..invokables.prompt_template import PromptTemplate
-from ..models.agents.records import AgentRecord
+from ..models.agents.records import AgentRecord, LLMRecord
 from ..models.agents.context import ContextVariable, WorkingVariable
 from ..models.agents.tasks import AgentTask
 from ..models.agents.conversations import Conversation
@@ -34,6 +34,7 @@ from ..constants.agents import (
 from ..constants.prompts import (
     CONTEXT_PREAMBLE,
     DEFAULT_PRE_INVOKE,
+    EARLIER_WORK_FRAME_NAME,
     EMPTY_MESSAGE,
     SUMMARY_FRAME_NAME,
     SUMMARY_REQUEST,
@@ -235,7 +236,18 @@ class Agent(AtomicInvokable, ABC):
         record_enabled: bool = True,
         records_window: Optional[int] = None,
         read_summaries: bool = True,
+        summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
     ) -> None:
+        # Set before the window and recording setters and before the parameter sources are read.
+        self._summary_instructions: Optional[AtomicInvokable] = (
+            None if summary_instructions is None
+            else self._slot(
+                summary_instructions,
+                f"{name}_summary_instructions",
+                f"Summary instructions of agent {name}",
+            )
+        )
+
         # ── Pre and post stages ──────────────────────────────────────────────
         # A str becomes a PromptTemplate, a callable a Tool, an invokable (a
         # sub-agent included) is used as is; anything else raises from to_tool.
@@ -351,9 +363,10 @@ class Agent(AtomicInvokable, ABC):
 
         Called once, from ``Agent.__init__``, so a subclass must set the
         attributes it reads before calling ``super().__init__()``. Subclasses
-        extend the base list through ``super()``. The base has none.
+        extend the base list through ``super()``. The base has the summary
+        instructions, when set.
         """
-        return []
+        return [] if self._summary_instructions is None else [self._summary_instructions]
 
     def _render_slots(self, task: AgentTask) -> None:
         """Render this agent's instructions into ``task`` fields.
@@ -498,6 +511,11 @@ class Agent(AtomicInvokable, ABC):
     def record_enabled(self, value: bool) -> None:
         if type(value) is not bool:
             raise TypeError("record_enabled must be a bool.")
+        if not value and self._summary_instructions is not None:
+            raise ValueError(
+                "record_enabled must stay True while summary_instructions is set "
+                "(the summary is stored on the record)."
+            )
         self._record_enabled = value
 
     @property
@@ -523,6 +541,11 @@ class Agent(AtomicInvokable, ABC):
             raise TypeError("records_window must be an int or None.")
         if value is not None and value < 0:
             raise ValueError("records_window must be >= 0.")
+        if self._summary_instructions is not None and (value is None or value < 2):
+            raise ValueError(
+                "records_window must be an int >= 2 while summary_instructions is set "
+                "(the window is what gets summarized)."
+            )
         self._records_window = value
 
     @property
@@ -661,13 +684,10 @@ class Agent(AtomicInvokable, ABC):
         else:
             turns = history[-window:]
 
-        # the window starts at its latest summary record (any agent's), which is kept
+        # the latest summary in the window (any agent's); ``summarize`` decides what to show
         summary = None
         if self._read_summaries:
-            start = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].summary is not None), None)
-            if start is not None:
-                summary = turns[start].summary
-                turns = turns[start:]
+            summary = next((t.summary for t in reversed(turns) if t.summary is not None), None)
 
         task = self._TASK_CLS(
             turns=turns,
@@ -733,30 +753,79 @@ class Agent(AtomicInvokable, ABC):
         """
 
     def summarize(self, task: AgentTask) -> AgentTask:
-        """Render ``task.turns`` into ``task.historic_messages``.
+        """Write a summary if due, then render ``task.turns`` into ``task.historic_messages``.
 
-        Reads ``task.turns``; writes ``task.historic_messages``; returns
-        ``task``. Each turn is rendered with its 0-based position within
-        *this invocation's* ``task.turns`` passed as ``index`` --
-        window-relative (after any ``records_window`` truncation), not the
-        turn's position in the full stored conversation. Base rendering
-        ignores it; ``ToolAgent``'s ``render_turn`` requires it. Empty
-        ``turns`` leaves ``historic_messages`` empty. Renders only -- there
-        is no compaction yet. Each turn is limited by the bound conversation's
-        ``prompt_preview_limit`` / ``response_preview_limit`` / ``render_mode``,
-        read here when the messages are built. A task that carries a summary
-        (``create_task`` dropped the turns it covers) opens with the fixed recap
-        request and the framed summary as an assistant message, so the history
-        still alternates; ``index`` counts only the turns rendered.
+        Reads ``task.turns`` and ``task.summary``; writes ``task.summary`` (when
+        it generates one), ``task.llm_records`` and ``task.historic_messages``;
+        returns ``task``.
+
+        1. Generate, when ``summary_instructions`` is set, ``task.summary`` is
+           empty, the window is full (``len(turns) == records_window``) and no
+           turn carries a summary (the read switch does not matter): invoke the
+           instructions over ``task.inputs`` (a non-``str`` result raises
+           ``TypeError``); call the agent's own engine with a system message of
+           that text and a user message: the window as plain ``role: text`` lines,
+           one block per turn separated by ``---``, framed as EARLIER WORK, then
+           ``SUMMARY_REQUEST`` (the base ``render_turn``, so no ``task_result`` labels);
+           append the call's ``LLMRecord``; the reply is ``task.summary``.
+           Failures propagate unwrapped.
+        2. Shown turns: with reading on and ``task.summary`` set, the turns from
+           the latest summary record on (that record included); none carries one
+           when the summary was just generated, so none are shown. Otherwise all.
+        3. The history opens with the recap pair (``SUMMARY_REQUEST`` and the
+           framed summary, cut by the conversation's ``summary_preview_limit``)
+           when a summary is shown, then each shown turn, rendered with its
+           position in the whole window as ``index`` (so ``task_result_i``
+           labels stay true). Each turn is limited by the conversation's
+           ``prompt_preview_limit`` / ``response_preview_limit`` / ``render_mode``.
         """
         conv = self._conversations[task.conversation]
-        rendered: list[dict[str, str]] = []
-        if task.summary is not None:
-            rendered.append({"role": "user", "content": SUMMARY_REQUEST})
-            rendered.append(
-                {"role": "assistant", "content": frame_content(task.summary, SUMMARY_FRAME_NAME)}
+        turns = task.turns
+        source = self._summary_instructions
+        if (
+            source is not None and task.summary is None and len(turns) == self._records_window
+            and all(t.summary is None for t in turns)
+        ):
+            text = source.invoke(task.inputs).result
+            if not isinstance(text, str):
+                raise TypeError(
+                    f"{self.full_name}: summary instructions ({source.name!r}) returned "
+                    f"{type(text).__name__}; they must render to a str."
+                )
+            # the base render_turn on purpose: a ToolAgent's would add task_result labels
+            rounds = "\n---\n".join(
+                "\n".join(
+                    f"{m['role']}: {m['content']}"
+                    for m in Agent.render_turn(
+                        self, t,
+                        response_preview_limit=conv.response_preview_limit,
+                        prompt_preview_limit=conv.prompt_preview_limit,
+                        render_mode=conv.render_mode,
+                    )
+                )
+                for t in turns
             )
-        for i, turn in enumerate(task.turns):
+            messages = [
+                {"role": "system", "content": text},
+                {"role": "user", "content": f"{frame_content(rounds, EARLIER_WORK_FRAME_NAME)}\n\n{SUMMARY_REQUEST}"},
+            ]
+            result = self._llm_engine.invoke({"messages": messages, "output_structure": None})
+            task.llm_records.append(LLMRecord(messages=list(messages), llm_result=result))
+            if not isinstance(result.result, str) or not result.result.strip():
+                raise ValueError(f"{self.full_name}: the summary the engine returned is not a non-empty str.")
+            task.summary = result.result
+
+        shown = turns
+        rendered: list[dict[str, str]] = []
+        if self._read_summaries and task.summary is not None:
+            anchor = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].summary is not None), None)
+            shown = [] if anchor is None else turns[anchor:]  # none: the summary was just generated
+            rendered.append({"role": "user", "content": SUMMARY_REQUEST})
+            rendered.append({"role": "assistant", "content": frame_content(
+                stringify_value(task.summary, mode="s", limit=conv.summary_preview_limit),
+                SUMMARY_FRAME_NAME,
+            )})
+        for i, turn in enumerate(shown, start=len(turns) - len(shown)):
             rendered.extend(
                 self.render_turn(
                     turn,
@@ -770,7 +839,43 @@ class Agent(AtomicInvokable, ABC):
         return task
 
     async def async_summarize(self, task: AgentTask) -> AgentTask:
-        """Async mirror of ``summarize``; pure computation, so it runs inline."""
+        """Async mirror of ``summarize``: the generation awaits the instructions' and the
+        engine's ``async_invoke``; the rendering (pure computation) is ``summarize``'s,
+        which skips generation because ``task.summary`` is then set."""
+        conv = self._conversations[task.conversation]
+        turns = task.turns
+        source = self._summary_instructions
+        if (
+            source is not None and task.summary is None and len(turns) == self._records_window
+            and all(t.summary is None for t in turns)
+        ):
+            text = (await source.async_invoke(task.inputs)).result
+            if not isinstance(text, str):
+                raise TypeError(
+                    f"{self.full_name}: summary instructions ({source.name!r}) returned "
+                    f"{type(text).__name__}; they must render to a str."
+                )
+            rounds = "\n---\n".join(
+                "\n".join(
+                    f"{m['role']}: {m['content']}"
+                    for m in Agent.render_turn(
+                        self, t,
+                        response_preview_limit=conv.response_preview_limit,
+                        prompt_preview_limit=conv.prompt_preview_limit,
+                        render_mode=conv.render_mode,
+                    )
+                )
+                for t in turns
+            )
+            messages = [
+                {"role": "system", "content": text},
+                {"role": "user", "content": f"{frame_content(rounds, EARLIER_WORK_FRAME_NAME)}\n\n{SUMMARY_REQUEST}"},
+            ]
+            result = await self._llm_engine.async_invoke({"messages": messages, "output_structure": None})
+            task.llm_records.append(LLMRecord(messages=list(messages), llm_result=result))
+            if not isinstance(result.result, str) or not result.result.strip():
+                raise ValueError(f"{self.full_name}: the summary the engine returned is not a non-empty str.")
+            task.summary = result.result
         return self.summarize(task)
 
     def pre_process(self, task: AgentTask) -> AgentTask:
@@ -1011,6 +1116,8 @@ class Agent(AtomicInvokable, ABC):
             "llm_records": tuple(task.llm_records),
             "prev": task.turns[-1] if task.turns else None,
             "agent_name": self.full_name,
+            # a summary read from the window is never copied; one generated this call is
+            "summary": task.summary if all(t.summary is None for t in task.turns) else None,
         }
 
     def _build_record_from_task(self, task: AgentTask) -> AgentRecord:
@@ -1285,5 +1392,8 @@ class Agent(AtomicInvokable, ABC):
             "record_enabled": self.record_enabled,
             "records_window": self.records_window,
             "read_summaries": self.read_summaries,
+            "summary_instructions": (
+                None if self._summary_instructions is None else self._summary_instructions.to_dict()
+            ),
         })
         return d
