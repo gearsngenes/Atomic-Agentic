@@ -111,6 +111,7 @@ class ReActAgent(ToolStatementAgent):
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
         record_enabled: bool = True,
         records_window: Optional[int] = None,
+        read_summaries: bool = True,
         *,
         statements_limit: Optional[int] = 20,
         regeneration_limit: int = 5,
@@ -134,6 +135,7 @@ class ReActAgent(ToolStatementAgent):
             context_map=context_map,
             response_to_post=response_to_post,
             records_window=records_window,
+            read_summaries=read_summaries,
             sandbox=sandbox,
             instructions=instructions,
         )

@@ -91,6 +91,7 @@ class CodeActAgent(ToolAgent):
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
         record_enabled: bool = True,
         records_window: Optional[int] = None,
+        read_summaries: bool = True,
         *,
         regeneration_limit: int = 5,
         rewrite_limit: int = 0,
@@ -111,6 +112,7 @@ class CodeActAgent(ToolAgent):
             response_to_post=response_to_post,
             record_enabled=record_enabled,
             records_window=records_window,
+            read_summaries=read_summaries,
             regeneration_limit=regeneration_limit,
             trace_tool_calls=trace_tool_calls,
         )

@@ -45,6 +45,7 @@ FRAME_SUBJECTS: tuple[str, ...] = (
     "SELF-ASK INSTRUCTIONS",
     "USER-DEFINED INSTRUCTIONS",
     "USER-DEFINED THINKING INSTRUCTIONS",
+    "SUMMARY OF EARLIER TURNS",
 )
 """Subjects of the ``==== SUBJECT [START] ====`` / ``[END]`` frames built by
 ``utils.rendering.frame_content``; the only markers ``elide_markers`` neutralizes."""

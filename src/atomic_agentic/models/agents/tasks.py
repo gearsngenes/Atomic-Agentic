@@ -118,6 +118,11 @@ class AgentTask:
         Identity shared by the result and the record built from this task.
         ``None`` when the agent does not record (``record_enabled`` False).
         Set by ``create_task``.
+
+    summary : str | None
+        The summary standing in for the turns ``create_task`` dropped from
+        ``turns`` (an earlier record's ``summary``), or ``None``. Only
+        ``create_task`` sets it; ``Agent.summarize`` renders it ahead of the turns.
     """
     turns: list[AgentRecord]
     inputs: dict[str, Any]
@@ -133,6 +138,7 @@ class AgentTask:
     context: dict[str, ContextVariable] = field(default_factory=dict)
     context_map: dict[Any, str] = field(default_factory=dict)
     run_id: str | None = None
+    summary: str | None = None
     thinking_complete: bool = True
     instructions: str = ""
 

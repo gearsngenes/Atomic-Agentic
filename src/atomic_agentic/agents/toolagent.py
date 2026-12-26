@@ -149,6 +149,7 @@ class ToolAgent(Agent, ABC):
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
         record_enabled: bool = True,
         records_window: Optional[int] = None,
+        read_summaries: bool = True,
         *,
         regeneration_limit: int = 5,
         trace_tool_calls: bool = True,
@@ -178,7 +179,7 @@ class ToolAgent(Agent, ABC):
             builds an empty one.
         pre_invoke, post_invoke, context_map,
             response_to_post, record_enabled,
-            records_window
+            records_window, read_summaries
             Forwarded to ``Agent.__init__`` unchanged (``record_enabled``
             defaults to ``True``).
         regeneration_limit : int
@@ -210,6 +211,7 @@ class ToolAgent(Agent, ABC):
             context_map=context_map,
             response_to_post=response_to_post,
             records_window=records_window,
+            read_summaries=read_summaries,
         )
 
         self.sandbox = sandbox if isinstance(sandbox, Sandbox) else Sandbox(sandbox, is_codeact=self._IS_CODEACT)

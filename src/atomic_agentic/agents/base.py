@@ -31,7 +31,13 @@ from ..constants.agents import (
     SCRIPT_RESULT_NAME,
     TASK_RESULT_PREFIX,
 )
-from ..constants.prompts import CONTEXT_PREAMBLE, DEFAULT_PRE_INVOKE, EMPTY_MESSAGE
+from ..constants.prompts import (
+    CONTEXT_PREAMBLE,
+    DEFAULT_PRE_INVOKE,
+    EMPTY_MESSAGE,
+    SUMMARY_FRAME_NAME,
+    SUMMARY_REQUEST,
+)
 from ..utils.binding import Binding, normalize_binding, slice_response
 from ..utils.core import best_effort_copy, find_non_data, is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
@@ -40,6 +46,7 @@ from ..utils.parameters import (
     apply_parameter_reports,
 )
 from ..utils.rendering import (
+    frame_content,
     render_context_entries,
     render_task_block,
     stringify_value,
@@ -222,6 +229,7 @@ class Agent(AtomicInvokable, ABC):
         response_to_post: str | Iterable[str] | Mapping[Any, str] = (),
         record_enabled: bool = True,
         records_window: Optional[int] = None,
+        read_summaries: bool = True,
     ) -> None:
         # ── Pre and post stages ──────────────────────────────────────────────
         # A str becomes a PromptTemplate, a callable a Tool, an invokable (a
@@ -316,6 +324,7 @@ class Agent(AtomicInvokable, ABC):
         self._llm_engine: LLMEngine = llm_engine
         self.record_enabled = record_enabled
         self.records_window = records_window
+        self.read_summaries = read_summaries
 
         self._conversations: dict[str, Conversation] = {
             DEFAULT_CONVERSATION_NAME: self._new_conversation()
@@ -491,6 +500,18 @@ class Agent(AtomicInvokable, ABC):
         """Number of stored turns to select per invocation. ``None`` means all."""
         return self._records_window
 
+    @property
+    def read_summaries(self) -> bool:
+        """Whether this agent shows the latest summary in its window in place of the turns before it
+        (``create_task`` reads it once per call)."""
+        return self._read_summaries
+
+    @read_summaries.setter
+    def read_summaries(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise TypeError("read_summaries must be a bool.")
+        self._read_summaries = value
+
     @records_window.setter
     def records_window(self, value: Optional[int]) -> None:
         if value is not None and type(value) is not int:
@@ -635,8 +656,17 @@ class Agent(AtomicInvokable, ABC):
         else:
             turns = history[-window:]
 
+        # the window starts at its latest summary record (any agent's), which is kept
+        summary = None
+        if self._read_summaries:
+            start = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].summary is not None), None)
+            if start is not None:
+                summary = turns[start].summary
+                turns = turns[start:]
+
         task = self._TASK_CLS(
             turns=turns,
+            summary=summary,
             inputs=inputs,
             conversation=active_key,
             context={},
@@ -709,10 +739,18 @@ class Agent(AtomicInvokable, ABC):
         ``turns`` leaves ``historic_messages`` empty. Renders only -- there
         is no compaction yet. Each turn is limited by the bound conversation's
         ``prompt_preview_limit`` / ``response_preview_limit`` / ``render_mode``,
-        read here when the messages are built.
+        read here when the messages are built. A task that carries a summary
+        (``create_task`` dropped the turns it covers) opens with the fixed recap
+        request and the framed summary as an assistant message, so the history
+        still alternates; ``index`` counts only the turns rendered.
         """
         conv = self._conversations[task.conversation]
         rendered: list[dict[str, str]] = []
+        if task.summary is not None:
+            rendered.append({"role": "user", "content": SUMMARY_REQUEST})
+            rendered.append(
+                {"role": "assistant", "content": frame_content(task.summary, SUMMARY_FRAME_NAME)}
+            )
         for i, turn in enumerate(task.turns):
             rendered.extend(
                 self.render_turn(

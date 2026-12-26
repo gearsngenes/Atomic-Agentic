@@ -144,6 +144,7 @@ class TestFrameSubjects:
             "SELF-ASK INSTRUCTIONS",
             "USER-DEFINED INSTRUCTIONS",
             "USER-DEFINED THINKING INSTRUCTIONS",
+            "SUMMARY OF EARLIER TURNS",
         )
 
     def test_is_a_tuple_of_unique_uppercase_single_line_strings(self) -> None:
