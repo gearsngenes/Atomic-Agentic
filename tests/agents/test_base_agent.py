@@ -1261,6 +1261,7 @@ class TestAgentSerialization:
         assert data["description"] == "Deterministic writer test agent."
         assert data["record_enabled"] is True
         assert data["records_window"] == 1
+        assert data["read_summaries"] is True
         assert "conversations" not in data
         assert "system_prompts" not in data
         assert data["pre_invoke"]["name"] == "writer_agent_pre_invoke"

@@ -166,6 +166,11 @@ class Agent(AtomicInvokable, ABC):
         record_enabled=False, records_window=None  -- read all, persist nothing (judge/probe)
         record_enabled=True,  records_window=0     -- read nothing, persist anyway
 
+    ``read_summaries`` (default ``True``) is a third, read-side flag: when a
+    record in the window carries a ``summary``, the latest such record starts
+    the history (kept), and its summary stands in for every turn before it.
+    ``False`` renders the plain window.
+
     Conversation storage
     --------------------
     History is stored per-conversation in ``self._conversations: dict[str,
@@ -1279,5 +1284,6 @@ class Agent(AtomicInvokable, ABC):
             "llm": self._llm_engine.to_dict(),
             "record_enabled": self.record_enabled,
             "records_window": self.records_window,
+            "read_summaries": self.read_summaries,
         })
         return d
