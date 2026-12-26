@@ -58,7 +58,7 @@ from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
 from ..utils.core import best_effort_copy, find_non_data
-from ..utils.rendering import frame_content
+from ..utils.rendering import frame_content, render_context_entries, render_task_block
 from ..utils.script import script_context_clashes, script_reserved_context_names
 from .sandbox import Sandbox
 
@@ -409,6 +409,22 @@ class ToolAgent(Agent, ABC):
 
         return [{"role": "system", "content": "\n\n".join(sections)}]
 
+    def _render_task_block(self, task: AgentTask) -> str:
+        """
+        The base block without the ``task_result_`` entries: the history already shows
+        each one under the same name, and a script reads them from ``task.context``,
+        which is not changed.
+
+        1. ``limit`` is the bound conversation's ``context_preview_limit``, read now.
+        2. ``render_context_entries`` over the entries whose name does not start
+           with ``TASK_RESULT_PREFIX``; with none left there is no context frame.
+        3. ``render_task_block`` wraps ``task.user_prompt`` as the base does.
+        """
+        limit = self._conversations[task.conversation].context_preview_limit
+        visible = {n: v for n, v in task.context.items() if not n.startswith(TASK_RESULT_PREFIX)}
+        entries = render_context_entries(visible, limit=limit)
+        return render_task_block(task.user_prompt, entries, self._CONTEXT_PREAMBLE)
+
     def _render_task_messages(self, task: AgentTask) -> list[dict[str, str]]:
         """
         Build-once per phase (the family clears ``task.task_messages`` at
@@ -474,7 +490,8 @@ class ToolAgent(Agent, ABC):
            ``preview_limit=0`` and no description. A result that is not data is
            skipped (its index stays unused).
         2. Written straight into ``task.context`` as ``readonly`` entries, so
-           ``record`` never writes them back.
+           ``record`` never writes them back. The RUNTIME CONTEXT block does not
+           list them (``_render_task_block``); the history labels them.
         3. RULE: no context name is also a registered tool id, and none is a
            framework name, a Python builtin or a ``_SUB_`` name. Either raises
            ``ValueError`` before any model call.

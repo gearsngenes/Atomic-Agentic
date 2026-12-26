@@ -1025,14 +1025,33 @@ class TestTaskResultEntries:
 
         assert not any(name.startswith("task_result") for name in task.context)
 
-    def test_rendered_block_shows_readonly_and_hides_the_value(self) -> None:
+    def test_the_block_skips_task_results_but_the_context_keeps_them(self) -> None:
         agent = make_stub_tool_agent()
+        _commit(agent, "secret-value")
+        task = _new_task(agent)
+
+        block = agent._render_task_block(task)
+
+        assert "task_result_0" not in block and "secret-value" not in block
+        assert "RUNTIME CONTEXT" not in block  # nothing else to list: no frame
+        assert task.context["task_result_0"].readonly
+
+    def test_other_entries_still_render_beside_a_task_result(self) -> None:
+        agent = make_stub_tool_agent()
+        agent.get_conversation().remember("policy", ["be nice"])
         _commit(agent, "secret-value")
 
         block = agent._render_task_block(_new_task(agent))
 
-        assert "name: task_result_0\ntype: str\nreadonly: yes\nvalue hidden" in block
-        assert "secret-value" not in block
+        assert "name: policy" in block and "task_result_0" not in block
+
+    def test_the_preamble_calls_a_task_result_a_readonly_variable_read_by_name(self) -> None:
+        from atomic_agentic.constants.prompts import TOOL_CONTEXT_PREAMBLE
+
+        assert TOOL_CONTEXT_PREAMBLE.endswith(
+            "a readonly variable you read by name, with its value in the history as "
+            "`task_result_i: <type> = <value>`."
+        )
 
     def test_a_context_name_that_is_a_python_keyword_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="Python keyword"):
@@ -1347,7 +1366,7 @@ class TestToolAgentInvokeSmoke:
         assert history == ["task_result_0: str = earlier answer"]
         assert result.usage_report is None
         assert result.regenerations_used == 0
-        assert "name: task_result_0" in agent.seen[-1]["content"]
+        assert "task_result_0" not in agent.seen[-1]["content"]
         assert "now" in agent.seen[-1]["content"]
 
 

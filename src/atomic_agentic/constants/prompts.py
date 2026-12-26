@@ -31,8 +31,8 @@ TOOL_CONTEXT_PREAMBLE = (
     "or change it in place; a value that is not data (an open file, an iterator) "
     "works during the task and is not saved; any name that is not an entry is "
     "scratch. "
-    "`task_result_i` is an earlier run's result: readonly, with its value in "
-    "the history as `task_result_i: <type> = <value>`."
+    "`task_result_i` is an earlier run's result: a readonly variable you read by "
+    "name, with its value in the history as `task_result_i: <type> = <value>`."
 )
 """Opening text of the RUNTIME CONTEXT frame for every ToolAgent family (the
 shared context and write facts: one write rule for every family; each family
