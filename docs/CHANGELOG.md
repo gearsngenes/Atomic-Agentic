@@ -5,6 +5,33 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a39.post3] - 2026-12-26
+
+Sandbox run, class and import ergonomics, result addressing and conversation compaction. `Sandbox` can now vet and run a script by itself (`vet`, `run`, `async_run`), accept real classes by name (`define`), registered imports (`add_import`), a rule for instances that outlive a run (`instance_level`) and class rules that let scripts write ordinary classes with `super()`. Agents can summarize a long conversation: set `summary_instructions` and the agent's own model writes a summary into the call's record, and later calls show it in place of the turns before it. This release carries breaking changes to the sandbox's public surface (`attr_level`, `allow`, the member tables), to what a CodeAct run saves, and to which class bases a script may use.
+
+### Added
+
+- `Sandbox.vet(script, context)` returns a script's problems as `line N: ...` strings, and `run` / `async_run` check, run and return `(namespace, attempt)` without an agent. A failed run does not raise; the error is in `attempt.error`. `CodeActAgent` uses them.
+- `Sandbox.define(real_class)` and `undefine(name)` (CodeAct sandboxes) register a real class by name: scripts build it, the model is shown its source, and an instance of it, or of a class the script wrote, runs through its public names. `Sandbox.defined` lists them.
+- `Sandbox.add_import`, `imports` and `remove_import(alias)`, with `ImportClause(module, target, alias)`: a registered import is resolved on the host and bound by alias, a matching import statement in a script is dropped, and any other import is reported.
+- `Sandbox.instance_level` (`"forget"` default, `"remember"`, `"retain"`) decides whether an instance of a script-written class may leave its run. Under `forget` it fails with a `ScriptContainmentError` and the model rewrites; `retain` turns the script's classes into defined classes.
+- `allow(type_, accept=[...])` and `allow(type_, reject=[...])` take an accept list or a reject list per type; a type given neither allows every public name. `Sandbox.attr_rules` and `attr_names` replace the member tables.
+- Scripts may write classes with `__init__`, the operator, comparison, conversion, container and context-manager methods, `super()` and `Base.__init__(self, ...)`; the dunders that would run script code where no time limit applies stay refused.
+- `summary_instructions` on `Agent` and every family (`str` or invokable, fixed at construction): when the window holds no summary, the agent's own model writes one and it is stored on the call's record. The call's tokens are counted in the result's usage.
+- `read_summaries` (default `True`, changeable), `AgentRecord.summary`, `AgentTask.summary` and `Conversation.summary_preview_limit`: an agent shows the latest summary in its window as a framed recap in place of the turns before it, whoever wrote it.
+- `task_result_i` is seeded for every turn in the window, numbered by window position, so a turn a summary covers stays reachable by name.
+- `examples/Agent_Examples/10_Summaries.py`, a "Long Conversations: Summaries" README section, `test_code/summaries_smoke_test.py`, and `03_CodeActAgent.py` cases for `define`, imports and `retain`.
+
+### Changed
+
+- breaking: `Sandbox(attr_level=...)` and its property are `member_level`.
+- breaking: `allow(type_, accessors=, mutators=, attributes=)` is replaced by `accept=` and `reject=`; `allow(None, ...)` and the unknown-type box are removed, and `revoke(type_)` no longer takes names. A built-in type takes an accept list only.
+- breaking: `TypeMembers`, `Sandbox.members`, `unknown_members`, `user_members`, `attr_table` and `unknown_attrs` are removed, replaced by `attr_rules` and `attr_names`.
+- breaking: `CodeActAgent` saves data only: a class or function a script defines is never saved to context, and a variable that cannot be deep-copied is skipped with a logged warning. Hold a class across runs with `define` or `instance_level="retain"`.
+- breaking: a script cannot subclass an exception class at any level, and `CodeActTask.code` and the tuple return of the draft step are removed (`rewrite_script` is internal as `gate_script`).
+- The RUNTIME CONTEXT block no longer lists `task_result_*` entries, since the history already shows each as `task_result_i: <type> = <value>`; the history statement about them is shared by every `ToolAgent` family.
+- Tool arguments are documented as untrusted: an instance of a script's class passes a `str` annotation, so a tool that needs a real `str` checks `type(x) is str`.
+
 ## [2.0.0a39.post2] - 2026-12-21
 
 Error boundaries and guard audit (Stage 12). Sixteen exception classes become six: definition-time and reply-shape errors are now Python builtins, a tool's own failure, an SDK failure and a provider failure surface as themselves instead of being wrapped, and the only AA-specific errors left are the three LLM-call budget errors under `LLMCallBudgetError`, `TraversalLimitError` and `ScriptTimeoutError`. `ReActAgent` now treats `__result__` as an early-stop marker instead of a required last statement. About 30 redundant guards are removed. This release is breaking for any code that catches a removed class or relies on a particular exception kind.
