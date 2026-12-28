@@ -262,7 +262,7 @@ class TestNames:
             ("Box = 1", "a defined class"),
             ("task_result_1 = 1", "a readonly variable"),
             ("task_result_12 = 1", "a readonly variable"),
-            ("py_builtin = 1", "reserved by the framework"),
+            ("__builtins__ = 1", "reserved by the framework"),
         ],
     )
     def test_a_target_that_is_a_tool_a_builtin_a_class_or_reserved_is_refused(self, script: str, reason: str) -> None:

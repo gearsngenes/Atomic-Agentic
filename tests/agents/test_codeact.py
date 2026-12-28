@@ -123,7 +123,7 @@ class TestSurface:
         assert snapshot["rewrite_limit"] == 2 and snapshot["timeout"] is None
         assert snapshot["stdout_hint_limit"] is None and snapshot["trace_tool_calls"] is False
 
-    @pytest.mark.parametrize("name", ["price_of", "len", "__name__", "_SUB_1"])
+    @pytest.mark.parametrize("name", ["price_of", "len", "__name__"])
     def test_an_unusable_context_name_raises_before_any_model_call(self, name: str) -> None:
         agent = make("__result__ = 1", context_map={"prompt": name})
 

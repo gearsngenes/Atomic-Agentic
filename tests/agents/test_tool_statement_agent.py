@@ -232,7 +232,7 @@ class TestSeedTask:
             _new_task(agent)
 
     @pytest.mark.parametrize(
-        "name", ["__attr__", "py_builtin", "__builtins__", "len", "id", "input", "_SUB_0", "_SUB_x"]
+        "name", ["__attr__", "__builtins__", "len", "id", "input"]
     )
     def test_a_reserved_context_name_is_rejected(self, name: str) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
@@ -240,7 +240,7 @@ class TestSeedTask:
         with pytest.raises(ValueError, match="are reserved"):
             _new_task(agent)
 
-    @pytest.mark.parametrize("name", ["_hidden", "__random_name__"])
+    @pytest.mark.parametrize("name", ["_hidden", "__random_name__", "py_builtin", "_SUB_0"])
     def test_a_non_reserved_context_name_is_allowed(self, name: str) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 

@@ -355,11 +355,10 @@ class TestPlanActContext:
         assert agent.get_conversation().context["b"].value is original
         assert original == [[1]]
 
-    def test_hoisted_names_never_reach_the_context(self) -> None:
+    def test_a_nested_call_binds_only_its_target(self) -> None:
         agent = make_planact_agent(["x = add(multiply(2, 3), 4)"])
         task = agent.act(agent.think(new_task(agent)))
         assert task.context["x"].value == 10
-        assert not [n for n in task.context if n.startswith("_SUB_")]
 
     def test_readonly_variable_resolves(self) -> None:
         agent = make_planact_agent(["a = add(limit, 1)\n__result__ = a"])
