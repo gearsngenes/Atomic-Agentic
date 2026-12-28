@@ -39,12 +39,9 @@ from atomic_agentic.constants.prompts import (
     STOP_EARLY_PROMPT_SECTION,
     THINKING_DIRECTIVE,
 )
-from dataclasses import replace
-
-from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.models.agents.script_models import ScriptAttempt
+from atomic_agentic.utils.agents import render_attempt_failure
 from atomic_agentic.utils.rendering import elide_markers
-from atomic_agentic.utils.script import parse_statement
-from atomic_agentic.utils.statements import render_statement_failure
 
 ROUND_MESSAGE_NAMES = (
     "PLAN_REJECTION_NOTICE",
@@ -63,9 +60,6 @@ ROUND_MESSAGE_NAMES = (
     "STATEMENT_FAILED_HEADING",
     "NOTHING_COMPLETED",
     "FAILED_STATEMENT_NOTE",
-    "FAILED_SUBSTEP_NOTE",
-    "RAN_SUBSTEPS_NOTE",
-    "RAN_SUBSTEP_ITEM",
 )
 
 EXPECTED_NAMES = {
@@ -205,11 +199,8 @@ class TestFamilyPromptsSurviveFraming:
         assert elide_markers(prompt) == prompt
 
 
-def _failed_statement(source: str, message: str):
-    statement = parse_statement(source, Sandbox())
-    steps = list(statement.steps)
-    steps[-1] = replace(steps[-1], error=ValueError(message), status="failed")
-    return replace(statement, steps=tuple(steps))
+def _failed_attempt(source: str, message: str) -> ScriptAttempt:
+    return ScriptAttempt(source, error=ValueError(message))
 
 
 class TestFamilyPromptContent:
@@ -272,20 +263,11 @@ class TestFamilyPromptContent:
 
     @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
     def test_quoted_failure_note_equals_the_renderer_output(self, prompt: str) -> None:
-        note = render_statement_failure(_failed_statement(
+        note = render_attempt_failure(_failed_attempt(
             "cake = bake_cake(batter=batter, minutes=250)",
             "minutes out of range",
         ))
         assert note in prompt
-
-    def test_planner_substep_note_lines_match_the_renderer_format(self) -> None:
-        prompt = ONESHOT_PLANNER_PROMPT
-        note = render_statement_failure(_failed_statement(
-            "x = f(g(1))", "boom",
-        ))
-        for line in note.splitlines()[1:]:
-            marker = line.split("`")[0]  # "# sub-step " / "# sub-steps that already ran: "
-            assert marker.strip() in prompt
 
 
 class TestStopEarlyPromptSection:

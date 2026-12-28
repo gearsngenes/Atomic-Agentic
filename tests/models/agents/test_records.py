@@ -19,8 +19,7 @@ from atomic_agentic.models.agents.records import (
     ToolAgentRecord,
     ToolStatementAgentRecord,
 )
-from atomic_agentic.models.agents.script_models import ScriptAttempt
-from atomic_agentic.models.agents.statement_models import Step
+from atomic_agentic.models.agents.script_models import ScriptAttempt, Step
 from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.models.results.agents import ToolUsageRecord
@@ -580,7 +579,7 @@ class TestAgentRecord:
 
 def _call(tool: str = "add", *, status: str = "ran", error: Exception | None = None) -> Step:
     """One traced tool call, as ``Sandbox.run`` files it on an attempt."""
-    return Step(kind="tool", tool=tool, status=status, error=error)
+    return Step(tool=tool, status=status, error=error)
 
 
 def _attempt(source: str = "x = add(1, 2)", *calls: Step, error: Exception | None = None) -> ScriptAttempt:
@@ -668,10 +667,10 @@ class TestToolAgentRecord:
         assert report.total_failed == 1
         assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=3),)
 
-    def test_usage_report_excludes_eval_steps(self) -> None:
+    def test_usage_report_ignores_an_attempt_with_no_calls(self) -> None:
         record = ToolAgentRecord(
             run_id="run-39", user_prompt="do it", generated_response=1,
-            attempts=(_attempt("a = add(1, 2)", _call()), _attempt("__result__ = 1", Step(kind="eval", status="ran"))),
+            attempts=(_attempt("a = add(1, 2)", _call()), _attempt("__result__ = 1")),
         )
 
         report = record.usage_report()

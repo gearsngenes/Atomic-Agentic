@@ -12,7 +12,7 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
-from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS
 from atomic_agentic.exceptions import RegenerationBudgetError
 from atomic_agentic.models.agents.records import AgentRecord, ToolAgentRecord
 from atomic_agentic.models.agents.script_models import ScriptAttempt
@@ -25,8 +25,6 @@ from atomic_agentic.tools import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_tools
-from atomic_agentic.utils.script import parse_first_statement
-from atomic_agentic.utils.statements import check_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, fail_tool, make_stub_tool_agent, multiply
@@ -444,7 +442,7 @@ class TestToolRegistration:
         assert agent.sandbox.remove_tool("add") is True
         assert agent.sandbox.remove_tool("add") is False
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
+    @pytest.mark.parametrize("name", [ATTR_ALIAS, "len", "sorted"])
     def test_names_a_statement_could_never_reach_are_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent()
         with pytest.raises(ValueError):
@@ -1114,9 +1112,7 @@ class TestContextNamesAcrossDoors:
         assert list(task.context) == [COMP]
         assert task.context[COMP].value == "from-input"
 
-        statement, _ = parse_first_statement(f"answer = {DEC}", Sandbox())
-        issues = check_statements([statement], agent.sandbox, frozenset(task.context), frozenset())
-        assert issues == []
+        assert agent.sandbox.vet(f"answer = {DEC}", task.context) == []
 
     def test_input_alone_lands_on_the_stored_variable(self) -> None:
         agent = make_stub_tool_agent(context_map={"prompt": DEC})
@@ -1258,8 +1254,6 @@ class TestSandboxArgument:
         first.sandbox.builtin_level = "none"
 
         assert second.sandbox.builtin_level == "standard"
-        assert first.sandbox.dispatch_tools[ATTR_ALIAS] is not second.sandbox.dispatch_tools[ATTR_ALIAS]
-        assert first.sandbox.dispatch_tools[PY_BUILTIN_ALIAS] is not second.sandbox.dispatch_tools[PY_BUILTIN_ALIAS]
 
     def test_a_subclass_without_the_flag_fails_when_the_sandbox_is_built(self) -> None:
         namespace: dict[str, Any] = {hook: (lambda self, task: task) for hook in _HOOKS}
@@ -1280,16 +1274,14 @@ class TestSandboxArgument:
 
         assert agent.to_dict()["sandbox"]["builtin_level"] == "file"
 
-    def test_a_change_reaches_only_its_own_gates_end_to_end(self) -> None:
+    def test_a_change_reaches_only_its_own_sandbox_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
         first.sandbox.allow(str, accept=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
-        statement = parse_first_statement(source, first.sandbox)[0]
-        failed = run_statement(statement, {}, first.sandbox.dispatch_tools)
-        assert failed.steps[-1].error is None
-        with pytest.raises(ValueError):
-            parse_first_statement(source, second.sandbox)
+        namespace, attempt = first.sandbox.run(source)
+        assert attempt.error is None and namespace["r"] == "000ab"
+        assert second.sandbox.vet(source)
 
 
 class TestRejectDraft:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
-import json
 
 from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.planask import PlanAskAgent
@@ -145,40 +144,6 @@ def make_react_agent(
     )
     register_math_tools(agent)
     return agent
-
-
-def planact_plan_json(
-    *,
-    plan: list[dict[str, Any]],
-    return_value: Any = None,
-    summary: str = "Running the plan.",
-) -> str:
-    """Build one PlanActAgent-schema generation: {summary, plan, return}.
-    Each `plan` item is {"call": str, "arguments": [{"name", "value"}, ...],
-    "result_name": str | None} -- the current sigil-grammar wire shape
-    (PLANACT_OUTPUT_SCHEMA), not the retired step/tool/args/await/duration
-    shape."""
-    return json.dumps({"summary": summary, "plan": plan, "return": return_value})
-
-
-def react_step_json(
-    *,
-    call: str,
-    arguments: list[dict[str, Any]],
-    result_name: str | None = None,
-    summary: str = "Running the next tool call needed for the current test task.",
-) -> str:
-    """Build one ReActAgent-schema generation: {summary, call, arguments,
-    result_name} -- the current sigil-grammar wire shape (REACT_OUTPUT_SCHEMA),
-    not the retired step/tool/args/await/duration shape."""
-    return json.dumps(
-        {"summary": summary, "call": call, "arguments": arguments, "result_name": result_name}
-    )
-
-
-def arg(name: str | None, value: Any) -> dict[str, Any]:
-    """One `arguments[]` entry in the current wire schema."""
-    return {"name": name, "value": value}
 
 
 def make_llm_result(*, text: str = "generated text", invoker_id: str = "engine-1") -> LLMResult:
