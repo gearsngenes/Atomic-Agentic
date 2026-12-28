@@ -3,20 +3,21 @@ ToolStatementAgent: the statement family's shared ancestor.
 
 ``PlanActAgent`` and ``ReActAgent`` both have the model write Python-style
 statements that run against the sandbox. This class owns what is specific to
-that family and nothing else: ``statements_limit`` (the rounds budget),
-``_namespace`` (the context's current values, the snapshot a statement runs
-against), ``_commit`` (what a run left in its namespace, written back to the
-task context), ``_issues`` (the sandbox's vet of a statement) and the statement
-fields of the result (``usage_report``, ``failed_call_count``). Everything
-generic (the sandbox, the instructions, the context-name checks,
-``_reject_draft``, the task frame) stays on ``ToolAgent``.
+that family and nothing else: ``statements_limit`` (the statements budget),
+``_run_statement`` (run one vetted statement through ``Sandbox.run``, file its
+attempt and commit what it left behind), ``_commit`` (what a run left in its
+namespace, written back to the task context), the shared steps block
+(``_render_steps``, headed by each family's two heading class attributes) and
+``failed_call_count`` in the result. Everything generic (the sandbox, the
+instructions, the context-name checks, ``_reject_draft``, the task frame, the
+record and ``usage_report``) stays on ``ToolAgent``.
 
 Every statement run files one ``ScriptAttempt`` on ``task.attempts``, failed
 ones included; the record keeps them as ``attempts``. The draft loops, the
 other budgets and each family's ``_vet``/``_recover``/``_conclude`` stay in the
 concrete families. The class adds no constructor parameters; its only class
-attribute is the ``_statements_limit`` default, and it inherits the abstract
-hooks, so it cannot be instantiated itself.
+attribute with a value is the ``_statements_limit`` default, and it inherits
+the abstract hooks, so it cannot be instantiated itself.
 """
 
 from __future__ import annotations
@@ -26,10 +27,12 @@ from collections.abc import Mapping
 from typing import Any, ClassVar, Optional
 
 from .toolagent import ToolAgent
+from ..constants.prompts import NOTHING_COMPLETED
 from ..models.agents.records import ToolStatementAgentRecord
-from ..models.agents.tasks import ToolStatementTask
+from ..models.agents.script_models import ScriptAttempt
+from ..models.agents.tasks import ToolAgentTask
 from ..models.results.agents import ToolStatementAgentResult
-from ..utils.agents import build_usage_report
+from ..utils.agents import render_attempt_failure
 
 
 class ToolStatementAgent(ToolAgent, ABC):
@@ -38,25 +41,27 @@ class ToolStatementAgent(ToolAgent, ABC):
     work is Python-style statements run against the sandbox. See the module
     docstring for what it owns.
 
-    - ``statements_limit``: rounds one invoke may spend (``None`` or an int
+    - ``statements_limit``: statements one invoke may spend (``None`` or an int
       >= 1, mutable); it counts ``task.attempts``. ``None`` until a family sets it.
-    - ``_namespace`` and ``_commit``: what a statement runs against, and how
-      what it leaves behind is bound into ``task.context``.
-    - ``_issues``: the sandbox's vet of a statement, as numbered issues.
-    - ``_build_record_from_task``: the statement record (``_RECORD_CLS``, with
-      ``_extra_record_fields`` for a family's own fields).
-    - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
-      on top of ``ToolAgent``'s payload.
+    - ``_run_statement`` and ``_commit``: run one statement against the context's
+      values, and bind what it leaves behind into ``task.context``.
+    - ``_render_steps``: the completed statements and the last failure, under
+      the family's ``_COMPLETED_HEADING`` and ``_FAILED_HEADING``.
+    - ``result_payload_from_task``: ``failed_call_count`` on top of
+      ``ToolAgent``'s payload.
     """
 
     _IS_CODEACT = False
-    _RECORD_CLS: type[ToolStatementAgentRecord] = ToolStatementAgentRecord
+    _RECORD_CLS = ToolStatementAgentRecord
+    #: Headings of the steps block; each family sets both from ``constants/prompts.py``.
+    _COMPLETED_HEADING: ClassVar[str]
+    _FAILED_HEADING: ClassVar[str]
     result_cls: ClassVar[type[ToolStatementAgentResult]] = ToolStatementAgentResult
     _statements_limit: Optional[int] = None
 
     @property
     def statements_limit(self) -> Optional[int]:
-        """Rounds one invoke may spend: a statement that ran or failed costs
+        """Statements one invoke may spend: a statement that ran or failed costs
         one, a regeneration is free. ``None`` is unbounded (no forced return,
         no exhaustion check). Mutable."""
         return self._statements_limit
@@ -81,31 +86,43 @@ class ToolStatementAgent(ToolAgent, ABC):
         d["statements_limit"] = self._statements_limit
         return d
 
-    def _statements_remaining(self, task: ToolStatementTask) -> Optional[int]:
-        """Rounds left, or ``None`` when ``statements_limit`` is ``None``."""
-        if self._statements_limit is None:
-            return None
-        return max(self._statements_limit - len(task.attempts), 0)
+    def _render_steps(self, task: ToolAgentTask) -> str:
+        """
+        No attempts: ``""``. Otherwise ``_COMPLETED_HEADING`` and the sources of
+        the attempts that ran (``NOTHING_COMPLETED`` when none), then, when
+        ``task.last_failure`` is set, ``_FAILED_HEADING`` and its failure note.
+        Values are in the runtime-context block, not here.
+        """
+        if not task.attempts:
+            return ""
+        ran = "\n".join(attempt.source for attempt in task.attempts if attempt.error is None)
+        steps = f"{self._COMPLETED_HEADING}\n{ran or NOTHING_COMPLETED}"
+        failure = task.last_failure
+        if failure is not None:
+            steps += f"\n\n{self._FAILED_HEADING}\n{render_attempt_failure(failure)}"
+        return steps
 
-    def _extra_record_fields(self, task: ToolStatementTask) -> dict[str, Any]:
-        """Fields a family adds to its record; none by default."""
-        return {}
+    def _run_statement(
+        self, task: ToolAgentTask, source: str,
+    ) -> tuple[ScriptAttempt, dict[str, Any]]:
+        """
+        Run one vetted statement and commit what it left behind.
 
-    def _build_record_from_task(self, task: ToolStatementTask) -> ToolStatementAgentRecord:
-        """Assemble the completed statement record from a finished task."""
-        return self._RECORD_CLS(
-            **self._record_base_fields(task),
-            attempts=tuple(task.attempts),
-            regenerations_used=task.regenerations_used,
-            **self._extra_record_fields(task),
+        1. ``Sandbox.run`` it against the context's current values (no printed
+           output kept).
+        2. File the attempt on ``task.attempts``.
+        3. ``_commit`` the namespace to the context.
+        4. Return ``(attempt, namespace)``.
+        """
+        namespace, attempt = self._sandbox.run(
+            source, {name: variable.value for name, variable in task.context.items()},
+            stdout_limit=0, trace=self._trace_tool_calls,
         )
+        task.attempts.append(attempt)  # STATE
+        self._commit(task, namespace)
+        return attempt, namespace
 
-    @staticmethod
-    def _namespace(task: ToolStatementTask) -> dict[str, Any]:
-        """The context's current values, the snapshot a statement runs against."""
-        return {name: variable.value for name, variable in task.context.items()}
-
-    def _commit(self, task: ToolStatementTask, namespace: Mapping[str, Any]) -> None:
+    def _commit(self, task: ToolAgentTask, namespace: Mapping[str, Any]) -> None:
         """
         Write what a statement left in its namespace to ``task.context``.
 
@@ -130,21 +147,10 @@ class ToolStatementAgent(ToolAgent, ABC):
         }
         self._write_context(task, bound, create=True)  # STATE
 
-    def _issues(self, source: str, task: ToolStatementTask) -> str | None:
-        """The sandbox's vet of ``source`` against the task context, numbered
-        one per line, or ``None`` when it is clean."""
-        issues = self._sandbox.vet(source, task.context)
-        return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues)) if issues else None
-
-    def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
-        """``ToolAgent`` payload plus ``usage_report`` (``None`` when
-        ``trace_tool_calls`` is off) and ``failed_call_count`` (attempts with an error)."""
+    def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
+        """``ToolAgent`` payload plus ``failed_call_count`` (attempts with an error)."""
         payload = super().result_payload_from_task(task, result)
-        report = None
-        if self._trace_tool_calls:
-            report = build_usage_report(step for attempt in task.attempts for step in attempt.calls)
         payload.update(
-            usage_report=report,
             failed_call_count=sum(attempt.error is not None for attempt in task.attempts),
         )
         return payload

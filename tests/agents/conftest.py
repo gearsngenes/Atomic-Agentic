@@ -17,7 +17,7 @@ from atomic_agentic.models.parameters import Param
 from atomic_agentic.adapters import to_tool
 from atomic_agentic.models.agents.records import LLMRecord
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask, ToolStatementTask
+from atomic_agentic.models.agents.tasks import ThinkingTask, ToolAgentTask
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage, ToolResult
 from ..fake_engines import FakeLLMEngine
 
@@ -97,7 +97,7 @@ def make_planact_agent(
     responses: list[str],
     *,
     record_enabled: bool = False,
-    tool_calls_limit: int | None = None,
+    statements_limit: int | None = None,
     regeneration_limit: int = 5,
     post_invoke: Any = None,
     response_to_post: Any = (),
@@ -109,7 +109,7 @@ def make_planact_agent(
         description="PlanAct agent under test.",
         llm_engine=FakeLLMEngine(responses),
         record_enabled=record_enabled,
-        tool_calls_limit=tool_calls_limit,
+        statements_limit=statements_limit,
         regeneration_limit=regeneration_limit,
         post_invoke=post_invoke,
         response_to_post=response_to_post,
@@ -334,7 +334,7 @@ class StubToolAgent(_StubFamily, ToolAgent):
 class StubToolStatementAgent(_StubFamily, ToolStatementAgent):
     """Test-only concrete ToolStatementAgent (statement task class)."""
 
-    _TASK_CLS = ToolStatementTask
+    _TASK_CLS = ToolAgentTask
 
 
 def make_stub_tool_agent(**overrides: Any) -> StubToolAgent:

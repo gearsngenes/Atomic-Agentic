@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.models.agents.records import (
     AgentRecord,
+    CodeActAgentRecord,
     LLMRecord,
     PlanActAgentRecord,
     ThinkingAgentRecord,
@@ -20,7 +20,7 @@ from atomic_agentic.models.agents.records import (
     ToolStatementAgentRecord,
 )
 from atomic_agentic.models.agents.script_models import ScriptAttempt
-from atomic_agentic.models.agents.statement_models import Statement, Step
+from atomic_agentic.models.agents.statement_models import Step
 from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
 from atomic_agentic.models.results.agents import ToolUsageRecord
@@ -578,38 +578,31 @@ class TestAgentRecord:
         assert record.to_dict()["child_ids"] == [child.run_id]
 
 
-def _name(identifier: str) -> ast.Name:
-    return ast.Name(id=identifier, ctx=ast.Load())
+def _call(tool: str = "add", *, status: str = "ran", error: Exception | None = None) -> Step:
+    """One traced tool call, as ``Sandbox.run`` files it on an attempt."""
+    return Step(kind="tool", tool=tool, status=status, error=error)
 
 
-def _const(value: object) -> ast.Constant:
-    return ast.Constant(value=value)
-
-
-def _statement(
-    tool: str = "add", target: str | None = "x", *, ordinal: int = 0, status: str = "ran",
-    args: tuple = (), error: Exception | None = None,
-) -> Statement:
-    """A one-step tool statement in the given status (a failed one carries ``error``)."""
-    output = SimpleNamespace(result=1, to_dict=lambda: {"result": 1}) if status == "ran" else None
-    step = Step(kind="tool", tool=tool, args=args, output=output, status=status, error=error)
-    return Statement(ordinal=ordinal, source="", target=target, steps=(step,))
-
-
-def _failed(tool: str = "add", target: str | None = "y", *, ordinal: int = 1) -> Statement:
-    return _statement(tool, target, ordinal=ordinal, status="failed", error=ValueError("boom"))
+def _attempt(source: str = "x = add(1, 2)", *calls: Step, error: Exception | None = None) -> ScriptAttempt:
+    return ScriptAttempt(source=source, calls=calls, error=error)
 
 
 class TestToolAgentRecord:
     def test_is_an_agent_record(self) -> None:
-        record = ToolAgentRecord(run_id="run-29", user_prompt="run tools", generated_response=42, regenerations_used=2)
+        attempts = (_attempt(), _attempt("y = boom()", _call("boom", status="failed", error=ValueError("x")), error=ValueError("x")))
+        record = ToolAgentRecord(
+            run_id="run-29", user_prompt="run tools", generated_response=42,
+            attempts=attempts, regenerations_used=2,
+        )
 
         assert isinstance(record, AgentRecord)
+        assert record.attempts == attempts
         assert record.regenerations_used == 2
 
-    def test_regenerations_used_defaults_to_zero(self) -> None:
+    def test_fields_default_to_empty(self) -> None:
         record = ToolAgentRecord(run_id="run-30", user_prompt="run tools", generated_response=42)
 
+        assert record.attempts == ()
         assert record.regenerations_used == 0
 
     def test_has_no_statement_fields(self) -> None:
@@ -618,13 +611,37 @@ class TestToolAgentRecord:
         assert not hasattr(record, "statements")
         assert not hasattr(record, "failed_statements")
 
-    def test_to_dict_carries_regenerations_used(self) -> None:
-        record = ToolAgentRecord(run_id="run-34b", user_prompt="run", generated_response=42, regenerations_used=1)
+    def test_attempts_normalized_to_tuple(self) -> None:
+        record = ToolAgentRecord(run_id="run-31", user_prompt="run", generated_response=1, attempts=[_attempt()])
+
+        assert isinstance(record.attempts, tuple)
+
+    def test_rejects_a_non_sequence_attempts(self) -> None:
+        with pytest.raises(TypeError, match="ToolAgentRecord.attempts must be a list or tuple"):
+            ToolAgentRecord(
+                run_id="run-31b", user_prompt="run", generated_response=1, attempts="nope",  # type: ignore[arg-type]
+            )
+
+    def test_rejects_a_non_attempt_in_attempts(self) -> None:
+        with pytest.raises(TypeError, match=r"ToolAgentRecord.attempts\[0\] must be a ScriptAttempt"):
+            ToolAgentRecord(
+                run_id="run-32",
+                user_prompt="run", generated_response=1, attempts=("not an attempt",),  # type: ignore[arg-type]
+            )
+
+    def test_to_dict_includes_attempts_and_regenerations_used(self) -> None:
+        attempts = (_attempt(), _attempt("b = boom()", error=ValueError("bad")))
+        record = ToolAgentRecord(
+            run_id="run-34",
+            user_prompt="run tools", generated_response=42, attempts=attempts, regenerations_used=1,
+        )
 
         d = record.to_dict()
 
+        assert d["attempts"] == [a.to_dict() for a in attempts]
+        assert d["attempts"][1]["error"] == repr(ValueError("bad"))
         assert d["regenerations_used"] == 1
-        assert "statements" not in d
+        assert "statements" not in d and "failed_statements" not in d
 
     def test_inherits_agent_record_validation(self) -> None:
         with pytest.raises(TypeError, match="user_prompt"):
@@ -635,80 +652,65 @@ class TestToolAgentRecord:
         with pytest.raises(FrozenInstanceError):
             record.regenerations_used = 1  # type: ignore[misc]
 
+    def test_usage_report_counts_ran_and_failed_tool_steps_by_identity(self) -> None:
+        record = ToolAgentRecord(
+            run_id="run-38", user_prompt="do it", generated_response=None,
+            attempts=(
+                _attempt("a = add(1, 2)", _call()),
+                _attempt("b = add(1, 2)", _call()),
+                _attempt("c = add(1, 2)", _call(status="failed", error=ValueError("boom")), error=ValueError("boom")),
+            ),
+        )
 
-def _call(tool: str = "add", *, status: str = "ran", error: Exception | None = None) -> Step:
-    """One traced tool call, as ``Sandbox.run`` files it on an attempt."""
-    return Step(kind="tool", tool=tool, status=status, error=error)
+        report = record.usage_report()
 
+        assert report.total_dispatched == 3
+        assert report.total_failed == 1
+        assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=3),)
 
-def _attempt(source: str = "x = add(1, 2)", *calls: Step, error: Exception | None = None) -> ScriptAttempt:
-    return ScriptAttempt(source=source, calls=calls, error=error)
+    def test_usage_report_excludes_eval_steps(self) -> None:
+        record = ToolAgentRecord(
+            run_id="run-39", user_prompt="do it", generated_response=1,
+            attempts=(_attempt("a = add(1, 2)", _call()), _attempt("__result__ = 1", Step(kind="eval", status="ran"))),
+        )
+
+        report = record.usage_report()
+
+        assert report.total_dispatched == 1
+        assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=1),)
+
+    def test_usage_report_is_build_usage_report_over_every_attempts_calls(self) -> None:
+        from atomic_agentic.utils.agents import build_usage_report
+
+        attempts = (
+            _attempt("a = add(1, 2)", _call()),
+            _attempt("b = sub()", _call("sub", status="failed", error=ValueError("boom")), error=ValueError("boom")),
+        )
+        record = ToolAgentRecord(
+            run_id="run-40", user_prompt="do it", generated_response=None, attempts=attempts,
+        )
+
+        assert record.usage_report() == build_usage_report([c for a in attempts for c in a.calls])
+        assert build_usage_report([]).by_tool == ()
+
+    def test_an_untraced_run_has_an_empty_usage_report(self) -> None:
+        record = ToolAgentRecord(
+            run_id="run-40b", user_prompt="x", generated_response=1, attempts=(_attempt(),),
+        )
+        assert record.usage_report().total_dispatched == 0
 
 
 class TestToolStatementAgentRecord:
-    def test_is_an_agent_record(self) -> None:
-        attempts = (_attempt(), _attempt("y = boom()", _call("boom", status="failed", error=ValueError("x")), error=ValueError("x")))
+    def test_is_a_tool_agent_record_with_inherited_attempts(self) -> None:
+        attempts = (_attempt(),)
         record = ToolStatementAgentRecord(
-            run_id="run-29",
-            user_prompt="run tools",
-            generated_response=42,
-            attempts=attempts,
-            regenerations_used=2,
+            run_id="run-29b", user_prompt="x", generated_response=1, attempts=attempts, regenerations_used=1,
         )
-        assert isinstance(record, AgentRecord)
-        assert record.attempts == attempts
-        assert record.regenerations_used == 2
-
-    def test_fields_default_to_empty(self) -> None:
-        record = ToolStatementAgentRecord(run_id="run-30", user_prompt="run tools", generated_response=42)
-
-        assert record.attempts == ()
-        assert record.regenerations_used == 0
-
-    def test_the_old_statement_fields_are_gone(self) -> None:
-        record = ToolStatementAgentRecord(run_id="run-30c", user_prompt="run tools", generated_response=42)
-
-        assert not hasattr(record, "statements")
-        assert not hasattr(record, "failed_statements")
-
-    def test_attempts_normalized_to_tuple(self) -> None:
-        record = ToolStatementAgentRecord(run_id="run-31", user_prompt="run", generated_response=1, attempts=[_attempt()])
-
-        assert isinstance(record.attempts, tuple)
-
-    def test_rejects_a_non_sequence_attempts(self) -> None:
-        with pytest.raises(TypeError, match="attempts must be a list or tuple"):
-            ToolStatementAgentRecord(
-                run_id="run-31b", user_prompt="run", generated_response=1, attempts="nope",  # type: ignore[arg-type]
-            )
-
-    def test_rejects_a_non_attempt_in_attempts(self) -> None:
-        with pytest.raises(TypeError, match=r"attempts\[0\] must be a ScriptAttempt"):
-            ToolStatementAgentRecord(
-                run_id="run-32",
-                user_prompt="run", generated_response=1, attempts=("not an attempt",),  # type: ignore[arg-type]
-            )
-
-    def test_to_dict_includes_attempts_and_regenerations_used(self) -> None:
-        attempts = (_attempt(), _attempt("b = boom()", error=ValueError("bad")))
-        record = ToolStatementAgentRecord(
-            run_id="run-34",
-            user_prompt="run tools", generated_response=42, attempts=attempts, regenerations_used=1,
-        )
-        d = record.to_dict()
-        assert d["attempts"] == [a.to_dict() for a in attempts]
-        assert d["attempts"][1]["error"] == repr(ValueError("bad"))
-        assert d["regenerations_used"] == 1
-        assert "statements" not in d and "failed_statements" not in d
-
-    def test_is_a_tool_agent_record(self) -> None:
-        record = ToolStatementAgentRecord(run_id="run-29b", user_prompt="x", generated_response=1)
 
         assert isinstance(record, ToolAgentRecord)
-
-    def test_inherits_agent_record_validation(self) -> None:
-        with pytest.raises(TypeError, match="user_prompt"):
-            ToolStatementAgentRecord(run_id="run-35", user_prompt=123, generated_response="raw")  # type: ignore[arg-type]
+        assert record.attempts == attempts
+        assert record.to_dict()["attempts"] == [a.to_dict() for a in attempts]
+        assert record.usage_report().total_dispatched == 0
 
     def test_is_frozen(self) -> None:
         record = ToolStatementAgentRecord(run_id="run-36", user_prompt="run", generated_response="raw")
@@ -733,52 +735,47 @@ class TestToolStatementAgentRecord:
         record = ToolStatementAgentRecord(run_id="run-37b", user_prompt="x", generated_response=1)
         assert record.render_as_code() == ""
 
-    def test_usage_report_counts_ran_and_failed_tool_steps_by_identity(self) -> None:
-        record = ToolStatementAgentRecord(
-            run_id="run-38", user_prompt="do it", generated_response=None,
-            attempts=(
-                _attempt("a = add(1, 2)", _call()),
-                _attempt("b = add(1, 2)", _call()),
-                _attempt("c = add(1, 2)", _call(status="failed", error=ValueError("boom")), error=ValueError("boom")),
-            ),
+
+class TestCodeActAgentRecord:
+    def test_is_a_tool_agent_record_with_inherited_attempts(self) -> None:
+        attempts = (_attempt("x = 1", error=ValueError("bad")), _attempt("x = 2"))
+        record = CodeActAgentRecord(
+            run_id="run-37c", user_prompt="x", generated_response=2, attempts=attempts,
         )
 
-        report = record.usage_report()
-
-        assert report.total_dispatched == 3
-        assert report.total_failed == 1
-        assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=3),)
-
-    def test_usage_report_excludes_eval_steps(self) -> None:
-        record = ToolStatementAgentRecord(
-            run_id="run-39", user_prompt="do it", generated_response=1,
-            attempts=(_attempt("a = add(1, 2)", _call()), _attempt("__result__ = 1", Step(kind="eval", status="ran"))),
-        )
-
-        report = record.usage_report()
-
-        assert report.total_dispatched == 1
-        assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=1),)
-
-    def test_usage_report_is_build_usage_report_over_every_attempts_calls(self) -> None:
-        from atomic_agentic.utils.agents import build_usage_report
-
-        attempts = (
-            _attempt("a = add(1, 2)", _call()),
-            _attempt("b = sub()", _call("sub", status="failed", error=ValueError("boom")), error=ValueError("boom")),
-        )
-        record = ToolStatementAgentRecord(
-            run_id="run-40", user_prompt="do it", generated_response=None, attempts=attempts,
-        )
-
-        assert record.usage_report() == build_usage_report([c for a in attempts for c in a.calls])
-        assert build_usage_report([]).by_tool == ()
-
-    def test_an_untraced_run_has_an_empty_usage_report(self) -> None:
-        record = ToolStatementAgentRecord(
-            run_id="run-40b", user_prompt="x", generated_response=1, attempts=(_attempt(),),
-        )
+        assert isinstance(record, ToolAgentRecord)
+        assert record.attempts == attempts
         assert record.usage_report().total_dispatched == 0
+
+    def test_rewrites_used_counts_attempts_after_the_first(self) -> None:
+        record = CodeActAgentRecord(
+            run_id="run-37d", user_prompt="x", generated_response=2,
+            attempts=(_attempt(), _attempt(), _attempt()),
+        )
+
+        assert record.rewrites_used == 2
+        assert CodeActAgentRecord(run_id="run-37e", user_prompt="x", generated_response=1).rewrites_used == 0
+
+    def test_to_dict_adds_rewrites_used_to_the_shared_fields(self) -> None:
+        record = CodeActAgentRecord(
+            run_id="run-37f", user_prompt="x", generated_response=2,
+            attempts=(_attempt(), _attempt()), regenerations_used=1,
+        )
+
+        d = record.to_dict()
+
+        assert d["rewrites_used"] == 1
+        assert d["regenerations_used"] == 1
+        assert len(d["attempts"]) == 2
+
+    def test_render_as_code_is_the_last_attempts_script(self) -> None:
+        record = CodeActAgentRecord(
+            run_id="run-37g", user_prompt="x", generated_response=2,
+            attempts=(_attempt("x = 1"), _attempt("x = 2")),
+        )
+
+        assert record.render_as_code() == "x = 2"
+        assert CodeActAgentRecord(run_id="run-37h", user_prompt="x", generated_response=1).render_as_code() == ""
 
 
 class TestThinkingAgentRecord:
@@ -855,7 +852,7 @@ class TestPlanActAgentRecord:
     def test_is_a_tool_agent_record_with_repair_rounds(self) -> None:
         record = PlanActAgentRecord(
             run_id="run-48", user_prompt="do it", generated_response=5,
-            statements=(_statement(),), repair_rounds_used=2,
+            attempts=(_attempt(),), repair_rounds_used=2,
         )
 
         assert isinstance(record, ToolStatementAgentRecord)
@@ -863,37 +860,27 @@ class TestPlanActAgentRecord:
         assert record.repair_rounds_used == 2
         assert PlanActAgentRecord(run_id="run-48b", user_prompt="x", generated_response=1).repair_rounds_used == 0
 
-    def test_to_dict_handles_every_step_shape_without_crashing(self) -> None:
+    def test_to_dict_extends_the_inherited_dict_with_repair_rounds(self) -> None:
         # Regression guard for the documented slots=True-under-inheritance
-        # super() gotcha -- exercises Statement.to_dict() across every step
-        # shape, plus PlanActAgentRecord.to_dict()'s own super() call.
-        statements = (
-            Statement(
-                ordinal=0, source="x = 1", target="x",
-                steps=(Step(kind="eval", args=(_const(1),), output=1, status="ran"),),
-            ),
-            _statement("add", "y", ordinal=1, args=(_name("x"), _const(2))),
-            _statement(PY_BUILTIN_ALIAS, "z", ordinal=2, args=("len", _name("y"))),
-            _statement(ATTR_ALIAS, "w", ordinal=3, args=(_name("y"), "method")),
-            Statement(
-                ordinal=4, source="__result__ = w", target="__result__",
-                steps=(Step(kind="eval", args=(_name("w"),), output=5, status="ran"),),
-            ),
+        # super() gotcha across the three-level record chain.
+        attempts = (
+            _attempt("x = 1"),
+            _attempt("y = x + 2"),
+            _attempt("z = boom(y)", _call("boom", status="failed", error=ValueError("boom")), error=ValueError("boom")),
         )
-        failed = (_failed("add", "f", ordinal=5),)
         record = PlanActAgentRecord(
             run_id="run-49",
-            user_prompt="do it", generated_response=5, statements=statements, failed_statements=failed,
-            repair_rounds_used=1,
+            user_prompt="do it", generated_response=5, attempts=attempts,
+            regenerations_used=1, repair_rounds_used=1,
         )
 
         d = record.to_dict()
 
-        assert len(d["statements"]) == 5
-        assert len(d["failed_statements"]) == 1
-        assert d["failed_statements"][0]["steps"][0]["error"] == repr(ValueError("boom"))
+        assert len(d["attempts"]) == 3
+        assert d["attempts"][2]["error"] == repr(ValueError("boom"))
+        assert d["regenerations_used"] == 1
         assert d["repair_rounds_used"] == 1
-        assert "dispatch_breakdown" not in dir(record)
+        assert record.usage_report().total_failed == 1
 
 
 class TestRecordSummary:

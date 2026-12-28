@@ -19,6 +19,7 @@ from atomic_agentic.utils.agents import (
     render_attempts,
     reject_unsupported_forms,
     resolve_statement_args,
+    statement_sources,
     step_source,
 )
 
@@ -267,6 +268,34 @@ class TestEvaluateExprAttributeError:
         assert evaluate_expr(ast.parse("a + 1", mode="eval").body, {"a": 2}) == 3
 
 
+class TestStatementSources:
+    def test_every_top_level_statement_is_returned_as_written(self) -> None:
+        text, sources = statement_sources("a   = 1\nb = add(a,\n    2)\n__result__ = b")
+
+        assert text == "a   = 1\nb = add(a,\n    2)\n__result__ = b"
+        assert sources == ["a   = 1", "b = add(a,\n    2)", "__result__ = b"]
+
+    def test_the_fence_is_stripped_from_the_returned_text(self) -> None:
+        text, sources = statement_sources("```python\nx = 1\ny = 2\n```")
+
+        assert text == "x = 1\ny = 2"
+        assert sources == ["x = 1", "y = 2"]
+
+    def test_bare_strings_are_dropped_wherever_they_sit(self) -> None:
+        _, sources = statement_sources('"plan"\nx = 1\n"note"\ny = 2\n"end"')
+
+        assert sources == ["x = 1", "y = 2"]
+
+    def test_a_syntax_error_is_a_value_error_with_its_line(self) -> None:
+        with pytest.raises(ValueError, match=r"^line 2: "):
+            statement_sources("x = 1\ny = (")
+
+    @pytest.mark.parametrize("text", ["", "# only a comment", '"only a note"'])
+    def test_no_statement_is_a_value_error(self, text: str) -> None:
+        with pytest.raises(ValueError, match="no statement found in the reply"):
+            statement_sources(text)
+
+
 class TestFirstStatementSource:
     def test_the_first_statement_is_returned_as_written(self) -> None:
         assert first_statement_source("x   =   add(1,2)") == ("x   =   add(1,2)", 0)
@@ -285,6 +314,9 @@ class TestFirstStatementSource:
 
     def test_comment_lines_are_inert(self) -> None:
         assert first_statement_source("# note\nx = 1") == ("x = 1", 0)
+
+    def test_a_bare_string_after_the_first_statement_is_not_counted(self) -> None:
+        assert first_statement_source('x = 1\n"note"\ny = 2') == ("x = 1", 1)
 
     def test_a_syntax_error_is_a_value_error_with_its_line(self) -> None:
         with pytest.raises(ValueError, match=r"^line 2: "):

@@ -15,7 +15,6 @@ from .thoughts import QAThought
 from .tasks import (
     AgentTask,
     ToolAgentTask,
-    ToolStatementTask,
     PlanActTask,
     ReActTask,
     CodeActTask,
@@ -41,7 +40,6 @@ __all__ = [
     "WorkingVariable",
     "AgentTask",
     "ToolAgentTask",
-    "ToolStatementTask",
     "PlanActTask",
     "ReActTask",
     "CodeActTask",

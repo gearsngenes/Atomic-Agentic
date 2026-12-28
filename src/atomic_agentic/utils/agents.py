@@ -29,6 +29,7 @@ __all__ = [
     "extract_identifiers",
     "reject_unsupported_forms",
     "strip_code_fence",
+    "statement_sources",
     "first_statement_source",
     "render_attempt_failure",
     "render_attempts",
@@ -112,17 +113,16 @@ def strip_code_fence(raw_text: str) -> str:
     return text
 
 
-def first_statement_source(raw_text: str) -> tuple[str, int]:
+def statement_sources(raw_text: str) -> tuple[str, list[str]]:
     """
-    The first statement of a generation as the model wrote it, and how many
-    later ones were ignored. Raises ``ValueError`` for every rejection.
+    The fence-stripped script text and the source of each top-level statement
+    in it. Raises ``ValueError`` for every rejection.
 
     1. ``strip_code_fence``, ``ast.parse`` (a ``SyntaxError`` becomes a
        ``ValueError``: ``line N: msg``).
-    2. Drop leading bare-string statements (inert notes).
+    2. Drop every bare-string statement (inert notes).
     3. No statement left: ``ValueError``.
-    4. Return its source text (``ast.get_source_segment``) and the number of
-       statements after it.
+    4. Return the text and each statement's source (``ast.get_source_segment``).
     """
     text = strip_code_fence(raw_text)
     try:
@@ -130,17 +130,23 @@ def first_statement_source(raw_text: str) -> tuple[str, int]:
     except SyntaxError as e:
         raise ValueError(f"line {e.lineno}: {e.msg}") from e
 
-    body = list(tree.body)
-    while (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        body.pop(0)
+    body = [
+        node for node in tree.body
+        if not (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        )
+    ]
     if not body:
         raise ValueError("no statement found in the reply; reply with one ```python block.")
-    return ast.get_source_segment(text, body[0]), len(body) - 1
+    return text, [ast.get_source_segment(text, node) for node in body]
+
+
+def first_statement_source(raw_text: str) -> tuple[str, int]:
+    """``statement_sources``; the first source and ``len(sources) - 1``."""
+    _, sources = statement_sources(raw_text)
+    return sources[0], len(sources) - 1
 
 
 def render_attempt_failure(attempt: ScriptAttempt) -> str:

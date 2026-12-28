@@ -62,10 +62,7 @@ def build(kind: str):
 
 
 def executed(agent) -> str:
-    record = agent.get_conversation().records[-1]
-    if hasattr(record, "attempts"):  # CodeAct: the scripts that ran
-        return record.attempts[-1].source.rstrip()
-    return record.render_as_code()
+    return agent.get_conversation().records[-1].render_as_code().rstrip()
 
 
 # (turn text, optional action run before the turn)

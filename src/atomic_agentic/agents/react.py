@@ -10,8 +10,8 @@ round (the statements that ran so far, and the last statement's failure if it
 failed). The run ends when a statement that ran cleanly leaves ``__result__``
 in its namespace, or with ``None`` when ``statements_limit`` is spent first. A
 cousin of ``PlanActAgent`` (one generated plan, many statements) that shares
-``ToolAgent``'s ``_reject_draft`` and ``ToolStatementAgent``'s ``_commit``,
-collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
+``ToolAgent``'s ``_reject_draft`` and ``ToolStatementAgent``'s
+``_run_statement``, collapsed to one statement per round: ``think`` drafts and vets, ``act`` runs,
 commits, then concludes or thinks again.
 
 The statement grammar is ``Sandbox.vet``'s statement grammar (see the sandbox
@@ -57,7 +57,6 @@ from ..constants.agents import SCRIPT_RESULT_NAME
 from ..constants.prompts import (
     DEFAULT_PRE_INVOKE,
     LAST_STATEMENT_NOTICE,
-    NOTHING_COMPLETED,
     REACTOR_PROMPT,
     STATEMENT_COMPLETED_HEADING,
     STATEMENT_DIRECTIVE,
@@ -72,7 +71,7 @@ from ..mcp import MCPClientHub
 from ..models.agents.records import LLMRecord
 from ..models.agents.script_models import ScriptAttempt
 from ..models.agents.tasks import ReActTask
-from ..utils.agents import first_statement_source, render_attempt_failure
+from ..utils.agents import first_statement_source
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +89,8 @@ class ReActAgent(ToolStatementAgent):
     """
 
     _TASK_CLS = ReActTask
+    _COMPLETED_HEADING = STATEMENT_COMPLETED_HEADING
+    _FAILED_HEADING = STATEMENT_FAILED_HEADING
     TOOL_INSTRUCTIONS = REACTOR_PROMPT
     _REJECTION_NOTICE = STATEMENT_REJECTION_NOTICE
 
@@ -116,8 +117,8 @@ class ReActAgent(ToolStatementAgent):
         """
         Everything forwards to ``ToolAgent.__init__`` (one statement runs per
         round, so there is no concurrency knob); ``statements_limit`` is
-        validated through its setter. There is no ``fail_fast``,
-        ``tool_calls_limit`` or ``replanning_limit``.
+        validated through its setter. There is no ``fail_fast`` or
+        ``replanning_limit``.
         """
         super().__init__(
             name=name,
@@ -142,19 +143,6 @@ class ReActAgent(ToolStatementAgent):
     # ------------------------------------------------------------------ #
     # Render hooks
     # ------------------------------------------------------------------ #
-    def _render_steps(self, task: ReActTask) -> str:
-        """Round one has no steps block; later rounds show the sources of the
-        statements that ran and, after a failure, that failure. Values are in
-        the runtime-context block, not here."""
-        if not task.attempts:
-            return ""
-        ran = "\n".join(attempt.source for attempt in task.attempts if attempt.error is None)
-        steps = f"{STATEMENT_COMPLETED_HEADING}\n{ran or NOTHING_COMPLETED}"
-        failure = task.last_failure
-        if failure is not None:
-            steps += f"\n\n{STATEMENT_FAILED_HEADING}\n{render_attempt_failure(failure)}"
-        return steps
-
     def _render_directive(self, task: ReActTask) -> str:
         """The next-statement request (failure wording after a failure), then
         the live statements-remaining line when a limit is set."""
@@ -163,7 +151,7 @@ class ReActAgent(ToolStatementAgent):
             if task.last_failure is not None
             else STATEMENT_DIRECTIVE
         )
-        remaining = self._statements_remaining(task)
+        remaining = None if self._statements_limit is None else max(self._statements_limit - len(task.attempts), 0)
         if remaining is not None:
             directive += "\n\n" + STATEMENTS_REMAINING_LINE.format(
                 remaining=remaining, limit=self._statements_limit
@@ -240,8 +228,10 @@ class ReActAgent(ToolStatementAgent):
             logger.debug(
                 f"ReActAgent.{self.name}: ignored {dropped} statement(s) after the first"
             )
-        issues = self._issues(source, task)
-        return ("", issues) if issues else (source, None)
+        issues = self._sandbox.vet(source, task.context)
+        if issues:
+            return "", "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues))
+        return source, None
 
     # ------------------------------------------------------------------ #
     # Act: run the statement
@@ -250,21 +240,14 @@ class ReActAgent(ToolStatementAgent):
         """
         Run this round's statement, commit its namespace, then conclude or think again.
 
-        1. ``Sandbox.run`` the staged statement against the context's current values
-           (no printed output kept).
-        2. File the attempt and clear the staged statement.
-        3. ``_commit`` the namespace to the context.
-        4. ``_conclude``: a ``__result__`` or a spent budget finishes, anything
+        1. ``_run_statement`` the staged statement (runs it, files the attempt,
+           commits the namespace).
+        2. Clear the staged statement.
+        3. ``_conclude``: a ``__result__`` or a spent budget finishes, anything
            else thinks again.
         """
-        namespace, attempt = self._sandbox.run(
-            task.statement, self._namespace(task),
-            stdout_limit=0, trace=self._trace_tool_calls,
-        )
-        task.attempts.append(attempt)  # STATE
+        attempt, namespace = self._run_statement(task, task.statement)
         task.statement = ""  # STATE: nothing stays staged
-
-        self._commit(task, namespace)
         self._conclude(task, attempt, namespace)
         return task
 
@@ -283,7 +266,7 @@ class ReActAgent(ToolStatementAgent):
         """
         if attempt.error is None and SCRIPT_RESULT_NAME in namespace:
             self._finish(task, namespace[SCRIPT_RESULT_NAME])
-        elif self._statements_remaining(task) == 0:
+        elif self._statements_limit is not None and len(task.attempts) >= self._statements_limit:
             logger.warning(
                 f"ReActAgent.{self.name}: reached statements_limit="
                 f"{self._statements_limit} without a __result__; returning None."

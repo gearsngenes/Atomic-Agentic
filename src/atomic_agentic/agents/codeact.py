@@ -42,7 +42,7 @@ from ..mcp import MCPClientHub
 from ..models.agents.records import CodeActAgentRecord, LLMRecord
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
-from ..utils.agents import build_usage_report, strip_code_fence
+from ..utils.agents import strip_code_fence
 from ..utils.core import best_effort_copy, find_non_data
 from ..utils.codeact import render_script_failure
 from ..utils.script import script_reserved_context_names
@@ -73,6 +73,7 @@ class CodeActAgent(ToolAgent):
     """
 
     _TASK_CLS = CodeActTask
+    _RECORD_CLS = CodeActAgentRecord
     result_cls: ClassVar[type[CodeActAgentResult]] = CodeActAgentResult
     _IS_CODEACT = True
     TOOL_INSTRUCTIONS = CODEACT_PROMPT
@@ -361,22 +362,8 @@ class CodeActAgent(ToolAgent):
     # ------------------------------------------------------------------ #
     # Record and result construction
     # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: CodeActTask) -> CodeActAgentRecord:
-        """A direct field copy from a finished ``CodeActTask``."""
-        return CodeActAgentRecord(
-            **self._record_base_fields(task),
-            attempts=tuple(task.attempts),
-            regenerations_used=task.regenerations_used,
-        )
-
     def result_payload_from_task(self, task: CodeActTask, result: Any) -> dict[str, Any]:
-        """``ToolAgent`` payload plus ``rewrites_used`` and ``usage_report``
-        (``None`` when tool calls are not traced)."""
+        """``ToolAgent`` payload plus ``rewrites_used``."""
         payload = super().result_payload_from_task(task, result)
-        report = None
-        if self._trace_tool_calls:
-            report = build_usage_report(
-                step for attempt in task.attempts for step in attempt.calls
-            )
-        payload.update(rewrites_used=task.rewrites_used, usage_report=report)
+        payload.update(rewrites_used=task.rewrites_used)
         return payload

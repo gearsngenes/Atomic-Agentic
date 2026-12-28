@@ -160,12 +160,12 @@ STATEMENT_REJECTION_NOTICE = (
 
 # Directives (the closing user message of a round)
 PLAN_DIRECTIVE = "Write a plan to accomplish this task now."
-PLAN_LIMIT_LINE = "You may spend at most {limit} tool calls in total."
+PLAN_LIMIT_LINE = "You may run at most {limit} statements in total."
 PLAN_REPAIR_DIRECTIVE = (
     "Continue planning the rest of this task, fixing what failed above. Use the "
     "existing work done to guide you on what the next steps should be."
 )
-PLAN_REPAIR_REMAINING = " Tool calls remaining: {remaining} of {limit}."
+PLAN_REPAIR_REMAINING = " Statements remaining: {remaining} of {limit}."
 STATEMENT_DIRECTIVE = (
     "Write the NEXT single statement for the current task, or assign `__result__` "
     "with the answer if the task is complete."
