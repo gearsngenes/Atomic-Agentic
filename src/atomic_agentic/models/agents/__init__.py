@@ -8,8 +8,7 @@ from .records import (
     ThinkingAgentRecord,
 )
 from .conversations import Conversation
-from .statement_models import Statement, Step
-from .script_models import ScriptAttempt
+from .script_models import ScriptAttempt, Step
 from .context import ContextVariable, WorkingVariable
 from .thoughts import QAThought
 from .tasks import (
@@ -34,7 +33,6 @@ __all__ = [
     "ThinkingAgentRecord",
     "Conversation",
     "Step",
-    "Statement",
     "ScriptAttempt",
     "ContextVariable",
     "WorkingVariable",

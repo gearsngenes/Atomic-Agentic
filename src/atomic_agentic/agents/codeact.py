@@ -44,8 +44,7 @@ from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import strip_code_fence
 from ..utils.core import best_effort_copy, find_non_data
-from ..utils.codeact import render_script_failure
-from ..utils.script import script_reserved_context_names
+from ..utils.codeact import render_script_failure, script_reserved_context_names
 
 logger = logging.getLogger(__name__)
 

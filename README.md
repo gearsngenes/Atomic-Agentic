@@ -725,12 +725,11 @@ names all follow Python's own rule, so one name works the same everywhere:
 - An MCP tool's `remote_name` stays the server's raw spelling (not normalized); a padded one is rejected.
 - A remote tool whose name is not a valid identifier (`get-weather`) is rejected at registration with an error that names it; leave it out with the hub's `exclude_names`.
 
-A few kinds add their own limits: a sandbox tool name may not be one of the
-parser's sentinel names (`py_builtin`, `__attr__`), a `_SUB_`-prefixed name or
-any real Python builtin; a parameter may not be named
+A few kinds add their own limits: a sandbox tool name may not be a framework
+name (`__attr__`, `__result__`, `__builtins__`) or any real Python builtin; a parameter may not be named
 `return_atomic_result_object`; a context variable may not start with
 `task_result_` when the caller writes it. PlanAct and ReAct also reject a
-context variable named like a builtin, a framework name or `_SUB_`, at the
+context variable named like a builtin or a framework name, at the
 start of a run.
 
 ------------------------------------------------------------------------

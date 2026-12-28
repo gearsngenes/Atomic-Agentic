@@ -4,12 +4,64 @@ The CodeAct unit of execution: one whole script per attempt.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .statement_models import Step
+from ...utils.core import render_value
+from ..results import AtomicResult
 
-__all__ = ["ScriptAttempt"]
+__all__ = ["ScriptAttempt", "Step"]
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """
+    One traced call of a registered tool, filed on a ``ScriptAttempt``. Frozen.
+
+    Fields
+    ------
+    tool : str
+        The registered tool id.
+    args : tuple
+        The call's positional arguments, as passed.
+    kwargs : dict
+        The call's keyword arguments, as passed.
+    output : Any
+        The tool's full ``AtomicResult`` envelope; ``None`` when the call failed.
+    error : Exception | None
+        The live exception of a failed call.
+    status : str
+        ``"ran"`` or ``"failed"``.
+    """
+
+    tool: str
+    args: tuple[Any, ...] = ()
+    kwargs: dict[str, Any] = field(default_factory=dict)
+    output: Any = None
+    error: Optional[Exception] = None
+    status: str = "ran"
+
+    @property
+    def result(self) -> Optional[AtomicResult]:
+        """The full result envelope of a call that ran; else ``None``."""
+        return self.output if self.status == "ran" else None
+
+    @property
+    def value(self) -> Any:
+        """The plain value (``result.result``) of a call that ran; else ``None``."""
+        return self.output.result if self.status == "ran" else None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Debugging/observability snapshot; never used to rebuild a step."""
+        return {
+            "tool": self.tool,
+            "args": [render_value(v) for v in self.args],
+            "kwargs": {k: render_value(v) for k, v in self.kwargs.items()},
+            "result": None if self.result is None else self.result.to_dict(),
+            "value": self.value,
+            "error": None if self.error is None else repr(self.error),
+            "status": self.status,
+        }
 
 
 @dataclass(frozen=True, slots=True)

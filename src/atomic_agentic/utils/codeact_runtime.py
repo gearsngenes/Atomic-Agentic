@@ -28,7 +28,7 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.sandbox import ImportClause, TypeAccess
-from ..models.agents.statement_models import Step
+from ..models.agents.script_models import Step
 from .core import _SCALAR_TYPES
 from .codeact import _FILENAME
 from .core import run_coro_sync
@@ -333,7 +333,7 @@ def _traced_tool_function(
             error = e
         if not (calls and calls[0] is None):  # the run is over once it holds only None
             calls.append(Step(
-                kind="tool", tool=tool_name, args=args, kwargs=kwargs,
+                tool=tool_name, args=args, kwargs=kwargs,
                 output=envelope, error=error, status="failed" if error else "ran",
             ))
         if error is not None:

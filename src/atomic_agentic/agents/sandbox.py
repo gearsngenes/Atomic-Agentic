@@ -39,13 +39,11 @@ and the settings are then shared). It holds:
   attribute tables and the grammar they use: CodeAct's, or the statement grammar, one
   assignment or one call per statement; a standalone CodeAct caller wants ``is_codeact=True``).
 
-The derived read surfaces are what the gates and the parsers read: ``builtins``, the gates'
+The derived read surfaces are what the run and the gate read: ``builtins``, the
 ``attr_rules`` (per type a frozenset of names, or a ``TypeAccess`` that also admits names
 the type gains at run time) and ``attr_names`` (every name some type lists: the
-draft-time preflight). A change to a level or to ``allow`` / ``revoke`` rebuilds them and
-the two statement gates, so ``dispatch_tools`` always reflects the settings in force (a
-gate fetched earlier keeps its old tables); defined classes feed neither, and imports feed
-``attr_names`` only (the names they grant). No
+draft-time preflight). A change to a level or to ``allow`` / ``revoke`` rebuilds them;
+defined classes feed neither, and imports feed ``attr_names`` only (the names they grant). No
 name starting with ``_`` can ever be allowed, so dunder and private names are absent
 from every table by construction.
 """
@@ -68,7 +66,7 @@ from typing import Any, Literal, Optional
 
 from ..a2a import A2AClientHub
 from ..adapters import to_tool, to_tools
-from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, PY_BUILTIN_ALIAS
+from ..constants.agents import DUNDER_ATTRIBUTE_PATTERN
 from ..constants.sandbox import (
     BUILTIN_LEVELS,
     CODE_ATTRS,
@@ -87,14 +85,13 @@ from ..mcp import MCPClientHub
 from ..models.agents.sandbox import DefinedClass, ImportClause, TypeAccess
 from ..models.agents.script_models import ScriptAttempt
 from ..utils.codeact import (
-    check_script, class_attribute_names, class_source_text, gate_script, resolve_import, type_attribute_names,
+    check_script, check_script_tool_name, class_attribute_names, class_source_text, gate_script, resolve_import,
+    type_attribute_names,
 )
 from ..utils.codeact_runtime import build_namespace, execute_script, find_script_instances, scrub_error
 from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
-from ..utils.script import check_script_tool_name
 from ..utils.statement_vet import check_statement_script
-from .statement_gates import make_attr_gate, make_builtin_gate
 
 __all__ = ["Sandbox"]
 
@@ -119,7 +116,7 @@ def _check_script_name(name: str, method: str) -> None:
     except ValueError:
         raise ValueError(
             f"Sandbox.{method}: {name!r} cannot be used as a script name "
-            "(a reserved framework name, a '_SUB_' prefix or a Python builtin)."
+            "(a reserved framework name or a Python builtin)."
         ) from None
 
 
@@ -593,19 +590,10 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             f"you wrote, Sandbox.define({qualname})."
         )
 
-    @property
-    def dispatch_tools(self) -> dict[str, AtomicInvokable]:
-        """The tools a statement step can dispatch to: the registered tools plus
-        this sandbox's builtin and attribute gates under their reserved names."""
-        return {
-            **self._tools,
-            PY_BUILTIN_ALIAS: self._builtin_gate,
-            ATTR_ALIAS: self._attr_gate,
-        }
-
     def _refresh(self) -> None:
         """
-        Recompute what the levels and ``allow`` decide, then rebuild the two statement gates.
+        Recompute the tables the levels, ``allow`` and the imports decide; the run and the gate read
+        ``builtins``, ``attr_rules`` and ``attr_names``.
 
         1. ``_builtins``: the flag's table at ``builtin_level``.
         2. ``_level_table``: the flag's member table at ``member_level``, with the file-object
@@ -643,8 +631,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._attr_names = frozenset(granted).union(
             *(rule.known if isinstance(rule, TypeAccess) else rule for rule in rules.values())
         )
-        self._builtin_gate = make_builtin_gate(self)
-        self._attr_gate = make_attr_gate(self)
 
     # ------------------------------------------------------------------ #
     # Vetting and running a script

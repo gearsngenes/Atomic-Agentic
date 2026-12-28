@@ -59,9 +59,9 @@ from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
 from ..utils.agents import build_usage_report
+from ..utils.codeact import script_context_clashes, script_reserved_context_names
 from ..utils.core import best_effort_copy, find_non_data
 from ..utils.rendering import frame_content, render_context_entries, render_task_block
-from ..utils.script import script_context_clashes, script_reserved_context_names
 from .sandbox import Sandbox
 
 
@@ -505,7 +505,7 @@ class ToolAgent(Agent, ABC):
            ``record`` never writes them back. The RUNTIME CONTEXT block does not
            list them (``_render_task_block``); the history labels them.
         3. RULE: no context name is also a registered tool id, and none is a
-           framework name, a Python builtin or a ``_SUB_`` name. Either raises
+           framework name or a Python builtin. Either raises
            ``ValueError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
@@ -530,7 +530,7 @@ class ToolAgent(Agent, ABC):
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {reserved!r} are reserved (a framework name, "
-                "a Python builtin or a `_SUB_` name). Rename or forget the "
+                "or a Python builtin). Rename or forget the "
                 "variable."
             )
 

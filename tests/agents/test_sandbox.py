@@ -14,7 +14,7 @@ from collections.abc import Mapping
 import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS
 from atomic_agentic.constants.sandbox import (
     INSTANCE_LEVELS,
     MEMBER_LEVELS,
@@ -58,7 +58,7 @@ class TestConstruction:
         with pytest.raises(ValueError, match="duplicate tool name"):
             Sandbox([add, add])
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
+    @pytest.mark.parametrize("name", [ATTR_ALIAS, "len", "sorted"])
     def test_a_name_a_statement_could_never_reach_raises_at_seed(self, name: str) -> None:
         with pytest.raises(ValueError):
             Sandbox([_tool(name)])
@@ -334,32 +334,22 @@ class TestFileLevel:
 
 
 class TestSettersTakeEffect:
-    def test_a_builtin_level_change_updates_the_surfaces_and_the_gate(self) -> None:
+    def test_a_builtin_level_change_updates_the_surfaces_and_the_run(self) -> None:
         box = Sandbox()
         box.builtin_level = "none"
 
         assert box.builtins == frozenset()
-        with pytest.raises(Exception, match="python builtin 'len'"):
-            box.dispatch_tools[PY_BUILTIN_ALIAS].invoke({"name": "len", "args": ([1],), "kwargs": {}})
+        assert box.vet("n = len([1])")
         box.builtin_level = "standard"
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS].invoke({"name": "len", "args": ([1],), "kwargs": {}}).result == 1
+        assert box.run("n = len([1])")[0]["n"] == 1
 
-    def test_a_member_level_change_updates_the_surfaces_and_the_gate(self) -> None:
+    def test_a_member_level_change_updates_the_surfaces_and_the_run(self) -> None:
         box = Sandbox()
         box.member_level = "read_only"
 
-        gate = box.dispatch_tools[ATTR_ALIAS]
-        assert gate.invoke({"obj": [1], "attr_name": "count", "args": (1,), "kwargs": {}}).result == 1
-        with pytest.raises(Exception, match="list.append"):
-            gate.invoke({"obj": [1], "attr_name": "append", "args": (2,), "kwargs": {}})
-
-    def test_an_earlier_gate_keeps_the_old_tables(self) -> None:
-        box = Sandbox()
-        old = box.dispatch_tools[ATTR_ALIAS]
-        box.member_level = "none"
-
-        assert old.invoke({"obj": [1], "attr_name": "count", "args": (1,), "kwargs": {}}).result == 1
-        assert box.dispatch_tools[ATTR_ALIAS] is not old
+        assert "append" not in box.attr_names and "count" in box.attr_names
+        assert box.run("n = [1].count(1)")[0]["n"] == 1
+        assert box.vet("items = [1]\nitems.append(2)")
 
     def test_an_invalid_value_changes_nothing(self) -> None:
         box = Sandbox()
@@ -514,12 +504,11 @@ class TestAllowLists:
 
     def test_an_allowed_attribute_is_usable_through_the_gate(self) -> None:
         box = Sandbox()
-        gate = box.dispatch_tools[ATTR_ALIAS]
-        with pytest.raises(Exception, match="on ._Widget. values"):
-            gate.invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}})
+        context = {"w": _Widget()}
+        assert box.vet("n = w.grow()", context)
         box.allow(_Widget, accept=["grow"])
 
-        assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}}).result == 1
+        assert box.run("n = w.grow()", context)[0]["n"] == 1
 
     def test_allow_none_is_a_type_error(self) -> None:
         with pytest.raises(TypeError, match="must be a type"):
@@ -528,11 +517,7 @@ class TestAllowLists:
             Sandbox().revoke(None)  # type: ignore[arg-type]
 
     def test_a_value_of_an_unlisted_type_is_refused_whatever_the_name(self) -> None:
-        box = Sandbox()
-        gate = box.dispatch_tools[ATTR_ALIAS]
-
-        with pytest.raises(Exception, match="on ._Widget. values"):
-            gate.invoke({"obj": _Widget(), "attr_name": "strip", "args": (), "kwargs": {}})
+        assert Sandbox().run("n = w.strip()", {"w": _Widget()})[1].error is not None
 
 
 class TestDerivedViews:
@@ -544,17 +529,6 @@ class TestDerivedViews:
         assert "grow" in box.attr_names
         box.revoke(_Widget)
         assert "grow" not in box.attr_names
-
-    def test_define_and_undefine_leave_the_statement_gates_alone(self) -> None:
-        box = _code_box()
-        gate = box.dispatch_tools[ATTR_ALIAS]
-
-        box.define(Ledger)
-        box.undefine("Ledger")
-
-        assert box.dispatch_tools[ATTR_ALIAS] is gate
-        box.member_level = "read_only"
-        assert box.dispatch_tools[ATTR_ALIAS] is not gate
 
 
 class TestToDictAndSharing:
@@ -585,16 +559,6 @@ class TestToDictAndSharing:
         first.allow(_Widget, accept=["grow"])
 
         assert second.member_level == "read_mutate" and _Widget not in second.attr_rules
-        assert second.dispatch_tools[ATTR_ALIAS] is not first.dispatch_tools[ATTR_ALIAS]
-
-
-class TestDispatchTools:
-    def test_is_the_tools_plus_the_two_gates_under_their_reserved_names(self) -> None:
-        box = Sandbox([add])
-        tools = box.dispatch_tools
-
-        assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_ALIAS}
-        assert tools["add"] is box["add"]
 
 
 class TestGatesFollowTheSettings:
@@ -603,53 +567,14 @@ class TestGatesFollowTheSettings:
             level = 2
 
         box = Sandbox()
-        with pytest.raises(Exception, match="not in the currently available sandbox"):
-            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
+        context = {"c": _Cfg()}
+        assert box.vet("n = c.level", context)
 
         box.allow(_Cfg, accept=["level"])
-        assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"}).result == 2
+        assert box.run("n = c.level", context)[0]["n"] == 2
 
         box.revoke(_Cfg)
-        with pytest.raises(Exception, match="not in the currently available sandbox"):
-            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
-
-    def test_the_gates_are_stable_until_a_setting_changes(self) -> None:
-        box = Sandbox()
-        first = box.dispatch_tools
-
-        assert box.dispatch_tools[ATTR_ALIAS] is first[ATTR_ALIAS]
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is first[PY_BUILTIN_ALIAS]
-        box.builtin_level = "none"
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is not first[PY_BUILTIN_ALIAS]
-        assert box.dispatch_tools[ATTR_ALIAS] is not first[ATTR_ALIAS]
-
-    @pytest.mark.parametrize(
-        "change",
-        [
-            lambda b: setattr(b, "builtin_level", "file"),
-            lambda b: setattr(b, "member_level", "read_only"),
-            lambda b: b.allow(_Widget, accept=["grow"]),
-        ],
-    )
-    def test_every_change_rebuilds_both_gates(self, change) -> None:
-        box = Sandbox()
-        before = box.dispatch_tools
-        change(box)
-        after = box.dispatch_tools
-
-        assert after[PY_BUILTIN_ALIAS] is not before[PY_BUILTIN_ALIAS]
-        assert after[ATTR_ALIAS] is not before[ATTR_ALIAS]
-
-    def test_a_failed_change_leaves_the_gates_alone(self) -> None:
-        box = Sandbox()
-        before = box.dispatch_tools
-        with pytest.raises(ValueError):
-            box.allow(_Widget, accept=["nope"])
-        with pytest.raises(ValueError):
-            box.builtin_level = "bogus"
-
-        assert box.dispatch_tools[ATTR_ALIAS] is before[ATTR_ALIAS]
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is before[PY_BUILTIN_ALIAS]
+        assert box.vet("n = c.level", context)
 
 
 def _code_box(*tools) -> Sandbox:
@@ -1144,7 +1069,7 @@ class TestDefine:
         with pytest.raises(ValueError, match="built-in type"):
             _code_box().define(dict)
 
-    @pytest.mark.parametrize("name", ["len", "__attr__", "__x__", "_SUB_a", "add"])
+    @pytest.mark.parametrize("name", ["len", "__attr__", "__x__", "add"])
     def test_a_name_a_script_cannot_use_is_refused(self, name: str) -> None:
         with pytest.raises(ValueError):
             _code_box().define(type(name, (), {}))

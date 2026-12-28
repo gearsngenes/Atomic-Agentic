@@ -9,6 +9,7 @@ import math
 import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.constants.agents import ATTR_ALIAS, SCRIPT_RESULT_NAME
 from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.agents.sandbox import ImportClause
@@ -16,11 +17,14 @@ from atomic_agentic.utils.codeact import (
     _importable_kind,
     _registered_import,
     check_script,
+    check_script_tool_name,
     class_attribute_names,
     class_source_text,
     gate_script,
     render_script_failure,
     resolve_import,
+    script_context_clashes,
+    script_reserved_context_names,
     type_attribute_names,
 )
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
@@ -492,3 +496,29 @@ class TestRegisteredImport:
     @pytest.mark.parametrize("text", ["import os.path", "from math import *", "from . import x", "x = 1"])
     def test_a_dotted_star_relative_or_non_import_statement_is_not_registered(self, text: str) -> None:
         assert not self._registered(text, "import math")
+
+
+class TestToolNameAndContextChecks:
+    def test_registrable_name_passes(self) -> None:
+        check_script_tool_name("add")
+
+    @pytest.mark.parametrize("name", [ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"])
+    def test_framework_names_are_rejected_as_tool_names(self, name: str) -> None:
+        with pytest.raises(ValueError, match="reserved for the framework"):
+            check_script_tool_name(name)
+
+    @pytest.mark.parametrize("name", ["len", "open", "input", "ValueError", "__import__"])
+    def test_real_builtins_are_rejected_as_tool_names(self, name: str) -> None:
+        with pytest.raises(ValueError, match="real Python builtin"):
+            check_script_tool_name(name)
+
+    @pytest.mark.parametrize("name", ["state", "_x", "_tmp", "__x__", "__random_name__", "_SUB_x", "py_builtin"])
+    def test_other_names_pass(self, name: str) -> None:
+        check_script_tool_name(name)
+
+    def test_context_clashes_name_only_tool_ids(self) -> None:
+        assert script_context_clashes(["class", "add", "ok"], {"add"}) == ["add"]
+
+    def test_reserved_context_names_cover_framework_and_builtin_names(self) -> None:
+        names = ["ok", "_x", "attr_call", "__attr__", "len", "id", "_SUB_0", "__x__", "task_result_1"]
+        assert script_reserved_context_names(names) == ["__attr__", "id", "len"]

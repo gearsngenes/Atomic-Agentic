@@ -24,12 +24,18 @@ import builtins
 import importlib
 import textwrap
 import traceback
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from itertools import groupby
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING
 
-from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
+from ..constants.agents import (
+    ATTR_ALIAS,
+    DUNDER_ATTRIBUTE_PATTERN,
+    PY_BUILTIN_NAMES,
+    RESERVED_SCRIPT_NAMES,
+    SCRIPT_RESULT_NAME,
+)
 from ..constants.prompts import (
     CODEACT_FAILED_SCRIPT,
     CODEACT_OUTPUT,
@@ -40,7 +46,6 @@ from ..constants.prompts import (
 from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
 from ..models.agents.sandbox import ImportClause
 from .core import _SCALAR_TYPES
-from .script import attr_name_possible
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
@@ -48,11 +53,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "check_script",
+    "check_script_tool_name",
     "class_attribute_names",
     "class_source_text",
     "gate_script",
     "render_script_failure",
     "resolve_import",
+    "script_context_clashes",
+    "script_reserved_context_names",
     "type_attribute_names",
 ]
 
@@ -64,6 +72,39 @@ _TOO_DEEP = (
     "the script is nested too deeply (a very long expression or a very deep "
     "structure); write it flatter."
 )
+
+
+def check_script_tool_name(name: str) -> None:
+    """
+    Raise ``ValueError`` for a tool name script source cannot reach: a framework name
+    (``RESERVED_SCRIPT_NAMES``) or a real Python builtin, approved for the sandbox or not.
+    Keywords never arrive here; the invokable name door rejects them.
+    """
+    if name in RESERVED_SCRIPT_NAMES:
+        raise ValueError(
+            f"tool name {name!r} is reserved for the framework's own names "
+            "and cannot be used as a registered tool name."
+        )
+    if name in PY_BUILTIN_NAMES:
+        raise ValueError(
+            f"tool name {name!r} collides with a real Python builtin "
+            "of the same name, approved or not -- a script could never "
+            "reach a tool with this name. Build the tool with a different "
+            "name via to_tool."
+        )
+
+
+def script_reserved_context_names(names: Iterable[str]) -> list[str]:
+    """Sorted context-variable names a script cannot use: framework names (``RESERVED_SCRIPT_NAMES``)
+    and real Python builtins (``PY_BUILTIN_NAMES``)."""
+    return sorted(n for n in names if n in RESERVED_SCRIPT_NAMES or n in PY_BUILTIN_NAMES)
+
+
+def script_context_clashes(names: Iterable[str], tool_ids: Collection[str]) -> list[str]:
+    """Sorted context-variable names that are also registered tool ids: a name
+    in call position would resolve to the tool, so a script could not use the
+    variable unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
+    return sorted(n for n in names if n in tool_ids)
 
 
 def _identifier(node: ast.AST) -> str | None:
@@ -411,7 +452,7 @@ def _find_problems(
         elif (
             isinstance(node, ast.Attribute)
             and node.attr not in known_attrs
-            and not attr_name_possible(node.attr, sandbox)
+            and node.attr not in sandbox.attr_names
         ):
             text = f"attribute {node.attr!r} is {SANDBOX_REFUSAL}."
         else:
