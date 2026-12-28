@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import collections
 import io
 import sys
-import threading
 from typing import Any
 
 import pytest
@@ -96,35 +94,12 @@ class TestNamespace:
         assert run.stdout.getvalue() == "abcd"
         assert capsys.readouterr().out == ""
 
-    def test_context_is_copied(self) -> None:
+    def test_context_values_are_shared(self) -> None:
         basket = {"items": [1]}
 
         run = Run("basket.get('items').append(2)\n__result__ = basket", context={"basket": basket})
 
-        assert run.result == {"items": [1, 2]} and basket == {"items": [1]}
-
-    def test_an_uncopyable_item_does_not_expose_the_callers_containers(self) -> None:
-        lock = threading.Lock()
-        Pair = collections.namedtuple("Pair", "items lock")
-        original = {"inner": [1], "pair": Pair([2], lock), "seen": {3}, "lock": lock}
-        source = (
-            "leaky.update({'new': 1})\nleaky.get('inner').append(9)\n"
-            "leaky.get('pair')[0].append(9)\nleaky.get('seen').add(9)"
-        )
-
-        run = Run(source, context={"leaky": original})
-
-        assert run.error is None
-        assert original == {"inner": [1], "pair": Pair([2], lock), "seen": {3}, "lock": lock}
-        assert run.namespace["leaky"]["lock"] is lock
-
-    def test_a_container_holding_itself_is_rebuilt_once(self) -> None:
-        cycle: list = [threading.Lock()]
-        cycle.append(cycle)
-
-        copied = Run("x = 1", context={"cycle": cycle}).namespace["cycle"]
-
-        assert copied is not cycle and copied[1] is copied
+        assert run.namespace["basket"] is basket and basket == {"items": [1, 2]}
 
     def test_tools_are_plain_calls_traced_only_when_asked(self) -> None:
         tool = Tool(add, name="add")

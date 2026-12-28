@@ -357,8 +357,10 @@ print(namespace["x"], attempt.error)             # 3 None
 
 `vet` returns the problems, one `line N: ...` string each. `run` checks the
 script again, so an unvetted script never runs. A failed run does not raise: it
-returns an empty namespace and the error in `attempt.error`. `async_run` is the
-same call for async code.
+returns the namespace as it stood (whatever bound before the error) and the error
+in `attempt.error`. `run` shares the values you pass in, so a script that changes
+one in place changes your object; copy the context first if you need the original.
+`async_run` is the same call for async code.
 
 Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
 builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
@@ -446,8 +448,8 @@ print(result.result)
 | `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
 
 Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
-successful run, the script's data variables are written back to the names the
-conversation already holds or the agent declares (read-only ones excepted). A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
+successful run, the script's data variables are written back to the names in the agent's
+`context_map` (read-only ones excepted); a name outside it is scratch, even one the conversation holds. A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
 class of your own, register it with `agent.sandbox.define`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a defined class).
 
 `sandbox.instance_level` decides whether an instance of a class the script wrote may leave its run:

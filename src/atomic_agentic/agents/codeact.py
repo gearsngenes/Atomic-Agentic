@@ -43,7 +43,7 @@ from ..models.agents.records import CodeActAgentRecord, LLMRecord
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import build_usage_report, strip_code_fence
-from ..utils.core import find_non_data
+from ..utils.core import best_effort_copy, find_non_data
 from ..utils.codeact import render_script_failure
 from ..utils.script import script_reserved_context_names
 
@@ -274,17 +274,20 @@ class CodeActAgent(ToolAgent):
         """
         Run the staged script once, then conclude or recover.
 
-        1. ``Sandbox.run`` runs it in a fresh namespace under ``timeout``.
+        1. Copy the context values (``best_effort_copy``, one memo) so a failed
+           script leaves ``task.context`` as it was; ``Sandbox.run`` runs the
+           staged script on the copies under ``timeout``.
         2. File the attempt and clear the staged script.
         3. Success: write the script's data variables and finish with
            ``__result__``, whatever it is (the answer need not be data; only
            the context is).
-        4. Failure: the sandbox has already emptied the namespace, then
-           ``_recover``.
+        4. Failure: clear the namespace (it can hold the script's closures),
+           then ``_recover``.
         """
+        memo: dict[int, Any] = {}
         namespace, attempt = self._sandbox.run(
             task.script,
-            {name: variable.value for name, variable in task.context.items()},
+            {name: best_effort_copy(name, variable.value, memo) for name, variable in task.context.items()},
             timeout=self._timeout,
             stdout_limit=self._stdout_hint_limit,
             trace=self._trace_tool_calls,
@@ -298,6 +301,7 @@ class CodeActAgent(ToolAgent):
             task.complete = True  # STATE
             return task
 
+        namespace.clear()
         self._recover(task)
         return task
 

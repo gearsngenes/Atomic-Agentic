@@ -211,6 +211,29 @@ class TestAct:
     def test_an_unset_result_is_none(self) -> None:
         assert make("x = 1").invoke({"prompt": "go"}).result is None
 
+    def test_a_script_that_mutates_a_variable_and_fails_leaves_the_context_unchanged(self) -> None:
+        agent = make("items.append(2)\nraise ValueError('boom')", "__result__ = items", context_map=["items"], rewrite_limit=1)
+        remember(agent, ContextVariable(name="items", value=[1]))
+
+        result = agent.invoke({"prompt": "go"})
+
+        assert result.result == [1] and result.rewrites_used == 1
+
+    def test_a_failed_attempt_clears_the_namespace(self) -> None:
+        agent = make("x = 1\nraise ValueError('boom')", "__result__ = 2", rewrite_limit=1)
+        returned: list[dict[str, Any]] = []
+        original = agent.sandbox.run
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            namespace, attempt = original(*args, **kwargs)
+            returned.append(namespace)
+            return namespace, attempt
+
+        agent.sandbox.run = spy  # type: ignore[method-assign]
+        agent.invoke({"prompt": "go"})
+
+        assert returned[0] == {} and returned[1]["__result__"] == 2
+
     @pytest.mark.parametrize("mode", MODES)
     def test_a_rewrite_sees_the_failure_and_succeeds(self, mode: str) -> None:
         agent = make("print('hi')\nprice_of('muffin')", "__result__ = 1", rewrite_limit=1)

@@ -641,8 +641,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
            ``trace`` a ``bool``.
         2. Check the script as ``vet`` does; any problem raises ``ValueError``
            (the problems joined by newlines), so an unvetted script never runs.
-        3. Gate and compile it, build the namespace (each context value copied
-           with one memo, this sandbox's tools, a captured ``print`` capped at
+        3. Gate and compile it, build the namespace (each context value shared
+           as given, this sandbox's tools, a captured ``print`` capped at
            ``stdout_limit``) and execute it under ``timeout``.
         4. A failed run's error is first made safe to print: a script-class
            instance in its arguments, chain or group becomes a placeholder
@@ -655,10 +655,12 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         5. The ``ScriptAttempt`` holds the source, the traced tool calls (empty
            when ``trace`` is off), the captured output, the error and its line.
            Once the run ends the tools' wrappers record nothing more.
-        6. A failed run returns an empty namespace (its frames and globals are
-           cleared) and the error in ``attempt.error``, a deadline included. A
-           successful namespace is returned alive: a saved class's globals
-           point at it.
+        6. The namespace is returned as it stands, a failed run's too (its
+           variables are whatever bound before the error, a refused instance
+           included), with the error in ``attempt.error``, a deadline included.
+           The caller copies the context first if the original must survive
+           and clears the namespace after a failure. A returned namespace is
+           alive: a saved class's globals point at it.
 
         A ``BaseException`` that is neither a script error nor the deadline
         propagates. The check at 2 repeats what ``vet`` does, so a sandbox or
@@ -706,7 +708,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             calls[:] = [None]  # the tools' wrappers see this and stop recording
         if error is not None:
             traceback.clear_frames(error.__traceback__)
-            namespace.clear()
         return namespace, attempt
 
     def _contain(

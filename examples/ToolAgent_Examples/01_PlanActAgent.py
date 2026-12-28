@@ -130,6 +130,7 @@ def story() -> None:
         description="Directs an outliner, a writer and a reviewer to turn a story idea into a polished story.",
         llm_engine=llm_engine,
         record_enabled=True,
+        context_map=["outline", "latest_review", "latest_draft"],  # only mapped names are saved after the call
         replanning_limit=1,
         tool_calls_limit=2 * loops + 2,  # outline + first draft + cycles * (review + rewrite)
         pre_invoke=lambda story_idea: f"Write a story based on the following idea: {story_idea!r}",

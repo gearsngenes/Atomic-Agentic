@@ -28,7 +28,7 @@ from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.statement_models import Step
-from .core import _SCALAR_TYPES, best_effort_copy
+from .core import _SCALAR_TYPES
 from .codeact import _FILENAME, resolve_import
 from .core import run_coro_sync
 
@@ -297,9 +297,8 @@ def build_namespace(
 ) -> dict[str, Any]:
     """
     The globals one script runs in: approved builtins and the gates under
-    ``__builtins__``, a copy of each context value (``best_effort_copy``, one memo per
-    script: an object that cannot be copied is shared, never the containers
-    around it) and each tool, callable as it is. ``print`` writes to
+    ``__builtins__``, each context value as given (shared, not copied: a script that
+    changes one in place changes the caller's object) and each tool, callable as it is. ``print`` writes to
     ``stdout``, up to ``stdout_limit`` characters (``None``: no limit);
     ``calls`` collects tool calls, ``None`` for no tracing. ``script_classes``,
     when given, is the registry the run fills with the classes the script
@@ -324,9 +323,8 @@ def build_namespace(
     namespace: dict[str, Any] = {"__builtins__": allowed, "__name__": "__main__"}
 
     # 2. Context values, then tools
-    memo: dict[int, Any] = {}
     for name, value in context.items():
-        namespace[name] = best_effort_copy(name, value, memo)
+        namespace[name] = value
     for name, tool in tools.items():
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)

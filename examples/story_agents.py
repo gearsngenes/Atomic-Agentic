@@ -131,7 +131,8 @@ def ask_story_inputs() -> tuple[str, int]:
 
 def seed_story_state(conversation) -> None:
     """The director's working state, seeded empty: the conversation holds these names,
-    so the director's updates to them are saved after the call."""
+    and the director saves its updates to them after the call by listing them in its
+    ``context_map`` (an unmapped name is scratch, even one the conversation holds)."""
     conversation.remember("latest_draft", "", "Latest story draft (the writer's most recent output)")
     conversation.remember("latest_review", "", "Latest critique of the draft (the reviewer's most recent output)")
     conversation.remember("outline", "", "Story outline that breaks down the idea (the outliner's most recent output)")

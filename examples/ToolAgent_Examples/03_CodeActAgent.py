@@ -91,6 +91,7 @@ def story() -> None:
         llm_engine=llm_engine,
         sandbox=[outliner, writer, reviewer],
         record_enabled=True,
+        context_map=["outline", "latest_review", "latest_draft"],  # only mapped names are saved after the call
         rewrite_limit=1,
         timeout=600,
         pre_invoke=lambda story_idea: f"Write a story based on the following idea: {story_idea!r}",

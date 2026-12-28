@@ -718,12 +718,19 @@ class TestRun:
         assert attempt.error is None and attempt.error_line is None
         assert attempt.stdout == "hi\n"
 
-    def test_context_values_are_copied_in(self) -> None:
+    def test_context_values_are_shared(self) -> None:
         data = [1]
 
         namespace, _ = _code_box().run("data.append(2)", {"data": data})
 
-        assert namespace["data"] == [1, 2] and data == [1]
+        assert namespace["data"] is data and data == [1, 2]
+
+    def test_rebinding_a_context_name_leaves_the_callers_mapping_alone(self) -> None:
+        context = {"x": 1}
+
+        namespace, _ = _code_box().run("x = 2", context)
+
+        assert namespace["x"] == 2 and context == {"x": 1}
 
     def test_trace_records_the_tool_calls(self) -> None:
         _, traced = _code_box().run("x = add(1, 2)\ny = add(x, 3)", trace=True)
@@ -745,17 +752,17 @@ class TestRun:
 
         assert calls == []
 
-    def test_a_failed_run_returns_an_empty_namespace_and_the_error(self) -> None:
+    def test_a_failed_run_returns_what_bound_before_the_error(self) -> None:
         namespace, attempt = _code_box().run("print('before')\nx = 1\nraise ValueError('boom')")
 
-        assert namespace == {}
+        assert namespace["x"] == 1
         assert isinstance(attempt.error, ValueError) and str(attempt.error) == "boom"
         assert attempt.error_line == 3 and attempt.stdout == "before\n"
 
     def test_a_deadline_is_the_attempt_error(self) -> None:
         namespace, attempt = _code_box().run("while True:\n    pass", timeout=0.2)
 
-        assert namespace == {} and isinstance(attempt.error, ScriptTimeoutError)
+        assert isinstance(attempt.error, ScriptTimeoutError)
 
     def test_stdout_is_capped(self) -> None:
         _, attempt = _code_box().run("print('abcdefghij')", stdout_limit=4)
@@ -858,7 +865,7 @@ class TestInstanceLevel:
         assert isinstance(attempt.error, ScriptContainmentError)
         assert "instance_level='forget'" in str(attempt.error) and "Box" in str(attempt.error).replace("Sub", "Box")
         assert attempt.status == "failed" and attempt.error_line is None
-        assert namespace == {}
+        assert "Box" in namespace  # the namespace is returned as it stood, the refused instance's class included
 
     def test_the_message_names_the_variable_and_the_class(self) -> None:
         _, attempt = _code_box().run("class Box:\n    pass\nmine = [Box()]")
@@ -1026,7 +1033,7 @@ class TestAsyncRun:
     def test_a_failed_run_is_not_raised(self) -> None:
         namespace, attempt = asyncio.run(_code_box().async_run("raise ValueError('boom')"))
 
-        assert namespace == {} and isinstance(attempt.error, ValueError)
+        assert isinstance(attempt.error, ValueError)
 
 
 class Ledger:
