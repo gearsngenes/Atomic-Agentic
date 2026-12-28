@@ -498,6 +498,11 @@ not treat it as a boundary against a hostile author.
   interrupt a line that is already running, so one long builtin or tool call (`sum(range(10**9))`, `10**10**7`, `list(iter(int, 1))`) runs to its end, or forever, and a
   script can outlast the timeout (`finally: continue`).
 - `getattr`, `eval` and the other builtins that get around the gates are never allowed at any level.
+- An import is trusted as a whole: a module import gives the script every public function and class of that module, a
+  from-import the names it lists, and what they do runs outside the attribute gate. A name that reads attributes by name
+  gets around the gate (`operator.attrgetter('__class__')(x)` and `string.Formatter().format('{0.__class__}', x)` both
+  work once `operator` or `string.Formatter` is imported), and a module that reaches the system (`os`, `subprocess`)
+  gives the script that reach. Import only what you would put in a tool.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.

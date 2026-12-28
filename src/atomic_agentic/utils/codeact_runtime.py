@@ -167,10 +167,13 @@ def _make_gates(
         """
         The read of ``name`` on a trusted class or an instance of one, no entry listing it: the
         value Python binds, taken from the first class along the MRO that has ``name`` in ``vars``
-        (a class reads nothing else; an instance may hold it itself).
+        (a class reads nothing else; an instance may hold it itself). A name a builtin base defines
+        (``str.format`` on a ``str`` subclass) is never read here: the level tables decide those.
         """
         for cls in _mro(obj if is_class else type(obj)):
             if name in vars(cls):
+                if cls.__module__ == "builtins":
+                    _refuse(f"attribute {name!r} on {_class_name(obj if is_class else type(obj))!r}")
                 raw = vars(cls)[name]
                 if hasattr(type(raw), "__get__"):
                     return raw.__get__(None if is_class else obj, obj if is_class else type(obj))

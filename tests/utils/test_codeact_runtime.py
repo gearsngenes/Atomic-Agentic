@@ -598,6 +598,44 @@ class TestImports:
         with pytest.raises(ValueError, match="attribute '_keep_going'"):
             Run("c = Counter('a')\nx = c._keep_going", sandbox=box)
 
+    @pytest.fixture
+    def based_on_builtins(self, monkeypatch) -> Sandbox:
+        """A box importing two classes that subclass builtins, from a module made for the test."""
+        import types
+
+        class Label(str):
+            def shout(self) -> str:
+                return self.upper() + "!"
+
+        class Tally(dict):
+            def total(self) -> int:
+                return sum(self.values())
+
+        module = types.ModuleType("builtin_based")
+        for cls in (Label, Tally):
+            cls.__module__ = "builtin_based"
+            setattr(module, cls.__name__, cls)
+        monkeypatch.setitem(sys.modules, "builtin_based", module)
+        return imports_box("from builtin_based import Label, Tally")
+
+    def test_a_builtin_base_of_a_trusted_class_keeps_its_level_table(self, based_on_builtins: Sandbox) -> None:
+        box = based_on_builtins
+
+        assert Run("__result__ = Label('ab').shout()", sandbox=box).result == "AB!"
+        assert Run("__result__ = Label('ab').upper()", sandbox=box).result == "AB"
+        assert Run("t = Tally(a=1, b=2)\n__result__ = (t.total(), sorted(t.keys()))", sandbox=box).result == (3, ["a", "b"])
+
+    @pytest.mark.parametrize("source", [
+        "s = Label('{0.__class__}')\nx = s.format(s)",
+        "s = Label('{0.__class__}')\nx = s.format_map({'0': s})",
+        "x = Label.format",
+        "x = Label.format_map",
+    ])
+    def test_a_name_a_builtin_base_withholds_stays_refused_on_a_trusted_subclass(
+        self, based_on_builtins: Sandbox, source: str,
+    ) -> None:
+        refused(source, sandbox=based_on_builtins)
+
     def test_a_subclass_of_a_trusted_class_is_trusted(self) -> None:
         class Moment(datetime.date):
             stamp = "s"
