@@ -261,8 +261,8 @@ arithmetic around the results, and a `return`. A name is the value itself, and
 the grammar rejects loops, comprehensions, lambdas and `if` statements outright --
 it is not a general code-execution sandbox.
 
-`PlanActAgent` writes one whole plan up front. Statements that do not depend on
-each other may run together, and the plan ends with a `return` of the answer
+`PlanActAgent` writes one whole plan up front. The plan is vetted as a whole and its
+statements run one at a time, and the plan ends with a `return` of the answer
 (or `return None` when the task expects none).
 
 ```python
@@ -387,11 +387,11 @@ in `attempt.error`. `run` shares the values you pass in, so a script that change
 one in place changes your object; copy the context first if you need the original.
 `async_run` is the same call for async code.
 
-Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
-builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
-the default `0` raises instead -- a repair plan covers only what is left), and
-`statement_concurrency_limit` (how many independent statements may run at once
-on the async path; the default is `1`).
+Its knobs: `statements_limit` (the most statements a whole run may spend, failed ones
+included and counted across repairs; a plan longer than what is left is rejected; `None`,
+the default, for no limit) and `replanning_limit` (how many repair rounds follow a failed
+statement; the default `0` raises instead -- a repair plan covers only what is left).
+The statements run one at a time.
 
 ------------------------------------------------------------------------
 
@@ -435,8 +435,7 @@ Neither agent needs tools to be useful: allowed Python builtins such as
 `print`, `len` and `sorted` are available, and context variables set with
 `agent.get_conversation().remember(...)` can be referenced by name. See
 `examples/ToolAgent_Examples/`: `01_PlanActAgent.py` (delegation between
-planners, a story builder, builtin-only planning, concurrent statements,
-repair rounds), `02_ReActAgent.py` (a build and review loop, incident
+planners, a story builder, builtin-only planning, repair rounds), `02_ReActAgent.py` (a build and review loop, incident
 response, math), `03_CodeActAgent.py` (a story script, orchestration with a
 rewrite, a defined class, imports, a retained class) and `04_cross_turn_chat.py` (a chat with any of the
 three tool agents). Pick cases by name on the command line; shared pieces live

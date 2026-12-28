@@ -461,21 +461,25 @@ class TestReActVetAndBudget:
         source, issues = agent._vet('"just a note"', new_task(agent))
         assert source == "" and "no statement found" in issues
 
-    def test_statements_remaining(self) -> None:
+    def test_the_directive_counts_the_statements_remaining_and_floors_at_zero(self) -> None:
+        from atomic_agentic.constants.prompts import STATEMENTS_REMAINING_LINE
+
         agent = make_react_agent([], statements_limit=3)
         task = new_task(agent)
-        assert agent._statements_remaining(task) == 3
+        assert STATEMENTS_REMAINING_LINE.format(remaining=3, limit=3) in agent._render_directive(task)
         task.attempts.append(ScriptAttempt(source="a = 1"))
         task.attempts.append(ScriptAttempt(source="b = 1"))
-        assert agent._statements_remaining(task) == 1
+        assert STATEMENTS_REMAINING_LINE.format(remaining=1, limit=3) in agent._render_directive(task)
         task.attempts.append(ScriptAttempt(source="c = 1", error=RuntimeError("x")))
-        assert agent._statements_remaining(task) == 0
         task.attempts.append(ScriptAttempt(source="d = 1"))
-        assert agent._statements_remaining(task) == 0
+        assert STATEMENTS_REMAINING_LINE.format(remaining=0, limit=3) in agent._render_directive(task)
 
-    def test_statements_remaining_is_none_without_a_limit(self) -> None:
+    def test_the_directive_has_no_remaining_line_without_a_limit(self) -> None:
+        from atomic_agentic.constants.prompts import STATEMENTS_REMAINING_LINE
+
         agent = make_react_agent([], statements_limit=None)
-        assert agent._statements_remaining(new_task(agent)) is None
+        directive = agent._render_directive(new_task(agent))
+        assert STATEMENTS_REMAINING_LINE.split("{")[0] not in directive
 
     def test_vet_returns_the_source_as_written(self) -> None:
         agent = make_react_agent([])
@@ -596,7 +600,7 @@ class TestReActExecutionFailure:
     def test_a_failure_with_a_round_left_does_not_raise(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], statements_limit=2)
         task = run_round(agent, new_task(agent))
-        assert task.complete is False and agent._statements_remaining(task) == 1
+        assert task.complete is False and len(task.attempts) == 1
 
     def test_async_failure_is_tolerated_with_rounds_left(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], record_enabled=True)

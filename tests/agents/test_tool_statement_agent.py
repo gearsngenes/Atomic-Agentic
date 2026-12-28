@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,17 +9,22 @@ from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
-from atomic_agentic.models.agents.records import AgentRecord
+from atomic_agentic.constants.prompts import (
+    NOTHING_COMPLETED,
+    PLAN_COMPLETED_HEADING,
+    PLAN_ROUND_HEADING,
+    STATEMENT_COMPLETED_HEADING,
+    STATEMENT_FAILED_HEADING,
+)
+from atomic_agentic.models.agents.records import AgentRecord, ToolStatementAgentRecord
+from atomic_agentic.models.agents.tasks import ToolAgentTask
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolStatementAgent, add, fail_tool, make_stub_tool_statement_agent
 
-_HOOKS = (
-    "think", "async_think", "act", "async_act",
-    "_render_steps", "_render_directive",
-)
+_HOOKS = ("think", "async_think", "act", "async_act", "_render_directive")
 
 
 def _new_task(agent: ToolAgent, prompt: str = "next", **extra_inputs: Any) -> Any:
@@ -40,7 +44,7 @@ class TestToolStatementAgentContract:
                 name="a", description="d", llm_engine=FakeLLMEngine([]),
             )
 
-    def test_abstract_set_is_exactly_the_six_hooks(self) -> None:
+    def test_abstract_set_is_exactly_the_five_hooks(self) -> None:
         assert ToolStatementAgent.__abstractmethods__ == frozenset(_HOOKS)
 
     def test_the_stub_implements_every_hook(self) -> None:
@@ -75,21 +79,142 @@ class TestStatementsLimit:
         agent.statements_limit = 4
         assert agent.to_dict()["statements_limit"] == 4
 
-    def test_remaining_counts_attempts_and_floors_at_zero(self) -> None:
-        agent = make_stub_tool_statement_agent()
+    def test_the_family_hooks_are_the_shared_defaults(self) -> None:
+        assert ToolStatementAgent._RECORD_CLS is ToolStatementAgentRecord
+        assert "_namespace" not in vars(ToolStatementAgent)
+        assert "_issues" not in vars(ToolStatementAgent)
+        assert "_statements_remaining" not in vars(ToolStatementAgent)
+
+
+class _Headed(ToolStatementAgent):
+    """Concrete statement agent that keeps the shared ``_render_steps``."""
+
+    _TASK_CLS = ToolAgentTask
+    TOOL_INSTRUCTIONS = "You are a stub."
+    _REJECTION_NOTICE = "Rejected:\n\n{issues}"
+    _COMPLETED_HEADING = "DONE:"
+    _FAILED_HEADING = "FAILED:"
+
+    def think(self, task):
+        return task
+
+    async def async_think(self, task):
+        return task
+
+    def act(self, task):
+        return task
+
+    async def async_act(self, task):
+        return task
+
+    def _render_directive(self, task) -> str:
+        return "Proceed."
+
+
+def _headed() -> _Headed:
+    return _Headed(name="h", description="d", llm_engine=FakeLLMEngine([]), sandbox=[add, fail_tool])
+
+
+class TestRenderSteps:
+    def test_no_attempts_render_nothing(self) -> None:
+        agent = _headed()
+        assert agent._render_steps(_new_task(agent)) == ""
+
+    def test_the_sources_that_ran_sit_under_the_completed_heading(self) -> None:
+        agent = _headed()
         task = _new_task(agent)
-        assert agent._statements_remaining(task) is None
-        agent.statements_limit = 2
-        assert agent._statements_remaining(task) == 2
-        task.attempts.extend([ScriptAttempt(source="a = 1")] * 3)
-        assert agent._statements_remaining(task) == 0
+        task.attempts.extend([ScriptAttempt(source="a = 1"), ScriptAttempt(source="b = 2")])
+
+        assert agent._render_steps(task) == "DONE:\na = 1\nb = 2"
+
+    def test_a_last_failure_gets_its_own_block_and_is_not_listed_as_completed(self) -> None:
+        agent = _headed()
+        task = _new_task(agent)
+        task.attempts.extend([
+            ScriptAttempt(source="a = 1"),
+            ScriptAttempt(source="boom()", error=RuntimeError("no")),
+        ])
+
+        assert agent._render_steps(task) == (
+            "DONE:\na = 1\n\nFAILED:\nboom()  # FAILED: RuntimeError('no')"
+        )
+
+    def test_nothing_completed_is_named_when_the_only_attempt_failed(self) -> None:
+        agent = _headed()
+        task = _new_task(agent)
+        task.attempts.append(ScriptAttempt(source="boom()", error=RuntimeError("no")))
+
+        steps = agent._render_steps(task)
+
+        assert steps.startswith(f"DONE:\n{NOTHING_COMPLETED}\n\nFAILED:\n")
+
+    def test_an_earlier_failure_is_not_shown_once_a_later_statement_ran(self) -> None:
+        agent = _headed()
+        task = _new_task(agent)
+        task.attempts.extend([
+            ScriptAttempt(source="boom()", error=RuntimeError("no")),
+            ScriptAttempt(source="a = 1"),
+        ])
+
+        assert agent._render_steps(task) == "DONE:\na = 1"
+
+    def test_planact_and_react_set_their_own_headings(self) -> None:
+        assert ReActAgent._COMPLETED_HEADING == STATEMENT_COMPLETED_HEADING
+        assert ReActAgent._FAILED_HEADING == STATEMENT_FAILED_HEADING
+        assert PlanActAgent._COMPLETED_HEADING == PLAN_COMPLETED_HEADING
+        assert PlanActAgent._FAILED_HEADING == PLAN_ROUND_HEADING
+        assert "_render_steps" not in vars(ReActAgent) and "_render_steps" not in vars(PlanActAgent)
 
 
-class TestNamespace:
-    def test_namespace_reads_the_context_values(self) -> None:
-        agent = make_stub_tool_statement_agent()
-        fake = SimpleNamespace(context={"a": SimpleNamespace(value=1), "b": SimpleNamespace(value="z")})
-        assert agent._namespace(fake) == {"a": 1, "b": "z"}
+class TestRunStatement:
+    def test_it_runs_the_source_files_the_attempt_and_commits_the_namespace(self) -> None:
+        agent = _headed()
+        task = _new_task(agent)
+
+        attempt, namespace = agent._run_statement(task, "total = add(1, 2)")
+
+        assert attempt.error is None and attempt.source == "total = add(1, 2)"
+        assert namespace["total"] == 3
+        assert task.attempts == [attempt]
+        assert task.context["total"].value == 3
+
+    def test_a_failed_statement_is_still_filed_and_its_namespace_committed(self) -> None:
+        agent = _headed()
+        task = _new_task(agent)
+        _, _ = agent._run_statement(task, "x = 5")
+
+        attempt, _ = agent._run_statement(task, "y = fail_tool()")
+
+        assert isinstance(attempt.error, Exception)
+        assert [a.source for a in task.attempts] == ["x = 5", "y = fail_tool()"]
+        assert task.context["x"].value == 5
+
+    def test_a_later_statement_sees_what_an_earlier_one_bound(self) -> None:
+        agent = _headed()
+        task = _new_task(agent)
+        agent._run_statement(task, "a = add(1, 2)")
+
+        _, namespace = agent._run_statement(task, "b = add(a, 10)")
+
+        assert namespace["b"] == 13 and task.context["b"].value == 13
+
+    def test_calls_are_traced_unless_tracing_is_off(self) -> None:
+        agent = _headed()
+        attempt, _ = agent._run_statement(_new_task(agent), "a = add(1, 2)")
+        assert [c.tool for c in attempt.calls] == ["add"]
+
+        agent.trace_tool_calls = False
+        attempt, _ = agent._run_statement(_new_task(agent), "a = add(1, 2)")
+        assert attempt.calls == ()
+
+    def test_the_context_value_is_shared_not_copied(self) -> None:
+        agent = _headed()
+        agent.get_conversation().remember("items", [1, 2])
+        task = _new_task(agent)
+
+        agent._run_statement(task, "items.append(3)")
+
+        assert task.context["items"].value == [1, 2, 3]
 
 
 
@@ -206,29 +331,6 @@ class TestCommit:
         assert calls == [{"a": 1, "b": 2}]
 
 
-class TestIssues:
-    def test_a_clean_statement_has_no_issues(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
-        assert agent._issues("x = add(1, 2)", _new_task(agent)) is None
-
-    def test_issues_are_the_numbered_sandbox_vet_lines(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
-        task = _new_task(agent)
-
-        issues = agent._issues("x = nope(missing)", task)
-
-        assert issues == "\n".join(
-            f"{i + 1}. {m}" for i, m in enumerate(agent.sandbox.vet("x = nope(missing)", task.context))
-        )
-        assert issues.startswith("1. ") and "\n2. " in issues
-
-    def test_a_readonly_context_variable_is_not_assignable(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
-        agent.get_conversation().remember("limit", 10, readonly=True)
-
-        assert "readonly" in agent._issues("limit = add(1, 1)", _new_task(agent))
-
-
 class TestCommitBindsNonData:
     def test_a_non_data_bind_is_held_for_the_run_but_not_offered_to_the_conversation(self) -> None:
         agent = make_stub_tool_statement_agent()
@@ -279,38 +381,24 @@ class TestInPlaceChangesPersist:
 
 
 class TestResultPayload:
-    def test_attempts_fill_the_statement_fields(self) -> None:
+    def test_failed_call_count_is_the_attempts_with_an_error(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add, fail_tool])
         task = _new_task(agent)
         for source in ("a = add(1, 2)", "b = add(1, fail_tool())"):
             _, attempt = agent.sandbox.run(source, {}, trace=True)
             task.attempts.append(attempt)
-        task.regenerations_used = 2
 
         payload = agent.result_payload_from_task(task, "done")
 
-        report = payload["usage_report"]
-        assert {(r.tool_name, r.call_count) for r in report.by_tool} == {("add", 1), ("fail_tool", 1)}
-        assert report.total_failed == 1
         assert payload["failed_call_count"] == 1
-        assert payload["regenerations_used"] == 2
+        assert payload["usage_report"].total_failed == 1  # the shared ToolAgent payload
 
-    def test_trace_off_drops_the_report(self) -> None:
-        agent = make_stub_tool_statement_agent(trace_tool_calls=False)
-        payload = agent.result_payload_from_task(_new_task(agent), "done")
-        assert payload["usage_report"] is None
-
-    def test_a_task_with_no_attempts_has_an_empty_report_and_zero_failures(self) -> None:
+    def test_a_task_with_no_attempts_has_zero_failures(self) -> None:
         agent = make_stub_tool_statement_agent()
 
-        payload = agent.result_payload_from_task(_new_task(agent), "done")
+        assert agent.result_payload_from_task(_new_task(agent), "done")["failed_call_count"] == 0
 
-        assert payload["usage_report"].by_tool == ()
-        assert payload["usage_report"].total_dispatched == 0
-        assert payload["failed_call_count"] == 0
-        assert payload["regenerations_used"] == 0
-
-    def test_the_record_is_built_over_attempts(self) -> None:
+    def test_the_record_is_the_statement_record_over_attempts(self) -> None:
         agent = make_stub_tool_statement_agent()
         task = _new_task(agent)
         task.attempts.append(ScriptAttempt(source="a = 1"))
@@ -319,4 +407,5 @@ class TestResultPayload:
 
         record = agent._build_record_from_task(task)
 
+        assert type(record) is ToolStatementAgentRecord
         assert record.attempts == tuple(task.attempts) and record.regenerations_used == 1

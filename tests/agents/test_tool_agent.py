@@ -14,7 +14,8 @@ from atomic_agentic.agents.planact import PlanActAgent
 from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
 from atomic_agentic.exceptions import RegenerationBudgetError
-from atomic_agentic.models.agents.records import AgentRecord
+from atomic_agentic.models.agents.records import AgentRecord, ToolAgentRecord
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
@@ -28,7 +29,7 @@ from atomic_agentic.utils.script import parse_first_statement
 from atomic_agentic.utils.statements import check_statements, run_statement
 
 from ..fake_engines import FakeLLMEngine
-from .conftest import StubToolAgent, add, make_stub_tool_agent, multiply
+from .conftest import StubToolAgent, add, fail_tool, make_stub_tool_agent, multiply
 
 
 # --------------------------------------------------------------------------- #
@@ -1340,6 +1341,65 @@ class TestRejectDraft:
         assert str(caught.value).endswith("failed after 0 regeneration(s). Last feedback: issue")
 
 
+class TestRecordAndPayload:
+    def test_the_record_class_defaults_to_the_tool_agent_record(self) -> None:
+        assert ToolAgent._RECORD_CLS is ToolAgentRecord
+
+    def test_the_record_is_built_from_attempts_and_regenerations(self) -> None:
+        agent = make_stub_tool_agent()
+        task = _new_task(agent)
+        task.attempts.append(ScriptAttempt(source="a = 1"))
+        task.regenerations_used = 2
+        task.generated_response = "done"
+
+        record = agent._build_record_from_task(task)
+
+        assert type(record) is ToolAgentRecord
+        assert record.attempts == tuple(task.attempts)
+        assert record.regenerations_used == 2
+        assert record.generated_response == "done"
+
+    def test_the_extra_record_fields_hook_defaults_to_nothing_and_is_splatted(self) -> None:
+        agent = make_stub_tool_agent()
+        task = _new_task(agent)
+        assert agent._extra_record_fields(task) == {}
+
+        agent._extra_record_fields = lambda t: {"regenerations_used": 7}  # type: ignore[method-assign]
+        # the hook's fields join the record kwargs (a duplicate key is a TypeError)
+        with pytest.raises(TypeError, match="regenerations_used"):
+            agent._build_record_from_task(task)
+
+    def test_the_payload_carries_a_usage_report_over_every_attempts_calls(self) -> None:
+        agent = make_stub_tool_agent(sandbox=[add, fail_tool])
+        task = _new_task(agent)
+        for source in ("a = add(1, 2)", "b = add(1, fail_tool())"):
+            _, attempt = agent.sandbox.run(source, {}, trace=True)
+            task.attempts.append(attempt)
+        task.regenerations_used = 2
+
+        payload = agent.result_payload_from_task(task, "done")
+
+        report = payload["usage_report"]
+        assert {(r.tool_name, r.call_count) for r in report.by_tool} == {("add", 1), ("fail_tool", 1)}
+        assert report.total_dispatched == 2
+        assert report.total_failed == 1
+        assert payload["regenerations_used"] == 2
+
+    def test_trace_off_drops_the_report(self) -> None:
+        agent = make_stub_tool_agent(trace_tool_calls=False)
+
+        assert agent.result_payload_from_task(_new_task(agent), "done")["usage_report"] is None
+
+    def test_a_task_with_no_attempts_has_an_empty_report(self) -> None:
+        agent = make_stub_tool_agent()
+
+        payload = agent.result_payload_from_task(_new_task(agent), "done")
+
+        assert payload["usage_report"].by_tool == ()
+        assert payload["usage_report"].total_dispatched == 0
+        assert payload["regenerations_used"] == 0
+
+
 class _RecordingStub(StubToolAgent):
     """Captures the exact messages ``render_task`` yields during ``act``."""
 
@@ -1364,7 +1424,7 @@ class TestToolAgentInvokeSmoke:
         assert records[-1].prev is records[0]
         history = [m["content"] for m in agent.seen if m["role"] == "assistant"]
         assert history == ["task_result_0: str = earlier answer"]
-        assert result.usage_report is None
+        assert result.usage_report.total_dispatched == 0
         assert result.regenerations_used == 0
         assert "task_result_0" not in agent.seen[-1]["content"]
         assert "now" in agent.seen[-1]["content"]

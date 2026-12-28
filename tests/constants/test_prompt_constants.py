@@ -153,9 +153,10 @@ class TestRoundMessages:
         assert "registered tool by its exact name" in prompt_constants.TOOLS_PREAMBLE
         assert "action" not in prompt_constants.TOOLS_PREAMBLE
 
-    def test_limit_lines_say_tool_calls(self) -> None:
-        assert "tool calls" in prompt_constants.PLAN_LIMIT_LINE
-        assert "Tool calls remaining" in prompt_constants.PLAN_REPAIR_REMAINING
+    def test_limit_lines_say_statements(self) -> None:
+        assert "statements" in prompt_constants.PLAN_LIMIT_LINE
+        assert "Statements remaining" in prompt_constants.PLAN_REPAIR_REMAINING
+        assert "tool calls" not in prompt_constants.PLAN_LIMIT_LINE
 
 
 class TestSandboxFrameProse:

@@ -47,7 +47,7 @@ TOOLS = [_trig[n] for n in ("sin", "cos", "tan", "asin", "acos", "atan")] + BASI
 def build(kind: str):
     common = dict(description="Answers short math questions, using earlier turns.", llm_engine=llm_engine, record_enabled=True)
     if kind == "planact":
-        agent = PlanActAgent(name="Chat_PlanAct", tool_calls_limit=8, replanning_limit=1, **common)
+        agent = PlanActAgent(name="Chat_PlanAct", statements_limit=12, replanning_limit=1, **common)
     elif kind == "react":
         agent = ReActAgent(name="Chat_ReAct", statements_limit=12, **common)
     elif kind == "codeact":

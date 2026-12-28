@@ -49,7 +49,6 @@ def main() -> None:
         description="A tool-using planner that solves problems with the local math tools.",
         llm_engine=llm,
         record_enabled=False,
-        tool_calls_limit=12,
     )
     math_agent.sandbox.register_tools(BASIC_MATH_TOOLS, name_collision_policy="raise")
 
