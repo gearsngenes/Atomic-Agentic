@@ -150,7 +150,7 @@ def code_review() -> None:
     result = orchestrator.invoke({"prompt": request})
     record = orchestrator.get_conversation().records[-1]
 
-    print(f"\nRounds (statements) used: {len(record.statements)}")
+    print(f"\nRounds (statements) used: {len(record.attempts)}")
     print("\nExecuted statements:")
     print(record.render_as_code())
     OUT_DIR.mkdir(exist_ok=True)
@@ -229,9 +229,9 @@ def incident() -> None:
     record = responder.get_conversation().records[-1]
     print(f"\nIncident summary: {result.result}\n\nStatements run:")
     print(record.render_as_code())
-    for statement in record.failed_statements:
-        failed = next(step for step in statement.steps if step.status == "failed")
-        print(f"Failed and reacted to, not retried: {statement.source}  # {failed.error!r}")
+    for attempt in record.attempts:
+        if attempt.error is not None:
+            print(f"Failed and reacted to, not retried: {attempt.source}  # {attempt.error!r}")
 
 
 # ---------------------------------------------------------------------- #

@@ -16,6 +16,8 @@ from ..constants.agents import (
     TRAILING_CODE_FENCE_PATTERN,
     UNSUPPORTED_EXPR_LABELS,
 )
+from ..constants.prompts import FAILED_STATEMENT_NOTE
+from ..models.agents.script_models import ScriptAttempt
 from ..models.agents.statement_models import Statement, Step
 from ..models.results.agents import ToolUsageRecord, ToolUsageReport
 
@@ -27,6 +29,9 @@ __all__ = [
     "extract_identifiers",
     "reject_unsupported_forms",
     "strip_code_fence",
+    "first_statement_source",
+    "render_attempt_failure",
+    "render_attempts",
     "step_source",
     "counts_as_call",
     "is_attr_read",
@@ -105,6 +110,51 @@ def strip_code_fence(raw_text: str) -> str:
     text = LEADING_CODE_FENCE_PATTERN.sub("", raw_text, count=1)
     text = TRAILING_CODE_FENCE_PATTERN.sub("", text, count=1)
     return text
+
+
+def first_statement_source(raw_text: str) -> tuple[str, int]:
+    """
+    The first statement of a generation as the model wrote it, and how many
+    later ones were ignored. Raises ``ValueError`` for every rejection.
+
+    1. ``strip_code_fence``, ``ast.parse`` (a ``SyntaxError`` becomes a
+       ``ValueError``: ``line N: msg``).
+    2. Drop leading bare-string statements (inert notes).
+    3. No statement left: ``ValueError``.
+    4. Return its source text (``ast.get_source_segment``) and the number of
+       statements after it.
+    """
+    text = strip_code_fence(raw_text)
+    try:
+        tree = ast.parse(text, mode="exec")
+    except SyntaxError as e:
+        raise ValueError(f"line {e.lineno}: {e.msg}") from e
+
+    body = list(tree.body)
+    while (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body.pop(0)
+    if not body:
+        raise ValueError("no statement found in the reply; reply with one ```python block.")
+    return ast.get_source_segment(text, body[0]), len(body) - 1
+
+
+def render_attempt_failure(attempt: ScriptAttempt) -> str:
+    """A failed attempt as a one-line note: its source and ``repr`` of its error."""
+    return FAILED_STATEMENT_NOTE.format(source=attempt.source, error=repr(attempt.error))
+
+
+def render_attempts(attempts: Iterable[ScriptAttempt]) -> str:
+    """One block per attempt, in order: its source when it ran, its failure
+    note otherwise."""
+    return "\n".join(
+        attempt.source if attempt.error is None else render_attempt_failure(attempt)
+        for attempt in attempts
+    )
 
 
 def evaluate_expr(node: ast.expr, namespace: dict[str, Any]) -> Any:
@@ -205,7 +255,7 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
     One ``ToolUsageRecord`` per distinct registered tool among the counted
     steps that ran or failed, in first-seen order across ``steps`` as given.
     ``total_dispatched`` counts those steps and ``total_failed`` the failed
-    ones. A statement-level caller flattens ``statement.steps``; any trace of
+    ones. A statement-level caller flattens ``attempt.calls``; any trace of
     ``Step``s feeds it the same way. Shared by
     ``ToolStatementAgentRecord.usage_report()`` and the statement agents'
     ``result_payload_from_task``.

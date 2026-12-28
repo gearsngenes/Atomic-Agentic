@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.tasks import (
     AgentTask,
@@ -146,29 +147,42 @@ class TestToolStatementTask:
     def test_statement_field_defaults(self) -> None:
         task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert task.completed == []
-        assert task.failed_statements == []
-        assert task.round_failures == []
+        assert task.attempts == []
+        assert task.last_failure is None
         assert task.regenerations_used == 0
+
+    def test_the_old_statement_fields_are_gone(self) -> None:
+        task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+
+        for removed in ("completed", "failed_statements", "round_failures"):
+            assert not hasattr(task, removed)
 
     def test_statement_fields_are_not_on_the_generic_task(self) -> None:
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert not hasattr(task, "completed")
-        assert not hasattr(task, "failed_statements")
-        assert not hasattr(task, "round_failures")
+        assert not hasattr(task, "attempts")
+        assert not hasattr(task, "last_failure")
 
     def test_default_factories_are_independent_per_instance(self) -> None:
         first = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
         second = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
 
-        first.completed.append(_statement())
-        first.failed_statements.append(_statement())
-        first.round_failures.append(_statement())
+        first.attempts.append(ScriptAttempt(source="x = 1"))
 
-        assert second.completed == []
-        assert second.failed_statements == []
-        assert second.round_failures == []
+        assert second.attempts == []
+
+    def test_last_failure_is_the_last_attempt_only_when_it_failed(self) -> None:
+        task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+        failed = ScriptAttempt(source="boom()", error=RuntimeError("no"))
+        task.attempts.append(failed)
+        assert task.last_failure is failed
+
+        task.attempts.append(ScriptAttempt(source="x = 1"))
+        assert task.last_failure is None
+
+    def test_last_failure_is_a_property_not_a_field(self) -> None:
+        assert "last_failure" not in ToolStatementTask.__dataclass_fields__
+        assert isinstance(ToolStatementTask.__dict__["last_failure"], property)
 
 
 class TestPlanActTask:
@@ -255,7 +269,8 @@ class TestReActTask:
     def test_added_field_defaults(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert task.statement is None
+        assert task.statement == ""
+        assert task.attempts == []
         assert not hasattr(task, "failure_note")
         assert not hasattr(task, "tool_calls_used")
         assert not hasattr(task, "repair_rounds_used")
@@ -265,21 +280,19 @@ class TestReActTask:
         assert "statements_used" not in ReActTask.__dataclass_fields__
         assert isinstance(ReActTask.__dict__["statements_used"], property)
 
-    def test_statements_used_counts_completed_and_failed(self) -> None:
+    def test_statements_used_counts_every_attempt(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
-        task.completed.append(_statement("y", Step(kind="eval", args=())))
-        task.completed.append(_statement(None))
-        task.failed_statements.append(_statement(None, status="failed"))
+        task.attempts.append(ScriptAttempt(source="y = 1"))
+        task.attempts.append(ScriptAttempt(source="boom()", error=RuntimeError("no")))
 
-        assert task.statements_used == 3
+        assert task.statements_used == 2
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
 
-    def test_statement_holds_a_statement(self) -> None:
-        statement = _statement(status="not_run")
-        task = ReActTask(turns=[], inputs={}, user_prompt="hi", statement=statement)
+    def test_statement_holds_the_staged_source(self) -> None:
+        task = ReActTask(turns=[], inputs={}, user_prompt="hi", statement="x = 1")
 
-        assert task.statement is statement
+        assert task.statement == "x = 1"
 
     def test_no_json_only_fields(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
@@ -296,13 +309,13 @@ class TestReActTask:
         assert not hasattr(task, "next_step_index")
         assert not hasattr(task, "step_meta")
 
-    def test_completed_is_independent_per_instance(self) -> None:
+    def test_attempts_are_independent_per_instance(self) -> None:
         first = ReActTask(turns=[], inputs={}, user_prompt="hi")
         second = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
-        first.completed.append(_statement())
+        first.attempts.append(ScriptAttempt(source="x = 1"))
 
-        assert second.completed == []
+        assert second.attempts == []
 
 
 class TestThinkingTask:

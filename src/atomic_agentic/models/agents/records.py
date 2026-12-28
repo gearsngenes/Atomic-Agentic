@@ -244,26 +244,18 @@ class ToolAgentRecord(AgentRecord):
 @dataclass(frozen=True, slots=True)
 class ToolStatementAgentRecord(ToolAgentRecord):
     """
-    The statement family's record: ``statements``/``failed_statements`` as
-    ``Statement`` tuples, no blackboard span of any kind. Shared directly by
-    ``ReActAgent`` (no further subclass needed -- it would add zero fields
-    beyond what's here); ``PlanActAgentRecord`` is a real subclass of this
-    class.
+    The statement family's record: one ``ScriptAttempt`` per statement run, no
+    blackboard span of any kind. Shared directly by ``ReActAgent`` (no further
+    subclass needed -- it would add zero fields beyond what's here);
+    ``PlanActAgentRecord`` is a real subclass of this class.
 
     Fields
     ------
-    statements : tuple[Statement, ...]
-        Every statement the task's ``completed`` accumulated this run
-        (status ``done``, the ``__result__`` assignment included once it ran).
-
-    failed_statements : tuple[Statement, ...]
-        Every statement that failed this run (status ``failed``), with the
-        steps that ran and the failing step's error. Statements that never ran
-        are not recorded.
+    attempts : tuple[ScriptAttempt, ...]
+        Every statement run this invoke, in order, failed ones included.
     """
 
-    statements: tuple[Statement, ...] = ()
-    failed_statements: tuple[Statement, ...] = ()
+    attempts: tuple[ScriptAttempt, ...] = ()
 
     def __post_init__(self) -> None:
         # Explicit two-argument super() -- @dataclass(slots=True) rebuilds
@@ -272,69 +264,59 @@ class ToolStatementAgentRecord(ToolAgentRecord):
         # CPython gotcha for slotted-dataclass inheritance chains).
         super(ToolStatementAgentRecord, self).__post_init__()
 
-        for label in ("statements", "failed_statements"):
-            value = getattr(self, label)
-            if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        value = self.attempts
+        if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+            raise TypeError(
+                "ToolStatementAgentRecord.attempts must be a list or tuple of "
+                f"ScriptAttempt instances; got {type(value).__name__!r}."
+            )
+        for index, attempt in enumerate(value):
+            if not isinstance(attempt, ScriptAttempt):
                 raise TypeError(
-                    f"ToolStatementAgentRecord.{label} must be a list or tuple of "
-                    f"Statement instances; got {type(value).__name__!r}."
+                    f"ToolStatementAgentRecord.attempts[{index}] must be a "
+                    f"ScriptAttempt instance; got {type(attempt).__name__!r}."
                 )
-            for index, statement in enumerate(value):
-                if not isinstance(statement, Statement):
-                    raise TypeError(
-                        f"ToolStatementAgentRecord.{label}[{index}] must be a "
-                        f"Statement instance; got {type(statement).__name__!r}."
-                    )
-            object.__setattr__(self, label, tuple(value))
+        object.__setattr__(self, "attempts", tuple(value))
 
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation."""
         d = super(ToolStatementAgentRecord, self).to_dict()
-        d.update({
-            "statements": [s.to_dict() for s in self.statements],
-            "failed_statements": [s.to_dict() for s in self.failed_statements],
-        })
+        d["attempts"] = [a.to_dict() for a in self.attempts]
         return d
 
     def render_as_code(self) -> str:
         """
-        Reconstruct this run's statements as source-formatted text, in source
-        order (done and failed statements merged by ordinal; a failed one
-        carries its failure note). A standalone, human-only view. Named
+        This run's statements as source-formatted text, in order; a failed one
+        carries its failure note. A standalone, human-only view. Named
         generically ("code", not "python") since the underlying grammar
         isn't guaranteed to stay Python-syntax-specific forever.
         """
-        from ...utils.statements import render_statements
+        from ...utils.agents import render_attempts
 
-        ordered = sorted((*self.statements, *self.failed_statements), key=lambda st: st.ordinal)
-        return render_statements(ordered)
+        return render_attempts(self.attempts)
 
     def usage_report(self) -> ToolUsageReport:
         """
         Per-tool call-count accounting for this run -- one ``ToolUsageRecord``
-        per distinct real tool identity among the tool steps that ran or
+        per distinct real tool identity among the traced calls that ran or
         failed (``build_usage_report``), plus ``total_dispatched`` and
         ``total_failed`` counts, bundled into a ``ToolUsageReport``.
         """
         from ...utils.agents import build_usage_report
 
-        return build_usage_report(
-            step
-            for statement in (*self.statements, *self.failed_statements)
-            for step in statement.steps
-        )
+        return build_usage_report(step for attempt in self.attempts for step in attempt.calls)
 
 
 @dataclass(frozen=True, slots=True)
 class PlanActAgentRecord(ToolStatementAgentRecord):
     """
     Canonical memory record for one completed PlanActAgent invocation, a
-    ``ToolStatementAgentRecord`` subclass. ``statements``/``failed_statements``/
-    ``regenerations_used``/``render_as_code()`` are all inherited; only
+    ``ToolStatementAgentRecord`` subclass. ``attempts``/``regenerations_used``/
+    ``render_as_code()`` are all inherited; only
     ``repair_rounds_used`` remains genuinely ``PlanActAgent``-specific.
 
     No agent-level global blackboard for this family -- each record owns
-    its own statements outright, with no blackboard_start/blackboard_end span
+    its own attempts outright, with no blackboard_start/blackboard_end span
     to index into.
 
     Fields
@@ -354,13 +336,13 @@ class PlanActAgentRecord(ToolStatementAgentRecord):
         # CPython gotcha for slotted-dataclass inheritance chains; confirmed
         # live: bare super() raises "obj must be an instance or subtype of
         # type" here). Targets ToolStatementAgentRecord now -- it already validates/
-        # normalizes statements/failed_statements, inherited unchanged.
+        # normalizes attempts, inherited unchanged.
         super(PlanActAgentRecord, self).__post_init__()
 
     def to_dict(self) -> dict[str, Any]:
         """Return the explicit serialized dictionary representation --
         extends the inherited ``ToolStatementAgentRecord.to_dict()`` (already
-        includes ``statements``/``failed_statements``/``regenerations_used``)
+        includes ``attempts``/``regenerations_used``)
         with just ``repair_rounds_used``."""
         # Explicit two-argument super() -- same slotted-dataclass gotcha
         # __post_init__ documents above; bare super() raises here too.

@@ -12,11 +12,10 @@ from atomic_agentic.agents.toolagent import ToolAgent
 from atomic_agentic.agents.toolstatementagent import ToolStatementAgent
 from atomic_agentic.models.agents.records import AgentRecord
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.utils.script import parse_first_statement
-from atomic_agentic.utils.statements import run_statement
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 
 from ..fake_engines import FakeLLMEngine
-from .conftest import StubToolStatementAgent, add, make_stub_tool_statement_agent
+from .conftest import StubToolStatementAgent, add, fail_tool, make_stub_tool_statement_agent
 
 _HOOKS = (
     "think", "async_think", "act", "async_act",
@@ -30,10 +29,8 @@ def _new_task(agent: ToolAgent, prompt: str = "next", **extra_inputs: Any) -> An
     return task
 
 
-def _statement(source: str, agent: ToolAgent) -> Any:
-    """Compile one statement and run it against the agent's own tools."""
-    statement = parse_first_statement(source, Sandbox())[0]
-    return run_statement(statement, {}, agent.sandbox.dispatch_tools)
+class Point:
+    """A class a sandbox can define, to test that its name is never committed."""
 
 
 class TestToolStatementAgentContract:
@@ -55,6 +52,37 @@ class TestToolStatementAgentContract:
 
     def test_it_defines_no_constructor_of_its_own(self) -> None:
         assert "__init__" not in vars(ToolStatementAgent)
+
+
+class TestStatementsLimit:
+    def test_the_base_default_is_unbounded(self) -> None:
+        assert make_stub_tool_statement_agent().statements_limit is None
+
+    def test_the_setter_validates(self) -> None:
+        agent = make_stub_tool_statement_agent()
+        agent.statements_limit = 3
+        assert agent.statements_limit == 3
+        agent.statements_limit = None
+        assert agent.statements_limit is None
+        with pytest.raises(ValueError, match="statements_limit must be >= 1"):
+            agent.statements_limit = 0
+        for bad in (True, 1.5, "2"):
+            with pytest.raises(TypeError, match="statements_limit must be None or an int"):
+                agent.statements_limit = bad
+
+    def test_it_appears_in_to_dict(self) -> None:
+        agent = make_stub_tool_statement_agent()
+        agent.statements_limit = 4
+        assert agent.to_dict()["statements_limit"] == 4
+
+    def test_remaining_counts_attempts_and_floors_at_zero(self) -> None:
+        agent = make_stub_tool_statement_agent()
+        task = _new_task(agent)
+        assert agent._statements_remaining(task) is None
+        agent.statements_limit = 2
+        assert agent._statements_remaining(task) == 2
+        task.attempts.extend([ScriptAttempt(source="a = 1")] * 3)
+        assert agent._statements_remaining(task) == 0
 
 
 class TestNamespace:
@@ -106,119 +134,111 @@ class TestSeedTask:
 
 
 class TestCommit:
-    def test_success_is_filed_and_its_target_bound(self) -> None:
+    @staticmethod
+    def _agent() -> StubToolStatementAgent:
         agent = make_stub_tool_statement_agent(sandbox=[add])
+        agent.sandbox.define(Point)
+        agent.sandbox.add_import("import math")
+        return agent
+
+    def test_a_new_name_is_created_as_a_working_variable(self) -> None:
+        agent = self._agent()
         task = _new_task(agent)
 
-        failed = agent._commit(task, [_statement("x = add(1, 2)", agent)])
+        agent._commit(task, {"x": 3})
 
-        assert failed == []
-        assert [s.source for s in task.completed] == ["x = add(1, 2)"]
-        assert task.context["x"].value == 3
+        assert type(task.context["x"]) is WorkingVariable and task.context["x"].value == 3
 
-    def test_failure_is_filed_and_returned_without_binding(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
+    def test_an_existing_writable_name_is_rebound_keeping_its_description(self) -> None:
+        agent = self._agent()
+        agent.get_conversation().remember("total", 1, "Running total")
         task = _new_task(agent)
 
-        failed = agent._commit(task, [_statement("x = add(1, 'a', 3)", agent)])
+        agent._commit(task, {"total": 5})
 
-        assert [s.source for s in failed] == ["x = add(1, 'a', 3)"]
-        assert task.failed_statements == failed
-        assert task.completed == []
-        assert "x" not in task.context
+        assert task.context["total"].value == 5
+        assert task.context["total"].description == "Running total"
 
-    def test_a_bare_call_value_is_discarded(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
+    def test_an_existing_readonly_name_is_skipped(self) -> None:
+        agent = self._agent()
+        agent.get_conversation().remember("limit", 10, readonly=True)
         task = _new_task(agent)
 
-        agent._commit(task, [_statement("add(1, 2)", agent)])
+        agent._commit(task, {"limit": 99})
 
-        assert len(task.completed) == 1
-        assert not any(name.startswith("__r") for name in task.context)
+        assert task.context["limit"].value == 10
 
-    def test_a_batch_binds_every_success_even_when_another_failed(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
+    def test_tool_defined_class_and_import_names_are_skipped(self) -> None:
+        agent = self._agent()
         task = _new_task(agent)
-        results = [
-            _statement("a = add(1, 2)", agent),
-            _statement("b = add(1, 'x', 3)", agent),
-            _statement("c = add(4, 5)", agent),
-        ]
 
-        failed = agent._commit(task, results)
+        agent._commit(task, {"add": 1, "Point": 2, "math": 3, "kept": 4})
 
-        assert [s.target for s in failed] == ["b"]
-        assert [s.target for s in task.completed] == ["a", "c"]
-        assert (task.context["a"].value, task.context["c"].value) == (3, 9)
-        assert "b" not in task.context
+        assert "add" not in task.context and "Point" not in task.context and "math" not in task.context
+        assert task.context["kept"].value == 4
 
-    def test_writes_the_context_once_per_commit(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
+    def test_callable_values_are_skipped(self) -> None:
+        agent = self._agent()
+        task = _new_task(agent)
+
+        agent._commit(task, {"f": len, "g": lambda: 1, "cls": int, "n": 1})
+
+        assert set(task.context) - {"prompt"} == {"n"}
+
+    def test_dunders_are_skipped(self) -> None:
+        agent = self._agent()
+        task = _new_task(agent)
+
+        agent._commit(task, {"__builtins__": {}, "__name__": "x", "__result__": 1, "n": 1})
+
+        assert not any(name.startswith("__") for name in task.context)
+        assert task.context["n"].value == 1
+
+    def test_one_write_binds_the_whole_namespace(self) -> None:
+        agent = self._agent()
         task = _new_task(agent)
         calls: list[dict[str, Any]] = []
         original = agent._write_context
         agent._write_context = lambda t, values, **kw: (calls.append(dict(values)), original(t, values, **kw))[1]  # type: ignore[method-assign]
 
-        agent._commit(task, [_statement("a = add(1, 2)", agent), _statement("b = add(3, 4)", agent)])
+        agent._commit(task, {"a": 1, "b": 2, "__result__": 3})
 
-        assert calls == [{"a": 3, "b": 7}]
+        assert calls == [{"a": 1, "b": 2}]
+
+
+class TestIssues:
+    def test_a_clean_statement_has_no_issues(self) -> None:
+        agent = make_stub_tool_statement_agent(sandbox=[add])
+        assert agent._issues("x = add(1, 2)", _new_task(agent)) is None
+
+    def test_issues_are_the_numbered_sandbox_vet_lines(self) -> None:
+        agent = make_stub_tool_statement_agent(sandbox=[add])
+        task = _new_task(agent)
+
+        issues = agent._issues("x = nope(missing)", task)
+
+        assert issues == "\n".join(
+            f"{i + 1}. {m}" for i, m in enumerate(agent.sandbox.vet("x = nope(missing)", task.context))
+        )
+        assert issues.startswith("1. ") and "\n2. " in issues
+
+    def test_a_readonly_context_variable_is_not_assignable(self) -> None:
+        agent = make_stub_tool_statement_agent(sandbox=[add])
+        agent.get_conversation().remember("limit", 10, readonly=True)
+
+        assert "readonly" in agent._issues("limit = add(1, 1)", _new_task(agent))
 
 
 class TestCommitBindsNonData:
-    @pytest.mark.parametrize("source", ["m = iter([1, 2])", "m = zip([1], [2])"])
-    def test_a_non_data_bind_completes_and_is_held_for_the_run(self, source: str) -> None:
-        agent = make_stub_tool_statement_agent()
-        task = _new_task(agent)
-
-        failed = agent._commit(task, [_statement(source, agent)])
-
-        assert failed == [] and task.failed_statements == []
-        assert [s.source for s in task.completed] == [source]
-        assert type(task.context["m"]) is WorkingVariable
-
-    def test_a_non_data_bind_is_not_offered_to_the_conversation(self) -> None:
+    def test_a_non_data_bind_is_held_for_the_run_but_not_offered_to_the_conversation(self) -> None:
         agent = make_stub_tool_statement_agent()
         agent.get_conversation().remember("m", 1)
         task = _new_task(agent)
-        agent._commit(task, [_statement("m = iter([1])", agent)])
 
+        agent._commit(task, {"m": iter([1])})
+
+        assert type(task.context["m"]) is WorkingVariable
         assert agent._context_to_commit(task, agent.get_conversation()) == {}
-
-    def test_every_success_of_the_batch_binds(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
-        task = _new_task(agent)
-
-        failed = agent._commit(
-            task, [_statement("a = add(1, 2)", agent), _statement("m = iter([1])", agent)]
-        )
-
-        assert failed == []
-        assert {"a", "m"} <= set(task.context)
-
-    @pytest.mark.parametrize(
-        "source", ["iter([1])", "t = type(1)", "d = dict(zip([1], [2]))", "r = range(3)"]
-    )
-    def test_discarded_class_and_nested_values_are_fine(self, source: str) -> None:
-        agent = make_stub_tool_statement_agent()
-
-        assert agent._commit(_new_task(agent), [_statement(source, agent)]) == []
-
-    def test_a_result_assignment_is_filed_but_never_bound(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
-        task = _new_task(agent)
-
-        failed = agent._commit(task, [_statement("__result__ = add(1, 2)", agent)])
-
-        assert failed == []
-        assert [s.source for s in task.completed] == ["__result__ = add(1, 2)"]
-        assert "__result__" not in task.context
-
-    def test_a_non_data_return_is_kept(self) -> None:
-        agent = make_stub_tool_statement_agent()
-        task = _new_task(agent)
-
-        assert agent._commit(task, [_statement("__result__ = zip([1], [2])", agent)]) == []
-        assert list(task.completed[0].value) == [(1, 2)]
 
     def test_planact_answers_with_non_data_and_the_next_turn_still_runs(self) -> None:
         engine = FakeLLMEngine(["__result__ = iter([1])", "__result__ = 2"])
@@ -259,20 +279,28 @@ class TestInPlaceChangesPersist:
 
 
 class TestResultPayload:
-    def test_a_completed_and_a_failed_statement_fill_the_statement_fields(self) -> None:
-        agent = make_stub_tool_statement_agent(sandbox=[add])
+    def test_attempts_fill_the_statement_fields(self) -> None:
+        agent = make_stub_tool_statement_agent(sandbox=[add, fail_tool])
         task = _new_task(agent)
-        agent._commit(task, [_statement("a = add(1, 2)", agent), _statement("b = add(1, 'x', 3)", agent)])
+        for source in ("a = add(1, 2)", "b = add(1, fail_tool())"):
+            _, attempt = agent.sandbox.run(source, {}, trace=True)
+            task.attempts.append(attempt)
         task.regenerations_used = 2
 
         payload = agent.result_payload_from_task(task, "done")
 
         report = payload["usage_report"]
-        assert [(r.tool_name, r.call_count) for r in report.by_tool] == [("add", 2)]
+        assert {(r.tool_name, r.call_count) for r in report.by_tool} == {("add", 1), ("fail_tool", 1)}
+        assert report.total_failed == 1
         assert payload["failed_call_count"] == 1
         assert payload["regenerations_used"] == 2
 
-    def test_a_task_with_no_statements_has_an_empty_report_and_zero_failures(self) -> None:
+    def test_trace_off_drops_the_report(self) -> None:
+        agent = make_stub_tool_statement_agent(trace_tool_calls=False)
+        payload = agent.result_payload_from_task(_new_task(agent), "done")
+        assert payload["usage_report"] is None
+
+    def test_a_task_with_no_attempts_has_an_empty_report_and_zero_failures(self) -> None:
         agent = make_stub_tool_statement_agent()
 
         payload = agent.result_payload_from_task(_new_task(agent), "done")
@@ -281,3 +309,14 @@ class TestResultPayload:
         assert payload["usage_report"].total_dispatched == 0
         assert payload["failed_call_count"] == 0
         assert payload["regenerations_used"] == 0
+
+    def test_the_record_is_built_over_attempts(self) -> None:
+        agent = make_stub_tool_statement_agent()
+        task = _new_task(agent)
+        task.attempts.append(ScriptAttempt(source="a = 1"))
+        task.regenerations_used = 1
+        task.generated_response = "done"
+
+        record = agent._build_record_from_task(task)
+
+        assert record.attempts == tuple(task.attempts) and record.regenerations_used == 1

@@ -252,7 +252,7 @@ class ToolStatementAgentResult(ToolAgentResult):
     failed_call_count:
         Count of statements that failed this run -- a cheap "did anything
         fail, how much" summary; the per-failure detail (the steps and the
-        actual exception) lives on ``record.failed_statements``. ``0`` when
+        actual exception) lives on the failed entries of ``record.attempts``. ``0`` when
         nothing failed.
     """
 

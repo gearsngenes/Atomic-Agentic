@@ -5,6 +5,7 @@ import ast
 import pytest
 
 from atomic_agentic.constants.agents import ATTR_ALIAS, KWARGS_UNPACK_KEY, PY_BUILTIN_ALIAS
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.tools import Tool
 from atomic_agentic.utils.agents import (
@@ -12,7 +13,10 @@ from atomic_agentic.utils.agents import (
     counts_as_call,
     check_call_bindings,
     evaluate_expr,
+    first_statement_source,
     is_attr_read,
+    render_attempt_failure,
+    render_attempts,
     reject_unsupported_forms,
     resolve_statement_args,
     step_source,
@@ -261,3 +265,49 @@ class TestEvaluateExprAttributeError:
 
     def test_a_successful_evaluation_is_unchanged(self) -> None:
         assert evaluate_expr(ast.parse("a + 1", mode="eval").body, {"a": 2}) == 3
+
+
+class TestFirstStatementSource:
+    def test_the_first_statement_is_returned_as_written(self) -> None:
+        assert first_statement_source("x   =   add(1,2)") == ("x   =   add(1,2)", 0)
+
+    def test_a_fence_is_stripped(self) -> None:
+        assert first_statement_source("```python\nx = 1\n```") == ("x = 1", 0)
+
+    def test_later_statements_are_counted_not_returned(self) -> None:
+        assert first_statement_source("a = 1\nb = 2\nc = 3") == ("a = 1", 2)
+
+    def test_a_multiline_statement_keeps_its_own_lines(self) -> None:
+        assert first_statement_source("x = add(1,\n    2)\ny = 3") == ("x = add(1,\n    2)", 1)
+
+    def test_leading_bare_strings_are_inert_notes(self) -> None:
+        assert first_statement_source('"thinking"\n"more"\n__result__ = 9') == ("__result__ = 9", 0)
+
+    def test_comment_lines_are_inert(self) -> None:
+        assert first_statement_source("# note\nx = 1") == ("x = 1", 0)
+
+    def test_a_syntax_error_is_a_value_error_with_its_line(self) -> None:
+        with pytest.raises(ValueError, match=r"^line 2: "):
+            first_statement_source("x = 1\ny = (")
+
+    @pytest.mark.parametrize("text", ["", "# only a comment", '"only a note"'])
+    def test_no_statement_is_a_value_error(self, text: str) -> None:
+        with pytest.raises(ValueError, match="no statement found in the reply"):
+            first_statement_source(text)
+
+
+class TestRenderAttempts:
+    def test_failure_note_is_the_source_and_the_repr_of_the_error(self) -> None:
+        attempt = ScriptAttempt(source="boom()", error=RuntimeError("no"))
+        assert render_attempt_failure(attempt) == "boom()  # FAILED: RuntimeError('no')"
+
+    def test_attempts_render_one_per_line_in_order(self) -> None:
+        attempts = [
+            ScriptAttempt(source="a = 1"),
+            ScriptAttempt(source="boom()", error=RuntimeError("no")),
+            ScriptAttempt(source="b = 2"),
+        ]
+        assert render_attempts(attempts) == "a = 1\nboom()  # FAILED: RuntimeError('no')\nb = 2"
+
+    def test_no_attempts_render_empty(self) -> None:
+        assert render_attempts([]) == ""

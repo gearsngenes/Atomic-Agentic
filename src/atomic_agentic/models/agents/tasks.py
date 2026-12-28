@@ -169,32 +169,25 @@ class ToolAgentTask(AgentTask):
 @dataclass(slots=True)
 class ToolStatementTask(ToolAgentTask):
     """
-    The statement family's task (``PlanActAgent``/``ReActAgent``): the
-    statements that ran or failed this run and the latest failed round.
+    The statement family's task (``PlanActAgent``/``ReActAgent``): every
+    statement run this invoke, as attempts.
 
     Fields
     ------
-    completed : list[Statement]
-        Every statement that ran to the end this run (status ``done``), in
-        commit order. Becomes the owning record's ``statements`` tuple
-        verbatim at commit time.
-
-    failed_statements : list[Statement]
-        Every statement that failed this run (status ``failed``), in the order
-        observed. A failed statement keeps the steps that ran and the failing
-        step's ``error``. A statement that never ran is held by the family
-        (``PlanActTask.pending``) and is never recorded.
-
-    round_failures : list[Statement]
-        The latest round's failed statements: set by the family's ``_commit``
-        and ``_recover`` on a failure, cleared by the family after an accepted
-        draft and kept through an invalid-draft regeneration. Non-empty means
-        "the last round failed" (a repair round for ``PlanActAgent``, a
-        redirected round for ``ReActAgent``).
+    attempts : list[ScriptAttempt]
+        One per statement run, failed ones included, in run order. Becomes the
+        owning record's ``attempts`` tuple verbatim at commit time.
     """
-    completed: list[Statement] = field(default_factory=list)
-    failed_statements: list[Statement] = field(default_factory=list)
-    round_failures: list[Statement] = field(default_factory=list)
+    attempts: list[ScriptAttempt] = field(default_factory=list)
+
+    @property
+    def last_failure(self) -> ScriptAttempt | None:
+        """``attempts[-1]`` when it failed, else ``None``: "the last round failed".
+        It holds through an invalid-draft regeneration and ends when the next
+        attempt is appended."""
+        if self.attempts and self.attempts[-1].error is not None:
+            return self.attempts[-1]
+        return None
 
 
 @dataclass(slots=True)
@@ -237,37 +230,34 @@ class PlanActTask(ToolStatementTask):
 @dataclass(slots=True)
 class ReActTask(ToolStatementTask):
     """
-    ReActAgent-flavored task: one Python statement generated, validated and
-    run per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
-    ``completed``/``failed_statements``/``round_failures`` are inherited from
-    ``ToolStatementTask``; only the field and property below are
-    ``ReActAgent``-specific.
+    ReActAgent-flavored task: one Python statement generated, vetted and run
+    per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
+    ``attempts`` and ``last_failure`` are inherited from ``ToolStatementTask``;
+    only the field and property below are ``ReActAgent``-specific.
     Result bindings live in ``task.context`` (written through
     ``Agent._write_context``).
 
     No fixed-size preallocated board and no observability-decay window --
-    every round renders the sources of ``completed`` (plus ``round_failures``)
-    as the steps block, and the bound values through the context block. No
-    ``__post_init__`` -- an in-flight, internal-only object, not a real
-    construction-time boundary.
+    every round renders the sources of the attempts that ran (plus the last
+    failure) as the steps block, and the bound values through the context
+    block. No ``__post_init__`` -- an in-flight, internal-only object, not a
+    real construction-time boundary.
 
     Fields
     ------
-    statement : Statement | None
-        The statement this round compiled (``parse_first_statement``).
-        ``think()`` sets it; ``act()`` runs it, files the result under
-        ``completed`` or ``failed_statements`` and clears it. ``None``
-        between rounds.
+    statement : str
+        The accepted statement staged for ``act``; ``""`` when none is staged.
+        ``think`` sets it, ``act`` clears it.
 
     statements_used : int
-        Rounds spent, derived: ``len(completed) + len(failed_statements)``. A
-        statement that ran or failed costs one round; a regeneration is free.
+        Rounds spent, derived: ``len(attempts)``. A statement that ran or
+        failed costs one round; a regeneration is free.
     """
-    statement: Optional[Statement] = None
+    statement: str = ""
 
     @property
     def statements_used(self) -> int:
-        return len(self.completed) + len(self.failed_statements)
+        return len(self.attempts)
 
 
 @dataclass(slots=True)

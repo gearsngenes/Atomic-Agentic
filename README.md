@@ -424,6 +424,13 @@ result = agent.invoke({"prompt": "Compute 6 + 7, then add 5. Return only the num
 print(result.result)
 ```
 
+Each round's statement is vetted and run in the sandbox, and the run is filed as one
+`ScriptAttempt` on `record.attempts`, failed ones included (`attempt.error` is set; the
+model sees the last failure next round). After every run, whatever the statement left in
+its namespace is written to the task's variables: a new name is created, a writable one is
+rebound, and a readonly one, a tool, a defined class, an import or a function is skipped.
+`__result__` ends the run and is never saved as a variable.
+
 Neither agent needs tools to be useful: allowed Python builtins such as
 `print`, `len` and `sorted` are available, and context variables set with
 `agent.get_conversation().remember(...)` can be referenced by name. See

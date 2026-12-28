@@ -19,6 +19,7 @@ from atomic_agentic.models.agents.records import (
     ToolAgentRecord,
     ToolStatementAgentRecord,
 )
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.agents.statement_models import Statement, Step
 from atomic_agentic.models.agents.context import ContextVariable, WorkingVariable
 from atomic_agentic.models.results import LLMModelData, LLMResult, TokenUsage
@@ -635,61 +636,70 @@ class TestToolAgentRecord:
             record.regenerations_used = 1  # type: ignore[misc]
 
 
+def _call(tool: str = "add", *, status: str = "ran", error: Exception | None = None) -> Step:
+    """One traced tool call, as ``Sandbox.run`` files it on an attempt."""
+    return Step(kind="tool", tool=tool, status=status, error=error)
+
+
+def _attempt(source: str = "x = add(1, 2)", *calls: Step, error: Exception | None = None) -> ScriptAttempt:
+    return ScriptAttempt(source=source, calls=calls, error=error)
+
+
 class TestToolStatementAgentRecord:
     def test_is_an_agent_record(self) -> None:
-        statements = (_statement(),)
-        failed = (_failed(),)
+        attempts = (_attempt(), _attempt("y = boom()", _call("boom", status="failed", error=ValueError("x")), error=ValueError("x")))
         record = ToolStatementAgentRecord(
             run_id="run-29",
             user_prompt="run tools",
             generated_response=42,
-            statements=statements,
-            failed_statements=failed,
+            attempts=attempts,
             regenerations_used=2,
         )
         assert isinstance(record, AgentRecord)
-        assert record.statements == statements
-        assert record.failed_statements == failed
+        assert record.attempts == attempts
         assert record.regenerations_used == 2
 
     def test_fields_default_to_empty(self) -> None:
         record = ToolStatementAgentRecord(run_id="run-30", user_prompt="run tools", generated_response=42)
 
-        assert record.statements == ()
-        assert record.failed_statements == ()
+        assert record.attempts == ()
         assert record.regenerations_used == 0
 
-    def test_statements_normalized_to_tuple(self) -> None:
-        statements = [_statement()]
-        record = ToolStatementAgentRecord(run_id="run-31", user_prompt="run", generated_response=1, statements=statements)
+    def test_the_old_statement_fields_are_gone(self) -> None:
+        record = ToolStatementAgentRecord(run_id="run-30c", user_prompt="run tools", generated_response=42)
 
-        assert isinstance(record.statements, tuple)
+        assert not hasattr(record, "statements")
+        assert not hasattr(record, "failed_statements")
 
-    def test_rejects_non_statement_in_statements(self) -> None:
-        with pytest.raises(TypeError, match="Statement"):
+    def test_attempts_normalized_to_tuple(self) -> None:
+        record = ToolStatementAgentRecord(run_id="run-31", user_prompt="run", generated_response=1, attempts=[_attempt()])
+
+        assert isinstance(record.attempts, tuple)
+
+    def test_rejects_a_non_sequence_attempts(self) -> None:
+        with pytest.raises(TypeError, match="attempts must be a list or tuple"):
+            ToolStatementAgentRecord(
+                run_id="run-31b", user_prompt="run", generated_response=1, attempts="nope",  # type: ignore[arg-type]
+            )
+
+    def test_rejects_a_non_attempt_in_attempts(self) -> None:
+        with pytest.raises(TypeError, match=r"attempts\[0\] must be a ScriptAttempt"):
             ToolStatementAgentRecord(
                 run_id="run-32",
-                user_prompt="run", generated_response=1, statements=("not a statement",)  # type: ignore[arg-type]
+                user_prompt="run", generated_response=1, attempts=("not an attempt",),  # type: ignore[arg-type]
             )
 
-    def test_rejects_non_statement_in_failed_statements(self) -> None:
-        with pytest.raises(TypeError, match="Statement"):
-            ToolStatementAgentRecord(
-                run_id="run-33",
-                user_prompt="run", generated_response=1,
-                failed_statements=("not a statement",),  # type: ignore[arg-type]
-            )
-
-    def test_to_dict_includes_statements_and_regenerations_used(self) -> None:
-        statements = (_statement(args=(_const(1), _const(2))),)
+    def test_to_dict_includes_attempts_and_regenerations_used(self) -> None:
+        attempts = (_attempt(), _attempt("b = boom()", error=ValueError("bad")))
         record = ToolStatementAgentRecord(
             run_id="run-34",
-            user_prompt="run tools", generated_response=42, statements=statements, regenerations_used=1,
+            user_prompt="run tools", generated_response=42, attempts=attempts, regenerations_used=1,
         )
         d = record.to_dict()
-        assert d["statements"] == [s.to_dict() for s in statements]
-        assert d["failed_statements"] == []
+        assert d["attempts"] == [a.to_dict() for a in attempts]
+        assert d["attempts"][1]["error"] == repr(ValueError("bad"))
         assert d["regenerations_used"] == 1
+        assert "statements" not in d and "failed_statements" not in d
 
     def test_is_a_tool_agent_record(self) -> None:
         record = ToolStatementAgentRecord(run_id="run-29b", user_prompt="x", generated_response=1)
@@ -705,36 +715,32 @@ class TestToolStatementAgentRecord:
         with pytest.raises(FrozenInstanceError):
             record.regenerations_used = 1  # type: ignore[misc]
 
-    def test_render_as_code_merges_done_and_failed_in_source_order(self) -> None:
-        done = Statement(
-            ordinal=0, source="a = add(1, 2)", target="a",
-            steps=(Step(kind="tool", tool="add", output=SimpleNamespace(result=3, to_dict=lambda: {"result": 3}), status="ran"),),
-        )
-        failed = Statement(
-            ordinal=1, source="b = boom(1)", target="b",
-            steps=(Step(kind="tool", tool="boom", status="failed", error=ValueError("bad")),),
-        )
-        later = Statement(
-            ordinal=2, source="c = add(a, 1)", target="c",
-            steps=(Step(kind="tool", tool="add", output=SimpleNamespace(result=3, to_dict=lambda: {"result": 3}), status="ran"),),
-        )
+    def test_render_as_code_lists_the_statements_in_order_with_failures_noted(self) -> None:
         record = ToolStatementAgentRecord(
             run_id="run-37", user_prompt="do it", generated_response=None,
-            statements=(done, later), failed_statements=(failed,),
+            attempts=(
+                _attempt("a = add(1, 2)", _call()),
+                _attempt("b = boom(1)", _call("boom", status="failed", error=ValueError("bad")), error=ValueError("bad")),
+                _attempt("c = add(a, 1)", _call()),
+            ),
         )
 
         lines = record.render_as_code().split("\n")
 
-        assert lines[0] == "a = add(1, 2)"
-        assert lines[1].startswith("b = boom(1)  # FAILED")
-        assert lines[2] == "c = add(a, 1)"
+        assert lines == ["a = add(1, 2)", "b = boom(1)  # FAILED: ValueError('bad')", "c = add(a, 1)"]
+
+    def test_render_as_code_is_empty_with_no_attempts(self) -> None:
+        record = ToolStatementAgentRecord(run_id="run-37b", user_prompt="x", generated_response=1)
+        assert record.render_as_code() == ""
 
     def test_usage_report_counts_ran_and_failed_tool_steps_by_identity(self) -> None:
-        statements = (_statement(target="a"), _statement(target="b", ordinal=1))
-        failed = (_failed(target="c", ordinal=2),)
         record = ToolStatementAgentRecord(
-            run_id="run-38",
-            user_prompt="do it", generated_response=None, statements=statements, failed_statements=failed,
+            run_id="run-38", user_prompt="do it", generated_response=None,
+            attempts=(
+                _attempt("a = add(1, 2)", _call()),
+                _attempt("b = add(1, 2)", _call()),
+                _attempt("c = add(1, 2)", _call(status="failed", error=ValueError("boom")), error=ValueError("boom")),
+            ),
         )
 
         report = record.usage_report()
@@ -744,13 +750,9 @@ class TestToolStatementAgentRecord:
         assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=3),)
 
     def test_usage_report_excludes_eval_steps(self) -> None:
-        ret = Statement(
-            ordinal=1, source="__result__ = 1", target="__result__",
-            steps=(Step(kind="eval", args=(_const(1),), status="ran"),),
-        )
         record = ToolStatementAgentRecord(
             run_id="run-39", user_prompt="do it", generated_response=1,
-            statements=(_statement(target="a"), ret),
+            attempts=(_attempt("a = add(1, 2)", _call()), _attempt("__result__ = 1", Step(kind="eval", status="ran"))),
         )
 
         report = record.usage_report()
@@ -758,19 +760,25 @@ class TestToolStatementAgentRecord:
         assert report.total_dispatched == 1
         assert report.by_tool == (ToolUsageRecord(tool_name="add", call_count=1),)
 
-    def test_usage_report_is_build_usage_report_over_the_record_statements(self) -> None:
+    def test_usage_report_is_build_usage_report_over_every_attempts_calls(self) -> None:
         from atomic_agentic.utils.agents import build_usage_report
 
-        statements = (_statement(target="a"),)
-        failed = (_failed("sub", "b"),)
+        attempts = (
+            _attempt("a = add(1, 2)", _call()),
+            _attempt("b = sub()", _call("sub", status="failed", error=ValueError("boom")), error=ValueError("boom")),
+        )
         record = ToolStatementAgentRecord(
-            run_id="run-40",
-            user_prompt="do it", generated_response=None, statements=statements, failed_statements=failed,
+            run_id="run-40", user_prompt="do it", generated_response=None, attempts=attempts,
         )
 
-        steps = [step for statement in (*statements, *failed) for step in statement.steps]
-        assert record.usage_report() == build_usage_report(steps)
+        assert record.usage_report() == build_usage_report([c for a in attempts for c in a.calls])
         assert build_usage_report([]).by_tool == ()
+
+    def test_an_untraced_run_has_an_empty_usage_report(self) -> None:
+        record = ToolStatementAgentRecord(
+            run_id="run-40b", user_prompt="x", generated_response=1, attempts=(_attempt(),),
+        )
+        assert record.usage_report().total_dispatched == 0
 
 
 class TestThinkingAgentRecord:
