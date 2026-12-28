@@ -20,23 +20,24 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Container, Iterator, Mapping
-from types import CodeType, GenericAlias, MethodType, ModuleType
+from types import CodeType, GenericAlias, MethodType
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
 from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
+from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.statement_models import Step
 from .core import _SCALAR_TYPES
-from .codeact import _FILENAME, resolve_import
+from .codeact import _FILENAME
 from .core import run_coro_sync
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable
     from ..agents.sandbox import Sandbox
 
-__all__ = ["build_namespace", "execute_script", "find_script_instances", "scrub_error"]
+__all__ = ["ImportedModule", "bind_import", "build_namespace", "execute_script", "find_script_instances", "scrub_error"]
 
 _mro = type.__dict__["__mro__"].__get__
 _class_name = type.__dict__["__name__"].__get__
@@ -91,6 +92,39 @@ def _make_type(check_bases: Callable[[str, tuple[type, ...]], None]) -> type:
     return _Meta("type", (), {})
 
 
+class ImportedModule:
+    """
+    The facade a module import binds in a script's namespace: only the module's bucket (its public
+    functions, classes and constants, see ``resolve_import``), read through the attribute gate. The
+    real module is never reachable from it. Its slots are read through their descriptors, so a
+    script cannot reach them by name.
+    """
+
+    __slots__ = ("_name", "_members")
+
+    def __init__(self, name: str, members: Mapping[str, object]) -> None:
+        self._name = name
+        self._members = dict(members)
+
+    def __repr__(self) -> str:
+        return f"<imported module {_facade_name(self)!r}>"
+
+
+_facade_members = ImportedModule.__dict__["_members"].__get__
+_facade_name = ImportedModule.__dict__["_name"].__get__
+
+
+def bind_import(clause: ImportClause) -> dict[str, object]:
+    """
+    What the clause puts in the namespace. Module form: ``{module_alias: ImportedModule(...)}``
+    over ``clause.values``. From-form: ``dict(clause.values)`` (bound name -> object). Nothing
+    is wrapped or traced.
+    """
+    if clause.names:
+        return dict(clause.values)
+    return {clause.module_alias: ImportedModule(clause.module, clause.values)}
+
+
 def _make_gates(
     sandbox: Sandbox, script: dict[int, type],
 ) -> tuple[Callable[..., Any], Callable[..., type], type]:
@@ -100,7 +134,6 @@ def _make_gates(
     classes; an object of either kind is "own".
     """
     table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
-    modules = {id(value) for clause in sandbox.imports if isinstance(value := resolve_import(clause), ModuleType)}
     base_types = [
         value for name in sandbox.builtins
         if isinstance(value := getattr(builtins, name), type) and value is not type
@@ -108,6 +141,7 @@ def _make_gates(
 
     base_type_ids = {id(t) for t in base_types} | {id(object)}
     defined = {id(record.cls): record.cls for record in sandbox.defined.values()}
+    trusted = {id(cls) for clause in sandbox.imports for cls in clause.classes}  # what the imports vouch for
 
     def is_script(cls: type) -> bool:
         return script.get(id(cls)) is cls
@@ -120,6 +154,30 @@ def _make_gates(
         whether any class along it has an entry. The entries of every class along the MRO count."""
         chain = [c for c in _mro(cls) if id(c) in table]
         return next((c for c in chain if name in table[id(c)]), None), bool(chain)
+
+    def is_trusted(cls: type) -> bool:
+        """Whether some class along ``cls``'s MRO is one an import vouches for."""
+        return any(id(c) in trusted for c in _mro(cls))
+
+    def declared(cls: type) -> bool:
+        """Whether some class along ``cls``'s MRO was declared with ``allow`` (a ``TypeAccess`` rule, not a level table)."""
+        return any(isinstance(table[id(c)], TypeAccess) for c in _mro(cls) if id(c) in table)
+
+    def imported(obj: Any, name: str, is_class: bool) -> Any:
+        """
+        The read of ``name`` on a trusted class or an instance of one, no entry listing it: the
+        value Python binds, taken from the first class along the MRO that has ``name`` in ``vars``
+        (a class reads nothing else; an instance may hold it itself).
+        """
+        for cls in _mro(obj if is_class else type(obj)):
+            if name in vars(cls):
+                raw = vars(cls)[name]
+                if hasattr(type(raw), "__get__"):
+                    return raw.__get__(None if is_class else obj, obj if is_class else type(obj))
+                return raw
+        if is_class:
+            _refuse(f"attribute {name!r} on {_class_name(obj)!r}")
+        return getattr(obj, name)
 
     def definer(chain: tuple[type, ...], name: str) -> type | None:
         """The first class along ``chain`` with ``name``: the one Python takes it from."""
@@ -201,24 +259,28 @@ def _make_gates(
                 _refuse(what)
             return getattr(obj, name)
 
-        # 3. A class itself (str.upper, Cart.from_list), taken from the listed class
+        # 3. An imported module's facade: the names of its bucket
+        if type(obj) is ImportedModule:
+            members = _facade_members(obj)
+            if name not in members:
+                _refuse(f"attribute {name!r} on the imported module {_facade_name(obj)!r}")
+            return members[name]
+
+        # 4. A class itself (str.upper, Cart.from_list), taken from the listed class; an imported
+        #    class, when allow has not declared it, by its public names
         if is_class:
             listed_by = listing(obj, name)[0]
             if listed_by is not None:
                 return getattr(listed_by, name)
+            if not declared(obj) and is_trusted(obj) and not name.startswith("_"):
+                return imported(obj, name, True)
 
-        # 3b. A registered module: its public names, never a module nobody registered
-        if type(obj) is ModuleType and id(obj) in modules:
-            if name.startswith("_"):
-                _refuse(what)
-            value = getattr(obj, name)
-            if type(value) is ModuleType and id(value) not in modules:
-                _refuse(what)
-            return value
-
-        # 4. Any other object: its type's entries along the MRO
+        # 5. Any other object: its type's entries along the MRO; an instance of an imported class,
+        #    when allow has not declared its type, by its public names
         base, has_entry = listing(type(obj), name)
         if base is None:
+            if not is_class and not declared(owner) and is_trusted(owner) and not name.startswith("_"):
+                return imported(obj, name, False)
             if not has_entry and type(obj).__module__ != "builtins":
                 sandbox._warn_foreign(type(obj))
             _refuse(what)
@@ -330,8 +392,8 @@ def build_namespace(
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
     for name, record in sandbox.defined.items():  # a plain class: not wrapped, not traced
         namespace[name] = record.cls
-    for clause in sandbox.imports:  # a plain object: a registered import is not traced either
-        namespace[clause.bound] = resolve_import(clause)
+    for clause in sandbox.imports:  # a registered import is not traced either
+        namespace.update(bind_import(clause))
     return namespace
 
 

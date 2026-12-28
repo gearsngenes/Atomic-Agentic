@@ -27,7 +27,7 @@ import traceback
 from collections.abc import Iterable, Iterator
 from itertools import groupby
 from types import CodeType, ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
 from ..constants.prompts import (
@@ -39,6 +39,7 @@ from ..constants.prompts import (
 )
 from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
 from ..models.agents.sandbox import ImportClause
+from .core import _SCALAR_TYPES
 from .script import attr_name_possible
 
 if TYPE_CHECKING:
@@ -50,7 +51,6 @@ __all__ = [
     "class_attribute_names",
     "class_source_text",
     "gate_script",
-    "imported_names",
     "render_script_failure",
     "resolve_import",
     "type_attribute_names",
@@ -245,50 +245,87 @@ def type_attribute_names(cls: type) -> frozenset[str]:
     return frozenset(names)
 
 
-def resolve_import(clause: ImportClause) -> Any:
-    """
-    The object ``clause`` binds, imported on the host.
+def _importable_kind(obj: object) -> str | None:
+    """``"module"`` for a ``ModuleType``; ``"class"`` for a ``type``; ``"callable"`` for any other
+    callable; ``"constant"`` when ``type(obj)`` is in ``_SCALAR_TYPES``; else ``None``."""
+    if isinstance(obj, ModuleType):
+        return "module"
+    if isinstance(obj, type):
+        return "class"
+    if callable(obj):
+        return "callable"
+    return "constant" if type(obj) in _SCALAR_TYPES else None
 
-    1. ``importlib.import_module(clause.module)``; an ``ImportError`` propagates.
-    2. No target: the module.
-    3. A target: ``getattr`` of it, else the submodule ``module.target``; neither is
-       a ``ValueError``.
+
+def resolve_import(clause: ImportClause) -> ImportClause:
+    """
+    The clause with its ``values`` filled; imports on the host now.
+
+    1. ``importlib.import_module(clause.module)`` (an ``ImportError`` propagates).
+    2. Module form: ``values`` is the bucket: for each name in ``dir(module)`` not starting with
+       ``_`` (a ``getattr`` that raises is skipped), keep the object when ``_importable_kind``
+       is ``"class"`` (not one whose ``__module__`` is ``builtins``), ``"callable"`` or
+       ``"constant"``; modules and everything else are left out.
+    3. From-form: for each ``(target, alias)``: ``getattr(module, target)``, else the submodule
+       ``module.target`` (neither: ``ValueError``). A module, or an object whose kind is
+       ``None``, is a ``ValueError`` naming it and the fix. ``values`` maps ``alias or target``
+       to the object.
+    4. Return ``clause.with_values(values)``.
     """
     module = importlib.import_module(clause.module)
-    if clause.target is None:
-        return module
-    try:
-        return getattr(module, clause.target)
-    except AttributeError:
-        pass
-    try:
-        return importlib.import_module(f"{clause.module}.{clause.target}")
-    except ImportError:
-        raise ValueError(f"module {clause.module!r} has no name {clause.target!r}.") from None
+    values: dict[str, object] = {}
+    if not clause.names:  # module form: the bucket
+        for name in dir(module):
+            if name.startswith("_"):
+                continue
+            try:
+                obj = getattr(module, name)
+            except Exception:
+                continue
+            kind = _importable_kind(obj)
+            if kind in ("callable", "constant") or (kind == "class" and obj.__module__ != "builtins"):
+                values[name] = obj
+        return clause.with_values(values)
 
-
-def imported_names(clause: ImportClause) -> frozenset[str]:
-    """The public names a script may read on what ``clause`` binds: a module's ``dir`` without
-    names starting with ``_``; empty for anything else."""
-    value = resolve_import(clause)
-    if not isinstance(value, ModuleType):
-        return frozenset()
-    return frozenset(name for name in dir(value) if not name.startswith("_"))
+    for target, alias in clause.names:
+        bound = alias or target
+        try:
+            obj = getattr(module, target)
+        except AttributeError:
+            try:
+                obj = importlib.import_module(f"{clause.module}.{target}")
+            except ImportError:
+                raise ValueError(f"module {clause.module!r} has no name {target!r}.") from None
+        kind = _importable_kind(obj)
+        if kind == "module":
+            raise ValueError(
+                f"{target!r} from {clause.module!r} is a module; write 'import {clause.module}.{target} as {bound}'."
+            )
+        if kind is None:
+            raise ValueError(
+                f"{target!r} from {clause.module!r} cannot be imported: only functions, classes and "
+                "str/bytes/int/float/bool/complex/None constants can be imported."
+            )
+        values[bound] = obj
+    return clause.with_values(values)
 
 
 def _registered_import(node: ast.stmt, sandbox: Sandbox) -> bool:
-    """Whether ``node`` is an import statement whose every alias is registered exactly as written."""
+    """Whether ``node`` is an import statement whose every alias is registered exactly as written
+    (grouping does not matter; a relative import, a star import and a dotted ``import a.b`` are not registered)."""
+    registered: set[tuple[str, ...]] = set()
+    for clause in sandbox.imports:
+        if clause.names:
+            registered.update(("from", clause.module, target, alias or target) for target, alias in clause.names)
+        else:
+            registered.add(("import", clause.module, clause.module_alias))
     if isinstance(node, ast.Import):
-        parts = [(alias.name, None, alias.asname) for alias in node.names]
+        keys = [("import", alias.name, alias.asname or alias.name) for alias in node.names]
     elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-        parts = [(node.module, alias.name, alias.asname) for alias in node.names]
+        keys = [("from", node.module, alias.name, alias.asname or alias.name) for alias in node.names]
     else:
         return False
-    try:
-        clauses = [ImportClause(*part) for part in parts]
-    except ValueError:  # a star import, or a dotted module without `as`
-        return False
-    return all(clause in sandbox.imports for clause in clauses)
+    return all(key in registered for key in keys)
 
 
 def check_script(
@@ -340,12 +377,12 @@ def _find_problems(
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
     known_names = defined.union(
-        sandbox.builtins, tool_names, context_names, sandbox.defined, (c.bound for c in sandbox.imports), {"__name__"},
+        sandbox.builtins, tool_names, context_names, sandbox.defined,
+        (n for c in sandbox.imports for n in c.bound_names), {"__name__"},
     )
     known_attrs = (  # a class's name is readable
         defined | assigned_attrs | {"__name__"}
         | frozenset().union(*(record.attrs for record in sandbox.defined.values()))
-        | frozenset().union(*(imported_names(clause) for clause in sandbox.imports))
     )
 
     # 3. Check each node
@@ -358,7 +395,7 @@ def _find_problems(
         if kind in ("Import", "ImportFrom") and sandbox.imports:
             text = (
                 f"this import is {SANDBOX_REFUSAL}. Already imported: "
-                f"{', '.join(sorted(c.bound for c in sandbox.imports))}. Do not write imports."
+                f"{', '.join(sorted(n for c in sandbox.imports for n in c.bound_names))}. Do not write imports."
             )
         elif kind not in CODE_NODES:
             text = f"{kind} syntax is not available."

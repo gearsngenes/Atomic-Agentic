@@ -30,7 +30,7 @@ from atomic_agentic.exceptions import ScriptContainmentError, ScriptTimeoutError
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.tools import Tool
-from atomic_agentic.utils.codeact import imported_names, resolve_import
+from atomic_agentic.utils.codeact import resolve_import
 
 from .conftest import add, multiply
 
@@ -545,13 +545,11 @@ class TestDerivedViews:
         box.revoke(_Widget)
         assert "grow" not in box.attr_names
 
-    def test_define_imports_and_undefine_leave_the_statement_gates_alone(self) -> None:
+    def test_define_and_undefine_leave_the_statement_gates_alone(self) -> None:
         box = _code_box()
         gate = box.dispatch_tools[ATTR_ALIAS]
 
         box.define(Ledger)
-        box.add_import("import math")
-        box.remove_import("math")
         box.undefine("Ledger")
 
         assert box.dispatch_tools[ATTR_ALIAS] is gate
@@ -572,7 +570,7 @@ class TestToDictAndSharing:
             f"{_Widget.__module__}.{_Widget.__qualname__}": {"accept": ["grow", "size"]},
             f"{_Box.__module__}.{_Box.__qualname__}": {"reject": ["label"]},
         }
-        assert d["imports"] == {}
+        assert d["imports"] == []
 
     def test_one_object_shared_by_two_holders_is_one_registry(self) -> None:
         box = Sandbox()
@@ -682,6 +680,28 @@ class TestVet:
 
     def test_a_name_missing_from_the_context_is_an_issue(self) -> None:
         assert _code_box().vet("y = x") == ["line 1: name 'x' is not defined."]
+
+    def test_a_statement_sandbox_reads_readonly_flags_from_a_context_mapping(self) -> None:
+        class _Fixed:
+            readonly = True
+
+        class _Free:
+            readonly = False
+
+        box = Sandbox([add])
+        context = {"fixed": _Fixed(), "free": _Free(), "plain": 3}
+
+        assert box.vet("free = 1\nplain = 2", context) == []
+        assert box.vet("fixed = 1", context) == ["line 1: cannot assign to 'fixed': it is a readonly variable."]
+        assert box.vet("fixed = 1", ["fixed"]) == []
+
+    def test_the_two_sandbox_kinds_use_their_own_grammar(self) -> None:
+        script = "if True:\n    x = 1"
+
+        assert _code_box().vet(script) == []
+        assert "if statements are not available" in Sandbox([add]).vet(script)[0]
+        with pytest.raises(ValueError, match="if statements"):
+            Sandbox([add]).run(script)
 
     def test_arguments_are_checked(self) -> None:
         box = _code_box()
@@ -1108,9 +1128,17 @@ class TestDefine:
         with pytest.raises(TypeError, match="cls must be a class"):
             _code_box().define(bad)
 
-    def test_a_statement_sandbox_refuses(self) -> None:
-        with pytest.raises(ValueError, match="CodeAct sandbox"):
-            Sandbox([add]).define(Ledger)
+    def test_a_statement_sandbox_defines_a_class_too(self) -> None:
+        box = Sandbox([add])
+
+        box.define(Ledger)
+
+        assert box.defined["Ledger"].cls is Ledger and "total" in box.defined["Ledger"].attrs
+        assert box.vet("a = Ledger(1)\nb = a.add(2)") == []
+        namespace, attempt = box.run("a = Ledger(1)\nb = a.add(2)")
+        assert attempt.error is None and namespace["b"] == 3
+        box.undefine("Ledger")
+        assert "Ledger" not in box.defined
 
     def test_a_builtin_type_is_refused(self) -> None:
         with pytest.raises(ValueError, match="built-in type"):
@@ -1187,38 +1215,87 @@ class TestDefine:
             box.run("class E(ValueError):\n    pass")
 
 class TestAddImport:
-    def test_a_statement_string_registers_each_name_it_binds(self) -> None:
+    def test_a_statement_string_registers_one_clause_per_statement(self) -> None:
         box = _code_box()
 
         box.add_import("import math\nimport collections as c\nfrom datetime import date, timedelta as td")
 
-        assert [clause.bound for clause in box.imports] == ["math", "c", "date", "td"]
-        assert resolve_import(box.imports[0]) is math and resolve_import(box.imports[3]) is datetime.timedelta
-        assert box.imports[0].statement == "import math"
-        assert "sqrt" in imported_names(box.imports[0])
-        assert imported_names(box.imports[2]) == frozenset()
+        assert [clause.bound_names for clause in box.imports] == [("math",), ("c",), ("date", "td")]
+        assert [clause.statement for clause in box.imports] == [
+            "import math", "import collections as c", "from datetime import date, timedelta as td",
+        ]
+        assert box.imports[2].values == {"date": datetime.date, "td": datetime.timedelta}
+
+    def test_a_module_clause_holds_the_public_bucket(self) -> None:
+        box = _code_box()
+
+        box.add_import("import math\nimport os")
+
+        math_bucket, os_bucket = box.imports[0].values, box.imports[1].values
+        assert math_bucket["sqrt"] is math.sqrt and math_bucket["pi"] == math.pi
+        assert "path" not in os_bucket and "__name__" not in os_bucket and "_exit" not in os_bucket
+        assert os_bucket["getcwd"] is os.getcwd and os_bucket["sep"] == os.sep
+        assert box.imports[0].classes == () and datetime.date in ImportClause(
+            "datetime").with_values({"date": datetime.date}).classes
 
     def test_a_clause_and_a_list_of_both_forms_work(self) -> None:
         box = _code_box()
 
         box.add_import(ImportClause("math"))
-        box.add_import([ImportClause("datetime", "date"), "import json"])
+        box.add_import([ImportClause("datetime", names=("date",)), "import json"])
 
-        assert [clause.bound for clause in box.imports] == ["math", "date", "json"]
+        assert [clause.bound_names for clause in box.imports] == [("math",), ("date",), ("json",)]
+        assert all(clause.values is not None for clause in box.imports)
 
-    def test_a_from_import_falls_back_to_a_submodule(self) -> None:
+    def test_an_unresolved_clause_in_is_a_resolved_clause_out(self) -> None:
+        box = _code_box()
+        clause = ImportClause("math")
+
+        box.add_import(clause)
+
+        assert clause.values is None and box.imports[0] == clause and box.imports[0].values is not None
+        assert resolve_import(clause).values == box.imports[0].values
+
+    @pytest.mark.parametrize(
+        "text, kind",
+        [
+            ("from math import sqrt", "function"),
+            ("from math import pi", "float constant"),
+            ("from datetime import date", "class"),
+            ("from os import sep", "str constant"),
+        ],
+    )
+    def test_a_from_import_takes_a_function_a_class_or_a_constant(self, text: str, kind: str) -> None:
         box = _code_box()
 
-        box.add_import("from os import path")
+        box.add_import(text)
 
-        assert resolve_import(box.imports[0]) is os.path and "join" in imported_names(box.imports[0])
+        assert len(box.imports) == 1 and len(box.imports[0].values) == 1
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("from os import path", "write 'import os.path as path'"),
+            ("from os import path as p", "write 'import os.path as p'"),
+            ("from sys import path", "only functions, classes"),
+            ("from sys import stdout", "only functions, classes"),
+            ("from math import nope", "has no name 'nope'"),
+        ],
+    )
+    def test_a_from_import_of_a_module_or_an_instance_is_refused_with_the_fix(self, text: str, message: str) -> None:
+        box = _code_box()
+
+        with pytest.raises(ValueError, match=message):
+            box.add_import(text)
+
+        assert box.imports == ()
 
     def test_a_dotted_module_needs_as(self) -> None:
         box = _code_box()
 
         box.add_import("import os.path as osp")
 
-        assert resolve_import(box.imports[0]) is os.path
+        assert box.imports[0].bound_names == ("osp",) and box.imports[0].values["join"] is os.path.join
         with pytest.raises(ValueError, match="binds 'os'"):
             box.add_import("import os.path")
 
@@ -1249,13 +1326,22 @@ class TestAddImport:
         with pytest.raises(ImportError):
             _code_box().add_import("import no_such_module_anywhere")
 
-    def test_a_statement_sandbox_and_a_bad_type_are_refused(self) -> None:
-        with pytest.raises(ValueError, match="CodeAct sandbox"):
-            Sandbox([add]).add_import("import math")
+    def test_a_bad_type_is_refused(self) -> None:
         with pytest.raises(TypeError):
             _code_box().add_import([3])  # type: ignore[list-item]
+        with pytest.raises(TypeError):
+            _code_box().add_import(3)  # type: ignore[arg-type]
 
-    def test_the_same_clause_again_is_a_no_op_and_a_different_one_under_the_name_raises(self) -> None:
+    def test_a_statement_sandbox_takes_imports_like_a_codeact_one(self) -> None:
+        box = Sandbox([add])
+
+        box.add_import("import math\nfrom datetime import timedelta")
+
+        assert [clause.statement for clause in box.imports] == ["import math", "from datetime import timedelta"]
+        namespace, attempt = box.run("a = math.sqrt(9)\nb = timedelta(days=1).days")
+        assert attempt.error is None and (namespace["a"], namespace["b"]) == (3.0, 1)
+
+    def test_the_same_source_again_is_a_no_op_and_a_different_one_under_the_name_raises(self) -> None:
         box = _code_box()
         box.add_import("import math")
         before = box.imports
@@ -1264,12 +1350,35 @@ class TestAddImport:
         assert box.imports == before
         with pytest.raises(ValueError, match="already bound"):
             box.add_import("import json as math")
+        with pytest.raises(ValueError, match="already bound"):
+            box.add_import("from json import dumps as math")
+
+    def test_a_from_import_drops_the_names_already_bound_by_the_same_source(self) -> None:
+        box = _code_box()
+        box.add_import("from datetime import date, timedelta")
+
+        box.add_import("from datetime import date, time")
+
+        assert [clause.bound_names for clause in box.imports] == [("date", "timedelta"), ("time",)]
+        box.add_import("from datetime import date")
+        assert len(box.imports) == 2
+
+    def test_a_different_target_under_a_used_name_raises(self) -> None:
+        box = _code_box()
+        box.add_import("from datetime import date as d")
+
+        with pytest.raises(ValueError, match="already bound by 'from datetime import date as d'"):
+            box.add_import("from datetime import time as d")
 
     def test_a_failing_batch_registers_nothing(self) -> None:
         box = _code_box()
 
         with pytest.raises(ValueError):
             box.add_import(["import math", "import json as math"])
+        with pytest.raises(ValueError):
+            box.add_import(["import math", "from os import path"])
+        with pytest.raises(ValueError):
+            box.add_import("from datetime import date\nfrom datetime import time as date")
 
         assert box.imports == ()
 
@@ -1278,44 +1387,76 @@ class TestAddImport:
         box.define(Ledger)
         with pytest.raises(ValueError, match="tool name"):
             box.add_import("import json as add")
+        with pytest.raises(ValueError, match="tool name"):
+            box.add_import("from json import dumps as add")
         with pytest.raises(ValueError, match="defined class"):
             box.add_import("import json as Ledger")
 
-        box.add_import("import json")
+        box.add_import("import json\nfrom datetime import date")
         with pytest.raises(ValueError, match="imported name"):
             box.register_tool(_tool("json"))
         with pytest.raises(ValueError, match="imported name"):
+            box.register_tool(_tool("date"))
+        with pytest.raises(ValueError, match="imported name"):
             box.define(type("json", (), {}))
 
-    def test_remove_import_removes_by_the_bound_name(self) -> None:
+    def test_remove_import_drops_one_bound_name(self) -> None:
         box = _code_box()
-        box.add_import("import numbers as n\nfrom datetime import date")
+        box.add_import("import numbers as n\nfrom datetime import date, timedelta as td, time")
 
         box.remove_import("n")
+        assert [clause.bound_names for clause in box.imports] == [("date", "td", "time")]
+        box.remove_import("td")
 
-        assert [clause.bound for clause in box.imports] == ["date"]
+        clause = box.imports[0]
+        assert clause.bound_names == ("date", "time") and clause.statement == "from datetime import date, time"
+        assert clause.values == {"date": datetime.date, "time": datetime.time}
+        with pytest.raises(KeyError):
+            box.remove_import("td")
         with pytest.raises(KeyError):
             box.remove_import("numbers")
+        box.remove_import("date")
+        box.remove_import("time")
+        assert box.imports == ()
+
+    def test_remove_import_takes_the_granted_names_out_of_the_preflight_and_leaves_allow(self) -> None:
+        box = _code_box()
+        box.allow(datetime.date, accept=["year"])
+        box.add_import("from datetime import date as d")
+        assert "isoformat" in box.attr_names
+
+        box.remove_import("d")
+
+        assert "isoformat" not in box.attr_names and datetime.date in box.attr_rules
+
+    def test_imports_grant_their_names_to_the_by_name_preflight(self) -> None:
+        box = _code_box()
+        assert "sqrt" not in box.attr_names and "isoformat" not in box.attr_names
+
+        box.add_import("import math\nfrom datetime import date")
+
+        assert {"sqrt", "pi", "isoformat", "fromordinal"} <= box.attr_names
+        assert "_exit" not in box.attr_names
 
     def test_to_dict_lists_the_import_statements(self) -> None:
         box = _code_box()
-        box.add_import("import math\nfrom datetime import date as d")
+        box.add_import("import math\nfrom datetime import date as d, time")
 
-        assert box.to_dict()["imports"] == {"d": "from datetime import date as d", "math": "import math"}
+        assert box.to_dict()["imports"] == ["import math", "from datetime import date as d, time"]
 
-    def test_the_render_groups_from_imports_by_exact_module(self) -> None:
+    def test_the_render_lists_the_statements_sorted(self) -> None:
         box = _code_box()
         assert "# IMPORTS" not in box.render()
 
-        box.add_import("import math\nimport numbers as n\nfrom datetime import timedelta as td, date\nfrom os import path")
+        box.add_import("import math\nimport numbers as n\nfrom datetime import timedelta as td, date\nfrom json import dumps")
 
         text = box.render()
         section = text[text.index("# IMPORTS"):text.index("# BUILTIN-TYPE METHODS")]
         assert section.splitlines()[2:] == [
+            "from datetime import timedelta as td, date",
+            "from json import dumps",
             "import math",
             "import numbers as n",
-            "from datetime import date, timedelta as td",
-            "from os import path",
             "",
         ]
         assert text.index("# TOOLS") < text.index("# IMPORTS") < text.index("# BUILTIN-TYPE METHODS")

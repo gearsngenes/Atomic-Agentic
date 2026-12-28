@@ -304,8 +304,8 @@ give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
 `allow` is for types the model already knows from training. For a class of your
-own that the model has never seen, register it with `define(MyClass)` on a CodeAct sandbox
-(`Sandbox(..., is_codeact=True)`, or the agent's own `agent.sandbox`): scripts
+own that the model has never seen, register it with `define(MyClass)` on a sandbox
+(`Sandbox(...)`, or the agent's own `agent.sandbox`; either kind takes it): scripts
 build it by name, the model is shown its source exactly as you wrote it, and
 an instance of it, like an instance of a class the script wrote, is used
 freely through its public names (names starting with an underscore, dunders
@@ -326,17 +326,36 @@ under `remember` and `retain` the cost is yours. `super()` and `Base.__init__(se
 work for script bases, defined bases and the builtin bases a script may subclass; `super()`
 reaches only names an ordinary read of that base would.
 
-On a CodeAct sandbox, `add_import("import math\nfrom datetime import date")` (or an
-`ImportClause(module, target, alias)`, or a list of either) gives a script those names
-without an import statement: they are imported on the host when you register them, and a
-script that writes the same import has it dropped (any other import is reported, with the
-list of what is imported). A registered module's public names work, and a module you did
-not register is never reachable through it (`from os import path` registers `os.path`).
-What an imported function returns follows the normal rules, so open a returned type with
-`allow(date)`. `remove_import(alias)` removes one. An import runs the module's own code with
-your permissions: register only modules you would let a script call. A call into an
-imported function, like a tool call, finishes before the script's time limit is
-checked (`time.sleep(60)` waits the full minute).
+On either kind of sandbox, `add_import("import math\nfrom datetime import date, timedelta")`
+(or an `ImportClause`, or a list of either) gives a script those names without an import
+statement. Each is imported on the host when you register it, and a script that writes the
+same import has it dropped (any other import is reported, with the list of what is
+imported). One clause is one import statement, whichever form it takes:
+
+- `import math` (and `import a.b as ab`; plain `import a.b` is refused, Python would bind
+  `a`) binds a facade over the module's bucket: its public functions, classes and
+  constants (str, bytes, int, float, bool, complex and `None` values). A name outside the
+  bucket, a submodule, another module the module imported and every name starting with an
+  underscore are not reachable, so `random._os` is refused.
+- `from datetime import date as d, timedelta` binds exactly the names it lists. Each must
+  be a function, a class or one of those constants; a module (`from os import path`: write
+  `import os.path as path`) or any other object (`from sys import path`) raises when you
+  register it. Relative and star imports are refused.
+
+A class an import brings in is trusted: a script may read the public names of the class
+and of its instances and subclass instances without an `allow` (so
+`from datetime import datetime, timedelta` needs nothing else). Nothing else is trusted
+by path: what an imported function returns of another type follows the normal rules, so
+open it with `allow(...)`. `allow` is independent of imports: for a type you declared
+with it, the `allow` entry decides alone (it can narrow an imported class), removing an
+import never touches it, and an `allow` never makes an import trusted. A bound name
+must be a legal script name and not a tool, a defined class or a builtin; registering a
+name an identical source already bound is skipped, and a different source under it
+raises. A batch is all or nothing. `remove_import(name)` drops that one bound name (a
+`from` clause keeps its other names). An import runs the module's own code with your
+permissions: register only modules you would let a script call. A call into an imported
+function, like a tool call, finishes before the script's time limit is checked
+(`time.sleep(60)` waits the full minute).
 
 A `Sandbox` also vets and runs a CodeAct-style script on its own, with no agent
 (build it with `is_codeact=True`; the flag picks the builtin and attribute
@@ -355,7 +374,13 @@ namespace, attempt = sandbox.run("x = add(1, 2)")
 print(namespace["x"], attempt.error)             # 3 None
 ```
 
-`vet` returns the problems, one `line N: ...` string each. `run` checks the
+`vet` returns the problems, one `line N: ...` string each; its second argument is the
+context: a mapping of variables (a statement sandbox reads each value's `readonly`
+flag) or an iterable of names. A sandbox built without `is_codeact` vets the statement
+grammar instead: a script is a sequence of statements, each `name = expression`, one
+bare call, or a bare string; every other statement, a lambda, a comprehension, a
+conditional expression and a call through anything but a builtin, tool, defined class,
+imported name or attribute member is a problem. `run` checks the
 script again, so an unvetted script never runs. A failed run does not raise: it
 returns the namespace as it stood (whatever bound before the error) and the error
 in `attempt.error`. `run` shares the values you pass in, so a script that changes

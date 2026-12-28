@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import datetime
 import io
+import math
 import sys
 from typing import Any
 
@@ -11,9 +13,10 @@ import pytest
 from atomic_agentic.exceptions import ScriptTimeoutError
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.tools import Tool
-from atomic_agentic.utils.codeact import check_script, gate_script
+from atomic_agentic.models.agents.sandbox import ImportClause
+from atomic_agentic.utils.codeact import check_script, gate_script, resolve_import
 from atomic_agentic.utils.codeact_runtime import (
-    build_namespace, execute_script, find_script_instances, scrub_error,
+    ImportedModule, bind_import, build_namespace, execute_script, find_script_instances, scrub_error,
 )
 
 SUBCLASSED: list[str] = []
@@ -522,25 +525,43 @@ class TestImports:
 
         assert Run("__result__ = (fl(2.7), j.dumps([1]))", sandbox=box).result == (2, "[1]")
 
-    def test_the_namespace_binds_the_objects_themselves(self) -> None:
-        import math
-
+    def test_the_namespace_binds_a_facade_for_a_module_and_the_objects_for_a_from_import(self) -> None:
         run = Run("x = 1", sandbox=imports_box("import math\nfrom math import floor"))
 
-        assert run.namespace["math"] is math and run.namespace["floor"] is math.floor
+        assert type(run.namespace["math"]) is ImportedModule and run.namespace["math"] is not math
+        assert repr(run.namespace["math"]) == "<imported module 'math'>"
+        assert run.namespace["floor"] is math.floor
+
+    def test_bind_import_builds_the_namespace_entries_from_the_resolved_clause(self) -> None:
+        module = resolve_import(ImportClause("math"))
+        names = resolve_import(ImportClause("math", names=(("floor", "fl"), "pi")))
+
+        assert list(bind_import(module)) == ["math"]
+        assert bind_import(names) == {"fl": math.floor, "pi": math.pi}
 
     def test_an_import_beats_a_context_variable_of_its_name(self) -> None:
         run = Run("__result__ = math.pi > 3", context={"math": 5}, sandbox=imports_box("import math"))
 
         assert run.result is True
 
-    def test_a_module_nobody_registered_is_refused_even_as_an_attribute(self) -> None:
-        refused("x = os.path", sandbox=imports_box("import os"))
+    def test_a_name_outside_the_bucket_is_refused_at_run_time(self) -> None:
+        box = imports_box("import os")
 
-    def test_a_registered_submodule_is_reachable_through_its_parent(self) -> None:
-        box = imports_box("import os\nfrom os import path")
+        refused("x = os.path", sandbox=box)  # a module: never in a bucket
+        refused("x = os.strip", sandbox=box)  # a name some table lists, not this module's
 
-        assert Run("__result__ = os.path.basename('a/b')", sandbox=box).result == "b"
+    def test_a_private_name_of_a_module_is_a_vet_issue(self) -> None:
+        import random  # noqa: F401  (the example of a module that holds another module under a private name)
+
+        with pytest.raises(ValueError, match="attribute '_os'"):
+            Run("x = random._os", sandbox=imports_box("import random"))
+        assert Run("__result__ = random.choice([4])", sandbox=imports_box("import random")).result == 4
+
+    def test_a_submodule_is_reached_by_importing_it_as_a_name(self) -> None:
+        box = imports_box("import os.path as osp")
+
+        assert Run("__result__ = osp.basename('a/b')", sandbox=box).result == "b"
+        refused("x = osp.strip", sandbox=box)
 
     @pytest.mark.parametrize("source", ["x = math.__name__", "math.pi = 3"])
     def test_a_class_name_dunder_or_a_write_on_a_module_is_refused_at_run_time(self, source: str) -> None:
@@ -550,19 +571,98 @@ class TestImports:
         with pytest.raises(ValueError, match="attribute '__dict__'"):
             Run("x = math.__dict__", sandbox=imports_box("import math"))
 
-    def test_a_value_an_imported_function_returns_follows_the_type_table(self, caplog) -> None:
+    def test_the_datetime_and_timedelta_example_needs_no_allow(self) -> None:
+        box = imports_box("from datetime import datetime, timedelta")
+        script = (
+            "start = datetime(2026, 1, 31, 8, 30)\n"
+            "later = start + timedelta(days=1, hours=2)\n"
+            "__result__ = (later.isoformat(), later.year, timedelta(days=2).total_seconds(), "
+            "datetime.fromisoformat('2026-02-01').month)"
+        )
+
+        assert Run(script, sandbox=box).result == ("2026-02-01T10:30:00", 2026, 172800.0, 2)
+
+    def test_the_module_form_trusts_the_classes_in_its_bucket(self) -> None:
+        box = imports_box("import datetime")
+        script = "d = datetime.date(2026, 3, 4) + datetime.timedelta(days=1)\n__result__ = (d.day, d.isoformat())"
+
+        assert Run(script, sandbox=box).result == (5, "2026-03-05")
+
+    def test_a_trusted_class_and_its_instances_are_read_by_public_names_only(self) -> None:
+        box = imports_box("from collections import Counter")
+
+        assert Run("c = Counter('aab')\n__result__ = c.most_common(1)", sandbox=box).result == [("a", 2)]
+        refused("x = Counter.strip", sandbox=box)  # a name some table lists, not this class's
+        with pytest.raises(ValueError, match="attribute '__class__'"):
+            Run("c = Counter('a')\nx = c.__class__", sandbox=box)
+        with pytest.raises(ValueError, match="attribute '_keep_going'"):
+            Run("c = Counter('a')\nx = c._keep_going", sandbox=box)
+
+    def test_a_subclass_of_a_trusted_class_is_trusted(self) -> None:
+        class Moment(datetime.date):
+            stamp = "s"
+
         box = imports_box("from datetime import date")
 
+        assert Run("__result__ = (d.year, d.isoformat())", context={"d": Moment(2026, 1, 2)}, sandbox=box).result == (
+            2026, "2026-01-02")
+
+    def test_an_import_of_a_function_trusts_no_class(self) -> None:
+        class Plain:
+            strip = "a known name"
+
+        refused("x = p.strip", context={"p": Plain()}, sandbox=imports_box("from math import floor"))
+
+    def test_an_instance_of_an_untrusted_class_logs_the_import_option(self, caplog) -> None:
+        class Plain:
+            strip = "a known name"
+
         with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
-            refused("x = date(2026, 1, 1).strip", sandbox=box)  # `strip` is a known name, but not a date's
-        assert any("date" in r.getMessage() for r in caplog.records)
+            refused("x = p.strip", context={"p": Plain()}, sandbox=imports_box("import math"))
 
-        import datetime
+        assert any("Plain" in r.getMessage() and "add_import" in r.getMessage() for r in caplog.records)
 
-        with pytest.raises(ValueError, match="attribute 'isoformat'"):  # the draft-time check never saw it
-            Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box)
+    def test_a_trusted_instance_missing_a_listed_name_is_a_plain_attribute_error(self) -> None:
+        box = imports_box("from datetime import date")
+
+        run = Run("x = date(2026, 1, 1).strip", sandbox=box)  # `strip` is a known name, not a date's
+
+        assert isinstance(run.error, AttributeError)
+
+    def test_allow_decides_alone_for_a_type_it_declared(self) -> None:
+        box = imports_box("from datetime import date")
         box.allow(datetime.date, accept=["isoformat"])
+
         assert Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box).result == "2026-01-01"
+        refused("x = date(2026, 1, 1).year", sandbox=box)
+
+        box = imports_box("from datetime import date")
+        box.allow(datetime.date, reject=["isoformat"])
+        assert Run("__result__ = date(2026, 1, 1).year", sandbox=box).result == 2026
+        refused("x = date(2026, 1, 1).isoformat()", sandbox=box)
+
+    def test_allow_without_an_import_creates_no_trust_and_revoking_it_falls_back_to_the_import(self) -> None:
+        bare = Sandbox(is_codeact=True)
+        bare.allow(datetime.date, accept=["year"])
+        assert Run("__result__ = d.year", context={"d": datetime.date(2026, 1, 1)}, sandbox=bare).result == 2026
+        with pytest.raises(ValueError, match="attribute 'isoformat'"):  # the preflight never saw the name
+            Run("x = d.isoformat()", context={"d": datetime.date(2026, 1, 1)}, sandbox=bare)
+
+        box = imports_box("from datetime import date")
+        box.allow(datetime.date, accept=["year"])
+        refused("x = date(2026, 1, 1).isoformat()", sandbox=box)
+        box.revoke(datetime.date)
+        assert Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box).result == "2026-01-01"
+
+    def test_removing_an_import_removes_its_trust(self) -> None:
+        box = imports_box("from datetime import date as d, time")
+        script = "__result__ = d(2026, 1, 1).year"
+
+        assert Run(script, sandbox=box).result == 2026
+        box.remove_import("d")
+        box.add_import("from datetime import timedelta as td")
+        with pytest.raises(ValueError, match="name 'd' is not defined"):
+            Run(script, sandbox=box)
 
 
 class TestAllowedTypesAtTheGate:

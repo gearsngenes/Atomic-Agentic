@@ -532,3 +532,33 @@ class A:
         assert run(agent, "sync").regenerations_used == 1
         assert "defining '__del__' in a class" in agent.llm_engine.sent[1][-1]["content"]
 
+
+class TestImports:
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_registered_import_gives_a_facade_and_trusted_classes_with_no_allow(self, mode: str) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("import math\nfrom datetime import datetime, timedelta")
+        script = (
+            "when = datetime(2026, 1, 31) + timedelta(days=1)\n"
+            "__result__ = (math.sqrt(16), when.isoformat(), timedelta(hours=1).total_seconds())"
+        )
+
+        result = run(make(script, tools=box), mode)
+
+        assert result.result == (4.0, "2026-02-01T00:00:00", 3600.0) and result.rewrites_used == 0
+
+    def test_a_name_outside_a_modules_bucket_is_explained_as_feedback(self) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("import random")
+        agent = make("x = random._os", "__result__ = random.choice([2])", tools=box)
+
+        assert run(agent, "sync").regenerations_used == 1
+        assert "attribute '_os'" in agent.llm_engine.sent[1][-1]["content"]
+
+    def test_the_written_import_of_a_registered_name_is_dropped_and_another_is_explained(self) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("from math import floor")
+        agent = make("from math import floor\nimport os\n__result__ = floor(2.5)", "from math import floor\n__result__ = floor(2.5)", tools=box)
+
+        assert run(agent, "sync").result == 2
+        assert "Already imported: floor" in agent.llm_engine.sent[1][-1]["content"]

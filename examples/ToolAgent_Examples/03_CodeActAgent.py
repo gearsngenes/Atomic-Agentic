@@ -220,6 +220,7 @@ def retained() -> None:
         description="Keeps a small tally object between turns.",
         llm_engine=llm_engine,
         sandbox=sandbox,
+        context_map=["tally"],  # only mapped names are saved, so the second invoke can see tally
         rewrite_limit=2,
     )
 

@@ -214,6 +214,24 @@ never matches; a node type nobody listed is refused). Absent on purpose: ``Impor
 rewrite); the PEP 695 nodes (``TypeAlias``, ``TypeVar``, ``ParamSpec``, ``TypeVarTuple``; their
 lazily evaluated bounds would run outside the script's own lines); and whatever a later Python adds."""
 
+STATEMENT_NODES: frozenset[str] = CODE_NODES - frozenset({
+    # statements other than the module, a bare expression and an assignment
+    "AugAssign", "AnnAssign", "Delete", "Pass", "Break", "Continue", "Return", "Raise", "Assert",
+    "Global", "Nonlocal", "If", "For", "AsyncFor", "While", "With", "AsyncWith", "withitem", "Try",
+    "TryStar", "ExceptHandler", "FunctionDef", "AsyncFunctionDef", "ClassDef",
+    # expressions a statement script does not take
+    "Lambda", "IfExp", "NamedExpr", "ListComp", "SetComp", "DictComp", "GeneratorExp", "comprehension",
+    "Await", "Yield", "YieldFrom",
+    # function parameters and match patterns
+    "arguments", "arg",
+    "Match", "match_case", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping",
+    "MatchStar", "MatchAs", "MatchOr",
+})
+"""The ``ast`` node types a statement script (``is_codeact=False``) may contain, by name: ``Module``,
+``Expr``, ``Assign`` and the expression nodes of ``CODE_NODES`` (with their contexts and operators)
+except lambda, conditional and walrus expressions, comprehensions, generator expressions, ``await``
+and ``yield``. Every other statement is refused by the statement check's own shape table."""
+
 _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", "divmod", "pow",
                    "lshift", "rshift", "and", "xor", "or")
 
@@ -276,5 +294,6 @@ __all__ = [
     "FILE_ATTRS",
     "CODE_FILE_ATTRS",
     "CODE_NODES",
+    "STATEMENT_NODES",
     "CLASS_DUNDERS",
 ]

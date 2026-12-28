@@ -24,25 +24,28 @@ and the settings are then shared). It holds:
   on values of a type (``TypeAccess``): an accept list, a reject list, or neither
   (every public name). A builtin type takes an accept list only, which adds names
   to what the level permits;
-- imports registered with ``add_import`` (CodeAct only): names a script uses without
-  writing an import, kept as a tuple of ``ImportClause``s, resolved on the host
-  and bound in its namespace (``remove_import(alias)`` removes one);
+- imports registered with ``add_import``: names a script uses without writing an import,
+  kept as a tuple of ``ImportClause``s (one per import statement), resolved on the host and
+  bound in its namespace: a module import binds a facade over the module's public functions,
+  classes and constants, a from-import binds exactly the names it lists, and the classes
+  either grants are trusted by the attribute gate (``remove_import(alias)`` removes one name);
 - ``render()``: the text the model is shown for this sandbox;
-- classes registered with ``define(cls)`` (CodeAct only): real classes a script
+- classes registered with ``define(cls)``: real classes a script
   uses by name, shown to the model with their source; an instance of one, like
   an instance of a class the script writes, is used freely through the
   attribute gate (``undefine(name)`` removes one);
 - ``vet(script, context)``, ``run(script, context, ...)`` and ``async_run``:
-  check and run a CodeAct-style script under these settings (``is_codeact``
-  picks the builtin and attribute tables they use, so a standalone caller
-  wants ``is_codeact=True``).
+  check and run a script under these settings (``is_codeact`` picks the builtin and
+  attribute tables and the grammar they use: CodeAct's, or the statement grammar, one
+  assignment or one call per statement; a standalone CodeAct caller wants ``is_codeact=True``).
 
 The derived read surfaces are what the gates and the parsers read: ``builtins``, the gates'
 ``attr_rules`` (per type a frozenset of names, or a ``TypeAccess`` that also admits names
 the type gains at run time) and ``attr_names`` (every name some type lists: the
 draft-time preflight). A change to a level or to ``allow`` / ``revoke`` rebuilds them and
 the two statement gates, so ``dispatch_tools`` always reflects the settings in force (a
-gate fetched earlier keeps its old tables); defined classes and imports feed neither. No
+gate fetched earlier keeps its old tables); defined classes feed neither, and imports feed
+``attr_names`` only (the names they grant). No
 name starting with ``_`` can ever be allowed, so dunder and private names are absent
 from every table by construction.
 """
@@ -90,6 +93,7 @@ from ..utils.codeact_runtime import build_namespace, execute_script, find_script
 from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
 from ..utils.script import check_script_tool_name
+from ..utils.statement_vet import check_statement_script
 from .statement_gates import make_attr_gate, make_builtin_gate
 
 __all__ = ["Sandbox"]
@@ -235,7 +239,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
                 check_script_tool_name(invokable.name)
                 if invokable.name in self._defined:
                     raise ValueError(f"Sandbox: {invokable.name!r} is a defined class name.")
-                if any(invokable.name == clause.bound for clause in self._imports):
+                if any(invokable.name in clause.bound_names for clause in self._imports):
                     raise ValueError(f"Sandbox: {invokable.name!r} is an imported name.")
                 if invokable.name in incoming:
                     raise ValueError(
@@ -314,7 +318,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
 
     @property
     def attr_names(self) -> frozenset[str]:
-        """Every name some type's rule lists (its table, an accept list, or a custom type's known names): what the by-name preflight accepts."""
+        """Every name some type's rule lists (its table, an accept list, or a custom type's known names), plus the names the imports grant (a module clause's bucket keys, the public names of the classes a clause trusts): what the by-name preflight accepts."""
         return self._attr_names
 
     def allow(
@@ -403,25 +407,29 @@ class Sandbox(Mapping[str, AtomicInvokable]):
 
     def add_import(self, imports: str | ImportClause | Iterable[str | ImportClause]) -> None:
         """
-        Register names a script may use without writing an import (CodeAct
-        sandboxes only). Each is imported on the host now, so a failure surfaces
-        here and module code never runs inside a script's deadline.
+        Register imports (either sandbox kind). Each is resolved on the host now, so a
+        failure surfaces here and module code never runs inside a script's deadline.
 
-        1. The sandbox must be a CodeAct one (``ValueError``); ``imports`` is an
-           import statement string, an ``ImportClause`` or an iterable of either
-           (``TypeError``).
-        2. A string must hold only ``import`` / ``from ... import`` statements; a
-           relative import or ``*`` is a ``ValueError``.
-        3. Each clause's bound name must be a name a tool could have and must not
-           be a tool, a defined class or another import's alias (the same clause
-           again is skipped; a different clause under a used alias raises).
-        4. Resolve it with ``resolve_import`` (an ``ImportError`` propagates; a
-           name the module lacks is a ``ValueError``).
-        5. Nothing is registered unless the whole batch passes.
+        1. ``imports`` is an import-statement string, an ``ImportClause`` or an iterable of
+           either (``TypeError``).
+        2. A string holds only ``import`` / ``from ... import`` statements. ``ast.Import`` gives
+           one module clause per alias; ``ast.ImportFrom`` gives one from-clause for the whole
+           statement. A relative import or ``*`` is a ``ValueError``.
+        3. ``resolved = resolve_import(clause)`` per clause (``ImportError`` propagates; its
+           ``ValueError`` is prefixed ``Sandbox.add_import:``).
+        4. Each bound name must pass ``_check_script_name`` and not be a tool or a defined class. A
+           name already bound by an identical source (module form: same module; from-form: same
+           module and target) is dropped from the clause (the clause is skipped when none remain); a
+           name already bound by a different source, in this call or before, raises.
+        5. Nothing is registered unless the whole call passes; then store the accepted clauses and
+           ``_refresh()``.
         """
-        if not self._is_codeact:
-            raise ValueError("Sandbox.add_import: only a CodeAct sandbox (is_codeact=True) takes imports.")
-        items = [imports] if isinstance(imports, (str, ImportClause)) else list(imports)
+        if isinstance(imports, (str, ImportClause)):
+            items = [imports]
+        elif isinstance(imports, Iterable):
+            items = list(imports)
+        else:
+            raise TypeError(f"Sandbox.add_import: expected a str, an ImportClause or an iterable of them, got {type(imports).__name__}.")
         clauses: list[ImportClause] = []
         for item in items:
             if isinstance(item, ImportClause):
@@ -430,33 +438,71 @@ class Sandbox(Mapping[str, AtomicInvokable]):
                 clauses.extend(self._parse_imports(item))
             else:
                 raise TypeError(f"Sandbox.add_import: expected a str or ImportClause, got {type(item).__name__}.")
-        incoming: dict[str, ImportClause] = {}
-        bound_now = {clause.bound: clause for clause in self._imports}
+
+        # Names first (no module is imported for a clause that is refused or already registered)
+        taken: dict[str, tuple[tuple[str, ...], ImportClause]] = {
+            name: (key, clause) for clause in self._imports for name, key in self._import_sources(clause).items()
+        }
+        accepted: list[ImportClause] = []
         for clause in clauses:
-            name = clause.bound
-            _check_script_name(name, "add_import")
-            if name in self._tools:
-                raise ValueError(f"Sandbox.add_import: {name!r} is a tool name.")
-            if name in self._defined:
-                raise ValueError(f"Sandbox.add_import: {name!r} is a defined class name.")
-            current = incoming.get(name) or bound_now.get(name)
-            if current is not None:
-                if current == clause:
-                    continue
-                raise ValueError(f"Sandbox.add_import: {name!r} is already bound by {current.statement!r}.")
+            kept: list[str] = []
+            for name, key in self._import_sources(clause).items():
+                _check_script_name(name, "add_import")
+                if name in self._tools:
+                    raise ValueError(f"Sandbox.add_import: {name!r} is a tool name.")
+                if name in self._defined:
+                    raise ValueError(f"Sandbox.add_import: {name!r} is a defined class name.")
+                if name in taken:
+                    if taken[name][0] == key:
+                        continue
+                    raise ValueError(f"Sandbox.add_import: {name!r} is already bound by {taken[name][1].statement!r}.")
+                taken[name] = (key, clause)
+                kept.append(name)
+            if not kept:
+                continue
+            if clause.names:
+                clause = ImportClause(clause.module, tuple(pair for pair in clause.names if (pair[1] or pair[0]) in kept))
             try:
-                resolve_import(clause)
+                accepted.append(resolve_import(clause))
             except ValueError as problem:
                 raise ValueError(f"Sandbox.add_import: {problem}") from None
-            incoming[name] = clause
-        self._imports = (*self._imports, *incoming.values())
+        if accepted:
+            self._imports = (*self._imports, *accepted)
+            self._refresh()
+
+    @staticmethod
+    def _import_sources(clause: ImportClause) -> dict[str, tuple[str, ...]]:
+        """Each name ``clause`` binds, with the source it comes from (module form: the module; from-form: module and target)."""
+        if not clause.names:
+            return {clause.module_alias: ("import", clause.module)}
+        return {alias or target: ("from", clause.module, target) for target, alias in clause.names}
 
     def remove_import(self, alias: str) -> None:
-        """Remove the import a script uses under ``alias`` (NFKC-normalized); an unknown name raises ``KeyError``."""
+        """
+        Drop one bound name (NFKC-normalized; ``KeyError`` when unknown). Module form: the clause
+        is removed. From-form: the name leaves the clause (``names`` and ``values``); a clause with
+        no names left is removed. Then ``_refresh()``. ``allow`` is never touched.
+        """
         key = unicodedata.normalize("NFKC", alias) if isinstance(alias, str) else alias
-        if key not in {clause.bound for clause in self._imports}:
+        remaining: list[ImportClause] = []
+        found = False
+        for clause in self._imports:
+            if key not in clause.bound_names:
+                remaining.append(clause)
+                continue
+            found = True
+            if clause.names:
+                names = tuple(pair for pair in clause.names if (pair[1] or pair[0]) != key)
+                if names:
+                    remaining.append(
+                        ImportClause(clause.module, names).with_values(
+                            {name: value for name, value in clause.values.items() if name != key}
+                        )
+                    )
+        if not found:
             raise KeyError(alias)
-        self._imports = tuple(clause for clause in self._imports if clause.bound != key)
+        self._imports = tuple(remaining)
+        self._refresh()
 
     @staticmethod
     def _parse_imports(text: str) -> list[ImportClause]:
@@ -468,11 +514,11 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         clauses: list[ImportClause] = []
         for node in tree.body:
             if isinstance(node, ast.Import):
-                clauses.extend(ImportClause(alias.name, alias=alias.asname) for alias in node.names)
+                clauses.extend(ImportClause(alias.name, module_alias=alias.asname) for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 if node.level or not node.module:
                     raise ValueError(f"Sandbox.add_import: line {node.lineno}: a relative import has no package to be relative to.")
-                clauses.extend(ImportClause(node.module, alias.name, alias.asname) for alias in node.names)
+                clauses.append(ImportClause(node.module, tuple((alias.name, alias.asname) for alias in node.names)))
             else:
                 raise ValueError(f"Sandbox.add_import: line {node.lineno}: only import statements are allowed.")
         if not clauses:
@@ -486,12 +532,11 @@ class Sandbox(Mapping[str, AtomicInvokable]):
 
     def define(self, cls: type) -> None:
         """
-        Register a pre-existing class so scripts can use it by name (CodeAct
-        sandboxes only). The sandbox runs none of its code; what a script may do
+        Register a pre-existing class so scripts can use it by name (either
+        sandbox kind). The sandbox runs none of its code; what a script may do
         with an instance is decided by the attribute gate.
 
-        1. ``cls`` must be a class (``TypeError``), the sandbox must be a
-           CodeAct one and the class must not be a builtin type (``ValueError``).
+        1. ``cls`` must be a class (``TypeError``) and not a builtin type (``ValueError``).
         2. Its NFKC-normalized name must be an identifier that is not a
            keyword, not dunder-shaped and not a name a tool may not have.
         3. A tool of that name, or a different class already defined under it,
@@ -510,8 +555,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     def _definable_name(self, cls: type, method: str) -> str | None:
         """The name ``cls`` would be defined under, after the checks of ``define`` steps 1 to 3
         (``ValueError`` worded for ``method``); ``None`` when this very class is already defined."""
-        if not self._is_codeact:
-            raise ValueError(f"Sandbox.{method}: only a CodeAct sandbox (is_codeact=True) takes defined classes.")
         if cls.__module__ == "builtins":
             raise ValueError(f"Sandbox.{method}: {cls.__name__} is a built-in type; use allow(type, accept=...) instead.")
         name = unicodedata.normalize("NFKC", cls.__name__)
@@ -520,7 +563,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         _check_script_name(name, method)
         if name in self._tools:
             raise ValueError(f"Sandbox.{method}: {name!r} is a tool name.")
-        if any(name == clause.bound for clause in self._imports):
+        if any(name in clause.bound_names for clause in self._imports):
             raise ValueError(f"Sandbox.{method}: {name!r} is an imported name.")
         if cls in self._user_access:
             raise ValueError(f"Sandbox.{method}: {cls.__name__} is declared with allow; revoke it first.")
@@ -546,8 +589,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         qualname = f"{type_.__module__}.{type_.__qualname__}"
         logger.warning(
             f"a script was refused an attribute on {qualname}, a type this sandbox does not know; to permit it, "
-            f"call Sandbox.allow({qualname}, accept=...) or, for a class you wrote, "
-            f"Sandbox.define({qualname})."
+            f"call Sandbox.add_import(...) for it or Sandbox.allow({qualname}, accept=...) or, for a class "
+            f"you wrote, Sandbox.define({qualname})."
         )
 
     @property
@@ -570,7 +613,8 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         3. ``_attr_rules``: a copy of the level table; each ``allow`` declaration then joins it
            (a builtin type's accept list is added to its names, any other type's ``TypeAccess``
            is its rule).
-        4. ``_attr_names``: every rule's finite names together.
+        4. ``_attr_names``: every rule's finite names together, and the names the imports grant:
+           every bucket key of a module clause and the public names of every class a clause trusts.
         """
         builtins_by_level = CODE_BUILTINS if self._is_codeact else STATEMENT_BUILTINS
         attrs_by_level = CODE_ATTRS if self._is_codeact else STATEMENT_ATTRS
@@ -588,7 +632,15 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._builtins = builtins_by_level[self._builtin_level]
         self._level_table = MappingProxyType(table)
         self._attr_rules = MappingProxyType(rules)
-        self._attr_names = frozenset().union(
+        granted = {
+            name
+            for clause in self._imports
+            for name in (() if clause.names else clause.values)
+        }
+        for clause in self._imports:
+            for cls in clause.classes:
+                granted.update(name for name in dir(cls) if not name.startswith("_"))
+        self._attr_names = frozenset(granted).union(
             *(rule.known if isinstance(rule, TypeAccess) else rule for rule in rules.values())
         )
         self._builtin_gate = make_builtin_gate(self)
@@ -597,16 +649,24 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     # ------------------------------------------------------------------ #
     # Vetting and running a script
     # ------------------------------------------------------------------ #
-    def vet(self, script: str, context: Iterable[str] = ()) -> list[str]:
+    def _check(self, script: str, context: Iterable[str] | Mapping[str, Any]) -> tuple[ast.Module | None, list[str]]:
+        """``check_script`` for a CodeAct sandbox, ``check_statement_script`` otherwise; both over this sandbox's tools."""
+        if self._is_codeact:
+            return check_script(script, self, tool_names=self, context_names=context)
+        return check_statement_script(script, self, tool_names=self, context=context)
+
+    def vet(self, script: str, context: Iterable[str] | Mapping[str, Any] = ()) -> list[str]:
         """
         The problems with ``script`` under this sandbox, one ``line N: ...``
         string each in line order; an empty list means it is clean. It runs
         nothing and keeps nothing. ``script`` has no code fence; ``context`` is
-        an iterable of names (a mapping's keys count).
+        a mapping of variables (a statement sandbox reads each value's
+        ``readonly`` flag) or an iterable of names (a mapping's keys count).
 
         1. ``script`` must be a ``str`` and ``context`` neither a bare ``str``
            nor ``bytes`` (it would read as characters): ``TypeError``.
-        2. ``check_script`` against this sandbox's tools and the context names.
+        2. ``self._check``: the CodeAct check or the statement check, against this
+           sandbox's tools and the context.
         3. A clean script is gated once and the result discarded: a script too
            deep to gate is reported here, as a draft to regenerate, and never
            reaches ``run``.
@@ -615,7 +675,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             raise TypeError(f"Sandbox.vet: script must be a str, got {type(script).__name__}.")
         if isinstance(context, (str, bytes)):
             raise TypeError(f"Sandbox.vet: context must be an iterable of names, not a bare {type(context).__name__}.")
-        tree, issues = check_script(script, self, tool_names=self, context_names=context)
+        tree, issues = self._check(script, context)
         if not issues:
             try:
                 gate_script(tree)
@@ -681,7 +741,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         if type(trace) is not bool:
             raise TypeError(f"Sandbox.run: trace must be a bool, got {type(trace).__name__}.")
 
-        tree, issues = check_script(script, self, tool_names=self, context_names=context)
+        tree, issues = self._check(script, context)
         if issues:
             raise ValueError("\n".join(issues))
         code = gate_script(tree)
@@ -803,7 +863,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             "member_level": self._member_level,
             "instance_level": self._instance_level,
             "allowed": dict(sorted(allowed.items())),
-            "imports": {clause.bound: clause.statement for clause in self._imports},
+            "imports": [clause.statement for clause in self._imports],
             "defined": {
                 name: f"{record.cls.__module__}.{record.cls.__qualname__}" for name, record in self._defined.items()
             },

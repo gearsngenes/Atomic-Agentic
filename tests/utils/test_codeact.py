@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import ast
 import io
+import math
 
 import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
+from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.utils.codeact import (
+    _importable_kind,
+    _registered_import,
     check_script,
     class_attribute_names,
     class_source_text,
     gate_script,
     render_script_failure,
+    resolve_import,
     type_attribute_names,
 )
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
@@ -406,3 +411,84 @@ class TestTypeAttributeNames:
             name: str
 
         assert {"name", "model_dump"} <= type_attribute_names(Item)
+
+
+class TestImportResolution:
+    @pytest.mark.parametrize(
+        ("obj", "kind"),
+        [(math, "module"), (Sandbox, "class"), (math.sqrt, "callable"), (math.pi, "constant"), ("s", "constant"),
+         (None, "constant"), ([1], None), ({}, None), (object(), None)],
+    )
+    def test_importable_kind(self, obj, kind) -> None:
+        assert _importable_kind(obj) == kind
+
+    def test_a_module_clause_resolves_to_its_public_bucket(self) -> None:
+        resolved = resolve_import(ImportClause("math"))
+
+        assert resolved.values["sqrt"] is math.sqrt and resolved.values["pi"] == math.pi
+        assert not any(name.startswith("_") for name in resolved.values)
+        assert resolve_import(ImportClause("os")).values.get("path") is None  # a module is not a member
+
+    def test_a_bucket_leaves_out_builtin_classes_and_other_instances(self) -> None:
+        values = resolve_import(ImportClause("collections")).values
+
+        assert values["Counter"].__name__ == "Counter" and "abc" not in values
+
+    def test_a_from_clause_binds_each_name_by_its_alias(self) -> None:
+        resolved = resolve_import(ImportClause("math", names=(("sqrt", "root"), "pi")))
+
+        assert resolved.values == {"root": math.sqrt, "pi": math.pi}
+
+    def test_a_from_clause_refuses_a_module_with_the_fix_and_an_instance(self) -> None:
+        with pytest.raises(ValueError, match="write 'import os.path as p'"):
+            resolve_import(ImportClause("os", names=(("path", "p"),)))
+        with pytest.raises(ValueError, match="only functions, classes"):
+            resolve_import(ImportClause("sys", names=("path",)))
+        with pytest.raises(ValueError, match="has no name 'nope'"):
+            resolve_import(ImportClause("math", names=("nope",)))
+
+    def test_a_from_clause_falls_back_to_a_submodule_which_is_then_refused_as_a_module(self) -> None:
+        with pytest.raises(ValueError, match="import xml.dom as dom"):
+            resolve_import(ImportClause("xml", names=(("dom", "dom"),)))
+
+    def test_resolving_leaves_the_declaration_unresolved(self) -> None:
+        clause = ImportClause("math")
+
+        resolve_import(clause)
+
+        assert clause.values is None
+
+    def test_a_missing_module_raises_import_error(self) -> None:
+        with pytest.raises(ImportError):
+            resolve_import(ImportClause("no_such_module_anywhere"))
+
+
+class TestRegisteredImport:
+    @staticmethod
+    def _registered(text: str, *registered: str) -> bool:
+        box = Sandbox(is_codeact=True)
+        box.add_import(list(registered))
+        return _registered_import(ast.parse(text).body[0], box)
+
+    def test_an_import_matches_by_alias_exactly_as_written(self) -> None:
+        assert self._registered("import math", "import math")
+        assert self._registered("import math as m", "import math as m")
+        assert not self._registered("import math as m", "import math")
+        assert not self._registered("import math", "import math as m")
+
+    def test_a_from_import_matches_by_target_and_alias_whatever_the_grouping(self) -> None:
+        registered = ("from datetime import date, timedelta as td",)
+
+        assert self._registered("from datetime import date", *registered)
+        assert self._registered("from datetime import timedelta as td, date", *registered)
+        assert not self._registered("from datetime import timedelta", *registered)
+        assert not self._registered("from datetime import date as d", *registered)
+
+    def test_one_clause_may_come_from_several_statements(self) -> None:
+        box_text = ("import math", "from datetime import date")
+
+        assert self._registered("import math", *box_text) and self._registered("from datetime import date", *box_text)
+
+    @pytest.mark.parametrize("text", ["import os.path", "from math import *", "from . import x", "x = 1"])
+    def test_a_dotted_star_relative_or_non_import_statement_is_not_registered(self, text: str) -> None:
+        assert not self._registered(text, "import math")
