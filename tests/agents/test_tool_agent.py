@@ -516,7 +516,7 @@ class TestToolRegistration:
             agent.sandbox.register_tools([add, add])
 
     @pytest.mark.parametrize("policy", ["raise", "skip", "replace"])
-    def test_register_tools_same_named_proxies_in_one_batch_raise(self, policy: str) -> None:
+    def test_register_tools_same_named_remote_tools_in_one_batch_raise(self, policy: str) -> None:
         agent = make_stub_tool_agent()
         hubs = [FakeA2AClientHub(), FakeA2AClientHub()]
 

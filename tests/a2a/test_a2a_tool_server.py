@@ -202,7 +202,7 @@ def atomic_fixture_server():
 
     executor = A2AtomicExecutor({"add": _make_add_invokable(), "boom": _make_failing_invokable()})
     card = executor.to_agent_card(
-        http_url, name="ProxyToolAtomicFixture", description="Fixture.", transport_mode=TRANSPORT_JSON_RPC
+        http_url, name="A2AToolAtomicFixture", description="Fixture.", transport_mode=TRANSPORT_JSON_RPC
     )
     request_handler = DefaultRequestHandler(agent_executor=executor, task_store=InMemoryTaskStore(), agent_card=card)
     _run_server(request_handler, card, http_url, port)
@@ -265,7 +265,7 @@ def echo_fixture_server():
     port = _free_port()
     http_url = f"http://127.0.0.1:{port}"
     card = AgentCard(
-        name="ProxyToolEchoFixture",
+        name="A2AToolEchoFixture",
         description="Echoes back whatever Parts it receives.",
         version="1.0.0",
         default_input_modes=["text/plain"],

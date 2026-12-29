@@ -72,7 +72,7 @@ class A2ATool(AtomicInvokable):
         # Normalized here (not only by AtomicInvokable) so the description text agrees.
         joined = f"{client_hub.name}_{base}" if client_hub.name is not None else base
         try:
-            tool_name = validate_name(joined, "proxy tool name")
+            tool_name = validate_name(joined, "tool name")
         except ValueError as exc:
             raise ValueError(
                 f"A2A skill {remote!r} cannot become a tool name: {exc} "

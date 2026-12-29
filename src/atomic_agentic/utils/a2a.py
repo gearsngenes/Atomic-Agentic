@@ -4,7 +4,7 @@ Mirrors ``utils/mcp.py``'s role: protocol value-conversion helpers live here,
 not inlined on the tool class (``a2a/a2a_tool.py :: A2ATool``). Both
 functions raise plain ``ValueError``/``TypeError`` on malformed input --
 matching how ``A2AClientHub.send_parts`` itself already raises plain
-``ValueError``/``TypeError`` for malformed input -- and the Tool layer lets
+``ValueError``/``TypeError`` for malformed input -- and ``A2ATool`` lets
 them propagate (the generic tool re-raises a bad ``parts`` item as ``ValueError``).
 """
 

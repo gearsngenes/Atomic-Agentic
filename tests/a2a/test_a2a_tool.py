@@ -1,6 +1,6 @@
 """Unit-level `A2ATool` identity, description and extra-description behavior.
 
-Server-backed behavior lives in `tests/a2a/test_proxy_tool.py`; this module uses
+Server-backed behavior lives in `tests/a2a/test_a2a_tool_server.py`; this module uses
 a fake hub so nothing here needs a network.
 """
 from __future__ import annotations

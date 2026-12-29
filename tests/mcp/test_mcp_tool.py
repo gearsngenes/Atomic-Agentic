@@ -602,7 +602,7 @@ COMP = "\u0c15\u0c48"
 DEC = "\u0c15\u0c46\u0c56"
 
 
-class TestProxyNameNormalization:
+class TestToolNameNormalization:
     def test_joined_name_is_normalized_and_remote_name_stays_raw(self) -> None:
         hub = FakeMCPClientHub(tools={DEC: search_metadata()}, hub_name=DEC)
         tool = MCPTool(hub, DEC)

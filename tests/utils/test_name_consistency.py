@@ -225,8 +225,8 @@ class TestToolNameStrip:
         assert Tool(add, description=" d ").description == "d"
 
 
-class TestProxyErrorWording:
-    def test_mcp_proxy_names_the_remote_tool_and_suggests_exclude(self) -> None:
+class TestRemoteToolErrorWording:
+    def test_mcp_tool_names_the_remote_tool_and_suggests_exclude(self) -> None:
         from atomic_agentic.mcp import MCPTool
 
         hub = FakeMCPClientHub(tools={"get-weather": search_metadata()})
@@ -235,7 +235,7 @@ class TestProxyErrorWording:
             MCPTool(hub, "get-weather")
         assert "exclude_names" in str(info.value)
 
-    def test_a2a_proxy_names_the_remote_skill_and_suggests_exclude(self) -> None:
+    def test_a2a_tool_names_the_remote_skill_and_suggests_exclude(self) -> None:
         from atomic_agentic.a2a import A2ATool
 
         # A2AtomicSkillMetadata validates its own name, so a real hub never holds

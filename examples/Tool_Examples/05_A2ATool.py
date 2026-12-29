@@ -63,7 +63,7 @@ def invoke(tool: A2ATool, inputs: Mapping[str, Any]) -> None:
 
 def main() -> None:
     # ------------------------------------------------------------------ #
-    # [1] Skill mode -- A2AtomicExecutor host, one proxy per discovered skill
+    # [1] Skill mode -- A2AtomicExecutor host, one tool per discovered skill
     # ------------------------------------------------------------------ #
     print("\n" + "=" * 72)
     print("[1] Skill mode against the Atomic host")

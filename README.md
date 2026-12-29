@@ -783,8 +783,8 @@ v2 is a deliberate breaking-change line with two headline improvements:
 **Reorganized package structure.** `src/atomic_agentic/` is now
 organized into concern-based layers — `exceptions/`, `constants/`,
 `models/`, and `utils/` sit below the domain packages (`agents/`,
-`tools/`, `composites/`, `llm/`, `mcp/`, `a2a/`), with `invokables/`
-holding only the shared invocation contract. The dependency topology
+`composites/`, `llm/`, `mcp/`, `a2a/`), with `invokables/`
+holding the shared invocation contract, `Tool` and `PromptTemplate`. The dependency topology
 is explicit and there are no cross-layer back-edges.
 
 **AtomicResult-family return contract.** Every `AtomicInvokable` —
@@ -837,7 +837,6 @@ Atomic-Agentic/
 |       |-- llm/
 |       |-- mcp/
 |       |-- models/
-|       |-- tools/
 |       |-- utils/
 |       |-- __init__.py
 |       |-- _version.py
@@ -854,7 +853,7 @@ The subpackages of `src/atomic_agentic/` form a strict layered
 dependency hierarchy — no back-edges:
 
 ```
-{exceptions, constants} → models → utils → invokables → {agents, tools, composites, llm, mcp, a2a}
+{exceptions, constants} → models → utils → invokables → {agents, composites, llm, mcp, a2a}
 ```
 
 | Layer | Packages | What lives here |
@@ -862,8 +861,8 @@ dependency hierarchy — no back-edges:
 | Base | `exceptions/`, `constants/` | Exception classes and pure literals/sentinels; zero dependencies |
 | Data | `models/` | Dataclasses: `Param`, runtime records, result envelopes |
 | Functions | `utils/` | Pure functions: async bridging, parameter ops, MCP and agent helpers |
-| Contract | `invokables/` | Shared invocation contract: `AtomicInvokable` |
-| Domain | `agents/`, `tools/`, `composites/`, `llm/`, `mcp/`, `a2a/` | Behavior implementations |
+| Contract | `invokables/` | Shared invocation contract (`AtomicInvokable`), `Tool` and `PromptTemplate` |
+| Domain | `agents/`, `composites/`, `llm/`, `mcp/`, `a2a/` | Behavior implementations |
 
 ------------------------------------------------------------------------
 

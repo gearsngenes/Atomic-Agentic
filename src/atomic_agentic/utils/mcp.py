@@ -133,7 +133,7 @@ def _mcp_field(obj: Any, new_name: str, old_name: str) -> Any:
 
 def _infer_mcp_extraction_mode(output_schema: Any) -> MCPExtractionMode:
     """
-    Decide how the proxy should extract the final AA-facing value.
+    Decide how the tool should extract the final AA-facing value.
 
     Rules
     -----
@@ -155,7 +155,7 @@ def _infer_mcp_return_type(output_schema: Any) -> tuple[str, ...]:
     """
     Infer the AA-facing return type tuple from an MCP output schema.
 
-    The return type matches the final proxy behavior:
+    The return type matches the final tool behavior:
     - content_blocks     -> list[ContentBlock]
     - extract_result     -> inferred type(s) of the nested "result" schema
     - structured_content -> concrete inferred non-object type(s) when possible,

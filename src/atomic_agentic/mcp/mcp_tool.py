@@ -39,7 +39,7 @@ class MCPTool(AtomicInvokable):
         # Normalized here (not only by AtomicInvokable) so the description text agrees.
         joined = f"{client_hub.name}_{name}" if client_hub.name is not None else name
         try:
-            tool_name = validate_name(joined, "proxy tool name")
+            tool_name = validate_name(joined, "tool name")
         except ValueError as exc:
             raise ValueError(
                 f"MCP remote tool {name!r} cannot become a tool name: {exc} "
@@ -93,7 +93,7 @@ class MCPTool(AtomicInvokable):
         return self._package(raw_result)
 
     def _package(self, raw_result: Any) -> Dict[str, Any]:
-        """Raise on an ``isError`` envelope, else build the proxy payload;
+        """Raise on an ``isError`` envelope, else build the tool payload;
         shared by both invoke hooks."""
         if bool(raw_result.get("isError")):
             self._raise_remote_error(raw_result)
@@ -102,10 +102,10 @@ class MCPTool(AtomicInvokable):
             "transport_mode": self.client_hub.transport_mode,
             "remote_name": self.remote_name,
             "location": self.client_hub.location,
-            "result": self._extract_proxy_result(raw_result),
+            "result": self._extract_result(raw_result),
         }
 
-    def _extract_proxy_result(self, raw_result: Mapping[str, Any]) -> Any:
+    def _extract_result(self, raw_result: Mapping[str, Any]) -> Any:
         mode = self._mcpdata.get("extraction_mode")
 
         if mode == "extract_result":

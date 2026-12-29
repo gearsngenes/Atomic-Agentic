@@ -29,7 +29,7 @@ class MCPToolResult(ToolResult):
         Transport kind — one of ``"stdio"``, ``"sse"``, or
         ``"streamable_http"``.
     remote_name:
-        The MCP-side tool name this proxy is bound to.
+        The MCP-side tool name this tool is bound to.
     location:
         The server command for stdio, the URL for SSE and streamable HTTP.
     """
@@ -74,7 +74,7 @@ class A2AToolResult(ToolResult):
         One of A2AClientHub's VALID_TRANSPORT_MODES ("JSONRPC", "HTTP+JSON",
         "GRPC").
     location:
-        The remote A2A server's URL this proxy is bound to.
+        The remote A2A server's URL this tool is bound to.
     remote_name:
         The bound skill's name in skill mode; None in generic mode.
     """

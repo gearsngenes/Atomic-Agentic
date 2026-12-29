@@ -214,7 +214,7 @@ def main() -> None:
     except Exception as exc:
         print("[A2A-sdk] Skipping generic-mode demo due to error:", exc)
 
-    print("\n[7] to_tools([A2AClientHub]) -> one proxy per Atomic skill + one trailing generic proxy")
+    print("\n[7] to_tools([A2AClientHub]) -> one tool per Atomic skill + one trailing generic tool")
     try:
         atomic_hub = A2AClientHub(A2A_SDK_ATOMIC_URL, TRANSPORT_JSON_RPC, persistent=False)
         a2a_sdk_tools = to_tools(

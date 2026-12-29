@@ -390,7 +390,7 @@ class TestToToolPositionalOverrides:
             to_tool(FakeMCPClientHub(), None, None, "search")  # type: ignore[misc]
 
 
-class TestToToolExistingProxyTool:
+class TestToToolExistingRemoteTool:
     """`to_tool()`'s route 1 ("already a Tool") must work uniformly across
     `Tool`, `MCPTool` and `A2ATool` (in both skill and generic
     mode) --
@@ -482,7 +482,7 @@ class TestToToolMCPClientHub:
         with pytest.raises(KeyError, match="not found"):
             to_tool(FakeMCPClientHub())
 
-    def test_mcp_client_hub_becomes_mcp_proxy_tool(self) -> None:
+    def test_mcp_client_hub_becomes_mcp_tool(self) -> None:
         hub = FakeMCPClientHub()
 
         tool = to_tool(hub, "search")
@@ -491,14 +491,14 @@ class TestToToolMCPClientHub:
         assert tool.remote_name == "search"
         assert tool.name == "search"
 
-    def test_named_hub_prefixes_proxy_name(self) -> None:
+    def test_named_hub_prefixes_tool_name(self) -> None:
         tool = to_tool(FakeMCPClientHub(hub_name="files"), name="search")
 
         assert type(tool) is MCPTool
         assert tool.name == "files_search"
         assert tool.remote_name == "search"
 
-    def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
+    def test_description_applied_through_setter_keeps_tool_class(self) -> None:
         tool = to_tool(FakeMCPClientHub(), name="search", description="Local search.")
 
         assert type(tool) is MCPTool
@@ -565,7 +565,7 @@ class TestToToolA2AClientHub:
         with pytest.raises(KeyError, match="not found"):
             to_tool(hub, name="does_not_exist")
 
-    def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
+    def test_description_applied_through_setter_keeps_tool_class(self) -> None:
         tool = to_tool(FakeA2AClientHub(), name="add", description="Local add.")
 
         assert type(tool) is A2ATool

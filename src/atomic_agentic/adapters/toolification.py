@@ -112,11 +112,11 @@ def to_tool(
     # None means generic mode (A2A); any other bad name fails in the hub's
     # get_tool/get_skill showing what was typed.
     if isinstance(component, (MCPClientHub, A2AClientHub)):
-        proxy_cls = MCPTool if isinstance(component, MCPClientHub) else A2ATool
-        proxy = proxy_cls(component, name)
+        tool_cls = MCPTool if isinstance(component, MCPClientHub) else A2ATool
+        tool = tool_cls(component, name)
         if description is not None:
-            proxy.description = description  # setter validates
-        return proxy
+            tool.description = description  # setter validates
+        return tool
 
     # 4) Raw callable -> Tool.
     if callable(component):
