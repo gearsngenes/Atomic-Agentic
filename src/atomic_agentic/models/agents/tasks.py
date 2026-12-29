@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from .script_models import ScriptAttempt
 from .context import ContextVariable
@@ -71,7 +71,7 @@ class AgentTask:
 
     generated_response : Any
         The record's produced-response equivalent — raw LLM text for
-        ``BasicAgent``, the executed return-tool value for ``ToolAgent``
+        ``BasicAgent``, the value the run produced for ``ToolAgent``
         and its subclasses. ``None`` until ``act`` sets it on the round
         that completes the task; read ``complete``.
 
@@ -175,15 +175,6 @@ class ToolAgentTask(AgentTask):
             return self.attempts[-1]
         return None
 
-    @property
-    def last_failure(self) -> ScriptAttempt | None:
-        """``attempts[-1]`` when it failed, else ``None``: "the last round failed".
-        It holds through an invalid-draft regeneration and ends when the next
-        attempt is appended."""
-        if self.attempts and self.attempts[-1].error is not None:
-            return self.attempts[-1]
-        return None
-
 
 @dataclass(slots=True)
 class PlanActTask(ToolAgentTask):
@@ -217,7 +208,7 @@ class ReActTask(ToolAgentTask):
     ReActAgent-flavored task: one Python statement generated, vetted and run
     per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
     ``attempts`` and ``last_failure`` are inherited from ``ToolAgentTask``;
-    only the field and property below are ``ReActAgent``-specific.
+    only the field below is ``ReActAgent``-specific.
     Result bindings live in ``task.context`` (written through
     ``Agent._write_context``).
 
@@ -232,16 +223,8 @@ class ReActTask(ToolAgentTask):
     statement : str
         The accepted statement staged for ``act``; ``""`` when none is staged.
         ``think`` sets it, ``act`` clears it.
-
-    statements_used : int
-        Rounds spent, derived: ``len(attempts)``. A statement that ran or
-        failed costs one round; a regeneration is free.
     """
     statement: str = ""
-
-    @property
-    def statements_used(self) -> int:
-        return len(self.attempts)
 
 
 @dataclass(slots=True)

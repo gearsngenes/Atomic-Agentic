@@ -24,7 +24,7 @@ import builtins
 import importlib
 import textwrap
 import traceback
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from itertools import groupby
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING
@@ -100,11 +100,12 @@ def script_reserved_context_names(names: Iterable[str]) -> list[str]:
     return sorted(n for n in names if n in RESERVED_SCRIPT_NAMES or n in PY_BUILTIN_NAMES)
 
 
-def script_context_clashes(names: Iterable[str], tool_ids: Collection[str]) -> list[str]:
-    """Sorted context-variable names that are also registered tool ids: a name
-    in call position would resolve to the tool, so a script could not use the
-    variable unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
-    return sorted(n for n in names if n in tool_ids)
+def script_context_clashes(names: Iterable[str], sandbox: Sandbox) -> list[str]:
+    """Sorted context-variable names that the sandbox binds itself: a tool id, a defined class or
+    an import-bound name. A name in call or read position would resolve to the sandbox's object, so the
+    variable could not be used unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
+    bound = {*sandbox, *sandbox.defined, *(name for clause in sandbox.imports for name in clause.bound_names)}
+    return sorted(n for n in names if n in bound)
 
 
 def _identifier(node: ast.AST) -> str | None:

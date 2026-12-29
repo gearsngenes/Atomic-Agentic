@@ -22,15 +22,9 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 
 from ..fake_engines import FakeLLMEngine
-from .conftest import StubToolStatementAgent, add, fail_tool, make_stub_tool_statement_agent
+from .conftest import StubToolStatementAgent, add, fail_tool, make_stub_tool_statement_agent, new_task
 
 _HOOKS = ("think", "async_think", "act", "async_act", "_render_directive")
-
-
-def _new_task(agent: ToolAgent, prompt: str = "next", **extra_inputs: Any) -> Any:
-    task = agent.create_task(agent.filter_inputs({"prompt": prompt, **extra_inputs}))
-    task.user_prompt = prompt
-    return task
 
 
 class Point:
@@ -118,18 +112,18 @@ def _headed() -> _Headed:
 class TestRenderSteps:
     def test_no_attempts_render_nothing(self) -> None:
         agent = _headed()
-        assert agent._render_steps(_new_task(agent)) == ""
+        assert agent._render_steps(new_task(agent)) == ""
 
     def test_the_sources_that_ran_sit_under_the_completed_heading(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
         task.attempts.extend([ScriptAttempt(source="a = 1"), ScriptAttempt(source="b = 2")])
 
         assert agent._render_steps(task) == "DONE:\na = 1\nb = 2"
 
     def test_a_last_failure_gets_its_own_block_and_is_not_listed_as_completed(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
         task.attempts.extend([
             ScriptAttempt(source="a = 1"),
             ScriptAttempt(source="boom()", error=RuntimeError("no")),
@@ -141,7 +135,7 @@ class TestRenderSteps:
 
     def test_nothing_completed_is_named_when_the_only_attempt_failed(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
         task.attempts.append(ScriptAttempt(source="boom()", error=RuntimeError("no")))
 
         steps = agent._render_steps(task)
@@ -150,7 +144,7 @@ class TestRenderSteps:
 
     def test_an_earlier_failure_is_not_shown_once_a_later_statement_ran(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
         task.attempts.extend([
             ScriptAttempt(source="boom()", error=RuntimeError("no")),
             ScriptAttempt(source="a = 1"),
@@ -169,7 +163,7 @@ class TestRenderSteps:
 class TestRunStatement:
     def test_it_runs_the_source_files_the_attempt_and_commits_the_namespace(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
 
         attempt, namespace = agent._run_statement(task, "total = add(1, 2)")
 
@@ -180,7 +174,7 @@ class TestRunStatement:
 
     def test_a_failed_statement_is_still_filed_and_its_namespace_committed(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
         _, _ = agent._run_statement(task, "x = 5")
 
         attempt, _ = agent._run_statement(task, "y = fail_tool()")
@@ -191,7 +185,7 @@ class TestRunStatement:
 
     def test_a_later_statement_sees_what_an_earlier_one_bound(self) -> None:
         agent = _headed()
-        task = _new_task(agent)
+        task = new_task(agent)
         agent._run_statement(task, "a = add(1, 2)")
 
         _, namespace = agent._run_statement(task, "b = add(a, 10)")
@@ -200,17 +194,17 @@ class TestRunStatement:
 
     def test_calls_are_traced_unless_tracing_is_off(self) -> None:
         agent = _headed()
-        attempt, _ = agent._run_statement(_new_task(agent), "a = add(1, 2)")
+        attempt, _ = agent._run_statement(new_task(agent), "a = add(1, 2)")
         assert [c.tool for c in attempt.calls] == ["add"]
 
         agent.trace_tool_calls = False
-        attempt, _ = agent._run_statement(_new_task(agent), "a = add(1, 2)")
+        attempt, _ = agent._run_statement(new_task(agent), "a = add(1, 2)")
         assert attempt.calls == ()
 
     def test_the_context_value_is_shared_not_copied(self) -> None:
         agent = _headed()
         agent.get_conversation().remember("items", [1, 2])
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._run_statement(task, "items.append(3)")
 
@@ -223,13 +217,13 @@ class TestSeedTask:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
         with pytest.raises(ValueError, match="add"):
-            _new_task(agent)
+            new_task(agent)
 
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
         with pytest.raises(ValueError, match=r"\['add'\] are also registered tool ids"):
-            _new_task(agent)
+            new_task(agent)
 
     @pytest.mark.parametrize(
         "name", ["__attr__", "__builtins__", "len", "id", "input"]
@@ -238,13 +232,13 @@ class TestSeedTask:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
         with pytest.raises(ValueError, match="are reserved"):
-            _new_task(agent)
+            new_task(agent)
 
     @pytest.mark.parametrize("name", ["_hidden", "__random_name__", "py_builtin", "_SUB_0"])
     def test_a_non_reserved_context_name_is_allowed(self, name: str) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": name})
 
-        _new_task(agent)
+        new_task(agent)
 
     def test_task_result_seeding_still_happens_before_the_clash_check(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add])
@@ -252,7 +246,7 @@ class TestSeedTask:
             AgentRecord(user_prompt="q", generated_response="earlier", run_id="run-0"), {}
         )
 
-        task = _new_task(agent)
+        task = new_task(agent)
 
         assert task.context["task_result_0"].value == "earlier"
         assert task.context["task_result_0"].readonly is True
@@ -268,7 +262,7 @@ class TestCommit:
 
     def test_a_new_name_is_created_as_a_working_variable(self) -> None:
         agent = self._agent()
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"x": 3})
 
@@ -277,7 +271,7 @@ class TestCommit:
     def test_an_existing_writable_name_is_rebound_keeping_its_description(self) -> None:
         agent = self._agent()
         agent.get_conversation().remember("total", 1, "Running total")
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"total": 5})
 
@@ -287,7 +281,7 @@ class TestCommit:
     def test_an_existing_readonly_name_is_skipped(self) -> None:
         agent = self._agent()
         agent.get_conversation().remember("limit", 10, readonly=True)
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"limit": 99})
 
@@ -295,7 +289,7 @@ class TestCommit:
 
     def test_tool_defined_class_and_import_names_are_skipped(self) -> None:
         agent = self._agent()
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"add": 1, "Point": 2, "math": 3, "kept": 4})
 
@@ -304,7 +298,7 @@ class TestCommit:
 
     def test_callable_values_are_skipped(self) -> None:
         agent = self._agent()
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"f": len, "g": lambda: 1, "cls": int, "n": 1})
 
@@ -312,7 +306,7 @@ class TestCommit:
 
     def test_dunders_are_skipped(self) -> None:
         agent = self._agent()
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"__builtins__": {}, "__name__": "x", "__result__": 1, "n": 1})
 
@@ -321,7 +315,7 @@ class TestCommit:
 
     def test_one_write_binds_the_whole_namespace(self) -> None:
         agent = self._agent()
-        task = _new_task(agent)
+        task = new_task(agent)
         calls: list[dict[str, Any]] = []
         original = agent._write_context
         agent._write_context = lambda t, values, **kw: (calls.append(dict(values)), original(t, values, **kw))[1]  # type: ignore[method-assign]
@@ -335,7 +329,7 @@ class TestCommitBindsNonData:
     def test_a_non_data_bind_is_held_for_the_run_but_not_offered_to_the_conversation(self) -> None:
         agent = make_stub_tool_statement_agent()
         agent.get_conversation().remember("m", 1)
-        task = _new_task(agent)
+        task = new_task(agent)
 
         agent._commit(task, {"m": iter([1])})
 
@@ -383,7 +377,7 @@ class TestInPlaceChangesPersist:
 class TestResultPayload:
     def test_failed_call_count_is_the_attempts_with_an_error(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add, fail_tool])
-        task = _new_task(agent)
+        task = new_task(agent)
         for source in ("a = add(1, 2)", "b = add(1, fail_tool())"):
             _, attempt = agent.sandbox.run(source, {}, trace=True)
             task.attempts.append(attempt)
@@ -396,11 +390,11 @@ class TestResultPayload:
     def test_a_task_with_no_attempts_has_zero_failures(self) -> None:
         agent = make_stub_tool_statement_agent()
 
-        assert agent.result_payload_from_task(_new_task(agent), "done")["failed_call_count"] == 0
+        assert agent.result_payload_from_task(new_task(agent), "done")["failed_call_count"] == 0
 
     def test_the_record_is_the_statement_record_over_attempts(self) -> None:
         agent = make_stub_tool_statement_agent()
-        task = _new_task(agent)
+        task = new_task(agent)
         task.attempts.append(ScriptAttempt(source="a = 1"))
         task.regenerations_used = 1
         task.generated_response = "done"

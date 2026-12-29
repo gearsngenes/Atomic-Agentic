@@ -34,7 +34,7 @@ and the settings are then shared). It holds:
   uses by name, shown to the model with their source; an instance of one, like
   an instance of a class the script writes, is used freely through the
   attribute gate (``undefine(name)`` removes one);
-- ``vet(script, context)``, ``run(script, context, ...)`` and ``async_run``:
+- ``vet(script, context)`` and ``run(script, context, ...)``:
   check and run a script under these settings (``is_codeact`` picks the builtin and
   attribute tables and the grammar they use: CodeAct's, or the statement grammar, one
   assignment or one call per statement; a standalone CodeAct caller wants ``is_codeact=True``).
@@ -51,7 +51,6 @@ from every table by construction.
 from __future__ import annotations
 
 import ast
-import asyncio
 import inspect
 import io
 import keyword
@@ -66,7 +65,7 @@ from typing import Any, Literal, Optional
 
 from ..a2a import A2AClientHub
 from ..adapters import to_tool, to_tools
-from ..constants.agents import DUNDER_ATTRIBUTE_PATTERN
+from ..constants.agents import DUNDER_ATTRIBUTE_PATTERN, SCRIPT_RESULT_NAME
 from ..constants.sandbox import (
     BUILTIN_LEVELS,
     CODE_ATTRS,
@@ -701,12 +700,19 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         5. The ``ScriptAttempt`` holds the source, the traced tool calls (empty
            when ``trace`` is off), the captured output, the error and its line.
            Once the run ends the tools' wrappers record nothing more.
-        6. The namespace is returned as it stands, a failed run's too (its
-           variables are whatever bound before the error, a refused instance
-           included), with the error in ``attempt.error``, a deadline included.
-           The caller copies the context first if the original must survive
-           and clears the namespace after a failure. A returned namespace is
-           alive: a saved class's globals point at it.
+        6. The returned namespace is a new dict of what the code left that the
+           sandbox did not bind itself: the context variables (rebound ones
+           included), every other name the code assigned (callables and the
+           script's own functions and classes included) and ``__result__``.
+           Left out: the names of this sandbox's tools, defined classes and
+           imports, and every dunder name but ``__result__``. A failed run's
+           namespace holds the variables bound before the error (a refused
+           instance included), with the error in ``attempt.error``, a deadline
+           included.
+        7. The live namespace (the globals a saved class or a returned function
+           points at) is left as it ran after a clean run; after a failure it
+           is cleared, so a failed script's closures are released. A caller
+           copies the context first if the original must survive.
 
         A ``BaseException`` that is neither a script error nor the deadline
         propagates. The check at 2 repeats what ``vet`` does, so a sandbox or
@@ -754,7 +760,16 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             calls[:] = [None]  # the tools' wrappers see this and stop recording
         if error is not None:
             traceback.clear_frames(error.__traceback__)
-        return namespace, attempt
+        owned = {
+            *self, *self._defined, *(name for clause in self._imports for name in clause.bound_names),
+        }
+        returned = {
+            name: value for name, value in namespace.items()
+            if name not in owned and (name == SCRIPT_RESULT_NAME or not DUNDER_ATTRIBUTE_PATTERN.fullmatch(name))
+        }
+        if error is not None:
+            namespace.clear()
+        return returned, attempt
 
     def _contain(
         self, namespace: dict[str, Any], script_classes: dict[int, type], defined_ids: set[int],
@@ -805,20 +820,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             records[name] = DefinedClass(name=name, cls=cls, source=text, attrs=class_attribute_names(cls, text))
         self._defined = MappingProxyType(dict(sorted({**self._defined, **records}.items())))
         return None
-
-    async def async_run(
-        self,
-        script: str,
-        context: Mapping[str, Any] | None = None,
-        *,
-        timeout: float | None = None,
-        stdout_limit: int | None = None,
-        trace: bool = False,
-    ) -> tuple[dict[str, Any], ScriptAttempt]:
-        """``run`` in a worker thread: a script calls every tool as a plain function, and cancelling the call does not stop a running script."""
-        return await asyncio.to_thread(
-            self.run, script, context, timeout=timeout, stdout_limit=stdout_limit, trace=trace,
-        )
 
     # ------------------------------------------------------------------ #
     # Rendering

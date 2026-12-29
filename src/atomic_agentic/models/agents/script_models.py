@@ -1,5 +1,6 @@
 """
-The CodeAct unit of execution: one whole script per attempt.
+The unit of execution of all three tool-agent families: a ``ScriptAttempt`` is one
+run of a script (CodeAct) or of one statement (PlanAct, ReAct).
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ class Step:
 @dataclass(frozen=True, slots=True)
 class ScriptAttempt:
     """
-    One script a ``CodeActAgent`` ran, and what came of it. Plain data, no
+    One script or statement a tool agent ran, and what came of it. Plain data, no
     validation (the agent is its only writer).
 
     Fields

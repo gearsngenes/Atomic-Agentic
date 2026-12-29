@@ -442,3 +442,21 @@ def engine_structures(agent: Any) -> list[Any]:
 
 def last_record(agent: Any) -> Any:
     return agent.get_conversation().records[-1]
+
+
+def fenced(code: str) -> str:
+    return f"```python\n{code}\n```"
+
+
+def new_task(agent: Any, prompt: str = "run", **extra_inputs: Any) -> Any:
+    task = agent.create_task(agent.filter_inputs({"prompt": prompt, **extra_inputs}))
+    task.user_prompt = prompt
+    return task
+
+
+def shout(result: Any) -> str:
+    return f"{result}!"
+
+
+def second_item(second: Any) -> str:
+    return f"second={second}"

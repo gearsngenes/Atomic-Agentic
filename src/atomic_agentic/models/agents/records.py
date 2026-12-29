@@ -280,8 +280,7 @@ class ToolAgentRecord(AgentRecord):
 @dataclass(frozen=True, slots=True)
 class ToolStatementAgentRecord(ToolAgentRecord):
     """
-    The statement family's record: one ``ScriptAttempt`` per statement run, no
-    blackboard span of any kind. Shared directly by ``ReActAgent`` (no further
+    The statement family's record: one ``ScriptAttempt`` per statement run. Shared directly by ``ReActAgent`` (no further
     subclass needed); ``PlanActAgentRecord`` is a real subclass of this class.
     ``attempts``, ``regenerations_used`` and ``usage_report()`` are inherited
     from ``ToolAgentRecord``.
@@ -306,10 +305,6 @@ class PlanActAgentRecord(ToolStatementAgentRecord):
     ``ToolStatementAgentRecord`` subclass. ``attempts``/``regenerations_used``/
     ``usage_report()``/``render_as_code()`` are all inherited; only
     ``repair_rounds_used`` remains genuinely ``PlanActAgent``-specific.
-
-    No agent-level global blackboard for this family -- each record owns
-    its own attempts outright, with no blackboard_start/blackboard_end span
-    to index into.
 
     Fields
     ------

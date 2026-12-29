@@ -27,12 +27,14 @@ from collections.abc import Mapping
 from typing import Any, ClassVar, Optional
 
 from .toolagent import ToolAgent
+from ..constants.agents import SCRIPT_RESULT_NAME
 from ..constants.prompts import NOTHING_COMPLETED
 from ..models.agents.records import ToolStatementAgentRecord
 from ..models.agents.script_models import ScriptAttempt
 from ..models.agents.tasks import ToolAgentTask
 from ..models.results.agents import ToolStatementAgentResult
 from ..utils.agents import render_attempt_failure
+from ..utils.core import best_effort_copy
 
 
 class ToolStatementAgent(ToolAgent, ABC):
@@ -108,14 +110,21 @@ class ToolStatementAgent(ToolAgent, ABC):
         """
         Run one vetted statement and commit what it left behind.
 
-        1. ``Sandbox.run`` it against the context's current values (no printed
-           output kept).
+        1. ``Sandbox.run`` it against the context's values (no printed output
+           kept): each readonly variable's value as a ``best_effort_copy`` (one
+           memo; an in-place change to it is discarded), each writable variable's
+           value as is.
         2. File the attempt on ``task.attempts``.
         3. ``_commit`` the namespace to the context.
         4. Return ``(attempt, namespace)``.
         """
+        memo: dict[int, Any] = {}
         namespace, attempt = self._sandbox.run(
-            source, {name: variable.value for name, variable in task.context.items()},
+            source,
+            {
+                name: best_effort_copy(name, variable.value, memo) if variable.readonly else variable.value
+                for name, variable in task.context.items()
+            },
             stdout_limit=0, trace=self._trace_tool_calls,
         )
         task.attempts.append(attempt)  # STATE
@@ -124,27 +133,13 @@ class ToolStatementAgent(ToolAgent, ABC):
 
     def _commit(self, task: ToolAgentTask, namespace: Mapping[str, Any]) -> None:
         """
-        Write what a statement left in its namespace to ``task.context``.
-
-        1. Skip dunders (``__builtins__``, ``__name__``, ``__result__``), every name the
-           sandbox itself binds (tools, defined classes, import-bound names) and every
-           callable value.
-        2. ``_write_context`` the rest with ``create=True``: an existing writable
-           variable has its value replaced, an existing readonly one is skipped, a new
-           name is created. A value that is not data binds like any other (every
-           agent's task context holds ``WorkingVariable``s); the end-of-task save
-           leaves it out.
+        Write every name the run returned except ``__result__`` to ``task.context``
+        (``_write_context`` with ``create=True``): an existing writable variable is
+        replaced, a readonly one skipped, a new name created. A value that is not
+        data (a callable alias, say) binds like any other; the end-of-task save
+        leaves it out.
         """
-        sandbox_names = {n for clause in self._sandbox.imports for n in clause.bound_names}
-        bound = {
-            name: value
-            for name, value in namespace.items()
-            if not (name.startswith("__") and name.endswith("__"))
-            and name not in self._sandbox
-            and name not in self._sandbox.defined
-            and name not in sandbox_names
-            and not callable(value)
-        }
+        bound = {name: value for name, value in namespace.items() if name != SCRIPT_RESULT_NAME}
         self._write_context(task, bound, create=True)  # STATE
 
     def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:

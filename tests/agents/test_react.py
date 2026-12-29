@@ -23,21 +23,11 @@ from atomic_agentic.exceptions import RegenerationBudgetError
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
-from .conftest import FakeLLMEngine, make_react_agent
-
-
-def fenced(code: str) -> str:
-    return f"```python\n{code}\n```"
+from .conftest import FakeLLMEngine, fenced, make_react_agent, new_task, second_item, shout
 
 
 def run_round(agent: ReActAgent, task: Any) -> Any:
     return agent.act(agent.think(task))
-
-
-def new_task(agent: ReActAgent, prompt: str = "run") -> Any:
-    task = agent.create_task(agent.filter_inputs({"prompt": prompt}))
-    task.user_prompt = prompt
-    return task
 
 
 def prompt_text(agent: ReActAgent, call: int) -> str:
@@ -1010,14 +1000,6 @@ class TestReActRendering:
 # --------------------------------------------------------------------------- #
 # post_invoke / response_to_post / context_map routing
 # --------------------------------------------------------------------------- #
-def shout(result: Any) -> str:
-    return f"{result}!"
-
-
-def second_item(second: Any) -> str:
-    return f"second={second}"
-
-
 class TestReActPostInvokeRouting:
     def test_post_invoke_receives_the_whole_response(self) -> None:
         agent = make_react_agent(

@@ -26,10 +26,10 @@ __all__ = [
 def strip_code_fence(raw_text: str) -> str:
     """
     Extract the code from a markdown code fence around generated text, if
-    present. ``PlanActAgent`` and ``CodeActAgent`` ask for a single fenced
+    present. ``CodeActAgent`` (its draft) and the statement families (through
+    ``statement_sources``) ask for a single fenced
     block; this also tolerates a missing or one-sided fence and prose around
     the block. Generic to any language tag (or none) on the opening fence line.
-    Used by ``CodeActAgent``'s vet step.
 
     1. A fully matched pair wrapping the whole text (``CODE_FENCE_PATTERN``)
        -- its inner text is used as-is.
@@ -109,7 +109,7 @@ def build_usage_report(steps: Iterable[Step]) -> ToolUsageReport:
     ``total_dispatched`` counts the steps and ``total_failed`` the failed ones. Every
     traced step ran or failed, and every one is a registered-tool call. A caller
     flattens ``attempt.calls``; any trace of ``Step``s feeds it the same way. Shared by
-    ``ToolStatementAgentRecord.usage_report()`` and the statement agents'
+    ``ToolAgentRecord.usage_report()`` and the statement agents'
     ``result_payload_from_task``.
     """
     counts: dict[str, int] = {}

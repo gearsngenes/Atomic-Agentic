@@ -151,7 +151,7 @@ attribute access to route through it. Reserved from tool names, context variable
 script bindings, so a script cannot rebind the gate."""
 
 SCRIPT_RESULT_NAME = "__result__"
-"""The name a CodeAct script binds its answer to."""
+"""The name every family's code binds its answer to."""
 
 RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset(
     {ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"}
@@ -238,7 +238,6 @@ __all__ = [
     "SELF_ASK_ROUND_SCHEMA_TEMPLATE",
     "SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE",
     "SELF_ASK_FINAL_SCHEMA_TEMPLATE",
-    # Built-in agent parameters
     # Script reserved literals
     "TASK_RESULT_PREFIX",
     "ATTR_ALIAS",

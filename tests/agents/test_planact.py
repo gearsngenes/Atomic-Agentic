@@ -35,17 +35,7 @@ from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.agents.tasks import PlanActTask
 from atomic_agentic.models.results.agents import PlanActAgentResult
 
-from .conftest import FakeLLMEngine, make_planact_agent
-
-
-def fenced(code: str) -> str:
-    return f"```python\n{code}\n```"
-
-
-def new_task(agent: PlanActAgent, prompt: str = "run") -> PlanActTask:
-    task = agent.create_task(agent.filter_inputs({"prompt": prompt}))
-    task.user_prompt = prompt
-    return task
+from .conftest import FakeLLMEngine, fenced, make_planact_agent, new_task, second_item, shout
 
 
 def last_user(agent: PlanActAgent, call: int) -> str:
@@ -799,14 +789,6 @@ class TestPlanActRecordAndResult:
 # --------------------------------------------------------------------------- #
 # Post-invoke routing
 # --------------------------------------------------------------------------- #
-def shout(result: Any) -> str:
-    return f"{result}!"
-
-
-def second_item(second: Any) -> str:
-    return f"second={second}"
-
-
 class TestPlanActPostInvokeRouting:
     def test_post_invoke_receives_the_whole_response(self) -> None:
         agent = make_planact_agent(

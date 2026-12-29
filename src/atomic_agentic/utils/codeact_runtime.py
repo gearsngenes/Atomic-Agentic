@@ -29,9 +29,8 @@ from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.script_models import Step
-from .core import _SCALAR_TYPES
 from .codeact import _FILENAME
-from .core import run_coro_sync
+from .core import _SCALAR_TYPES, run_coro_sync
 
 if TYPE_CHECKING:
     from ..invokables.atomic_invokable import AtomicInvokable

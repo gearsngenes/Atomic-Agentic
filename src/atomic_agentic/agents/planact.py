@@ -12,7 +12,7 @@ rejected like any invalid draft, as is a plan with more statements than
 Each ``act`` runs the next statement through ``Sandbox.run`` against the
 context's current values and files one ``ScriptAttempt``; what the statement
 left in its namespace is committed to ``task.context`` (``ToolStatementAgent``'s
-``_commit``). There are no batches, threads or ``gather``. A clean statement that
+``_commit``). A clean statement that
 leaves ``__result__`` ends the run with that value and the rest of the plan is
 dropped unrun; a plan that drains without one ends with ``None``.
 
@@ -164,7 +164,7 @@ class PlanActAgent(ToolStatementAgent):
         initial plan -- always a plain ``int``, never ``None``: an
         unbounded repair budget on a failure that's already proven itself
         unrecoverable once is a runaway-cost risk, not a legitimate use
-        case, now that continuation is never voluntary. Minimum ``0`` --
+        case. Minimum ``0`` --
         a real, legal value meaning "one-shot only, zero tolerance for
         failure," not an edge case to special-case around. Mutable, like
         ``statements_limit``."""
@@ -356,7 +356,7 @@ class PlanActAgent(ToolStatementAgent):
             raise ReplanningBudgetError(
                 f"{type(self).__name__}.{self.name}: failed with no statements left "
                 f"(statements_limit={limit}).",
-                limit=self._replanning_limit,
+                limit=limit,
             ) from attempt.error
         task.repair_rounds_used += 1  # STATE; NEXT: think plans again
 

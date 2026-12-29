@@ -10,7 +10,7 @@ sandbox rendering, the record built from the task's attempts, and the
 context-native task frame. The statement family (``PlanActAgent``,
 ``ReActAgent``) has its own ancestor, ``ToolStatementAgent``, which owns what
 is specific to Python-style statements: ``_run_statement``, ``_commit``, the
-shared steps block and ``failed_call_count``. There are no registered constants: a value the
+shared steps block and ``failed_call_count`` (``CodeActAgent`` has its own ``_commit``). There are no registered constants: a value the
 model may reference lives in ``task.context`` (conversation variables, runtime
 and input-bound values, and the ``task_result_i`` entries ``_seed_task`` adds),
 shown in the runtime context block like any other variable.
@@ -25,8 +25,8 @@ genuinely differs.
 
 Failure policy and the draft loops stay in the subclasses: each family owns its
 budget (``rewrite_limit`` on ``CodeActAgent``, ``statements_limit`` on the
-statement family, ``replanning_limit`` on ``PlanActAgent``), its ``_vet`` and
-its ``_recover``/``_conclude``.
+statement family, ``replanning_limit`` on ``PlanActAgent``) and the checks and recovery
+steps around it (``_vet``, ``_recover`` and ``_conclude`` where a family has them).
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ class ToolAgent(Agent, ABC):
       the budget is spent).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
-      names), then the context-name checks (no tool id, no reserved name).
+      names), then the context-name checks (no name the sandbox binds, no reserved name).
     - ``_build_record_from_task``: the record (``_RECORD_CLS``) from the
       task's ``attempts`` and ``regenerations_used``, plus whatever the
       family's ``_extra_record_fields`` adds.
@@ -118,7 +118,8 @@ class ToolAgent(Agent, ABC):
       regeneration retries; ends with the staged statements or script; no
       tool effects.
     - ``act``: run the staged statements through the statement core, commit
-      them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
+      them (``ToolStatementAgent._commit``; CodeAct commits through its own
+      ``_commit``), then recover (``_recover``) or conclude
       (``_conclude``), which sets ``task.generated_response`` and
       ``task.complete`` on a ``__result__`` assignment.
     - Every assignment target (except ``__result__``, the answer) is written
@@ -197,8 +198,8 @@ class ToolAgent(Agent, ABC):
             never ``None``. Defaults to ``5``.
         trace_tool_calls : bool
             Whether the registered-tool calls are recorded for the result's
-            ``usage_report`` (``None`` when ``False``; CodeAct also stops
-            recording them). Budgets do not read it. Defaults to ``True``.
+            ``usage_report`` (``None`` when ``False``; no family records them
+            then). Budgets do not read it. Defaults to ``True``.
         """
         # Set before super().__init__(): _extra_parameter_sources reads it there.
         self._instructions: Optional[AtomicInvokable] = (
@@ -504,8 +505,8 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context`` as ``readonly`` entries, so
            ``record`` never writes them back. The RUNTIME CONTEXT block does not
            list them (``_render_task_block``); the history labels them.
-        3. RULE: no context name is also a registered tool id, and none is a
-           framework name or a Python builtin. Either raises
+        3. RULE: no context name is also a tool id, a defined class or an
+           import-bound name of the sandbox, and none is a framework name or a Python builtin. Either raises
            ``ValueError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
@@ -522,7 +523,7 @@ class ToolAgent(Agent, ABC):
         if clashes:
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {clashes!r} are also registered tool ids. "
+                f"unusable in a script: {clashes!r} are also a tool id, a defined class or an import in the sandbox. "
                 "Rename or forget the variable, or rename the tool with to_tool."
             )
         reserved = script_reserved_context_names(task.context)
@@ -571,7 +572,7 @@ class ToolAgent(Agent, ABC):
 
     @abstractmethod
     def act(self, task: AgentTask) -> AgentTask:
-        """Effects: dispatch tools, bind results into ``task.context`` via
+        """Effects: run what ``think`` staged, bind results into ``task.context`` via
         ``Agent._write_context(task, {...}, create=True)``, and set
         ``task.generated_response`` and ``task.complete``. Hard-abstract --
         each family's dispatch shape genuinely differs."""

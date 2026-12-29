@@ -27,9 +27,9 @@ class ToolUsageRecord:
     Fields
     ------
     tool_name:
-        Full registered tool name (e.g. ``"Tool.add"``).
+        The registered tool id (e.g. ``"add"``).
     call_count:
-        Number of non-return executions of this tool during the invocation.
+        Number of calls to this tool during the invocation.
         Always >= 1 for any entry present in a ToolAgentResult.
     """
 
@@ -64,7 +64,7 @@ class ToolUsageRecord:
 class ToolUsageReport:
     """
     Per-invocation tool-usage report, shared identically by every concrete
-    ToolAgent (PlanActAgent/ReActAgent).
+    ToolAgent (PlanActAgent, ReActAgent and CodeActAgent).
 
     Fields
     ------

@@ -3,7 +3,7 @@ Level tables for the ``Sandbox`` (``agents/sandbox.py``): literals only.
 
 A sandbox picks one table per flag (``is_codeact``) and per level. The builtin
 levels are cumulative: ``"file"`` holds everything ``"standard"`` does. The
-the member level decides which methods a script may call on built-in types;
+member level decides which methods a script may call on built-in types;
 every table maps a type to the set of names a script may use on its values, and
 ``"read_only"`` is the full table without the mutating methods (it limits methods,
 not ``d[k] = 1`` or ``+=``). A type is written as a (read, mutate) pair.
@@ -38,7 +38,7 @@ ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
 value-in/value-out functions, never a blocklist over ``dir(builtins)`` (which
 also holds ``__loader__``, ``__spec__`` and the like). Read by the sandbox
 (``agents/sandbox.py``) and, through it, the vet check in
-utils/codeact.py and the builtins table a script runs under
+utils/codeact.py and utils/statement_vet.py and the builtins table a script runs under
 (utils/codeact_runtime.py; runtime enforcement, the authoritative gate; the vet
 check exists so a real-but-disallowed builtin name gets a specific
 regen-repair message). ``type`` is single-argument only (enforced at run time)."""

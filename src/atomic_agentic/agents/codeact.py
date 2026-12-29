@@ -44,7 +44,7 @@ from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import strip_code_fence
 from ..utils.core import best_effort_copy, find_non_data
-from ..utils.codeact import render_script_failure, script_reserved_context_names
+from ..utils.codeact import render_script_failure
 
 logger = logging.getLogger(__name__)
 
@@ -281,8 +281,8 @@ class CodeActAgent(ToolAgent):
         3. Success: write the script's data variables and finish with
            ``__result__``, whatever it is (the answer need not be data; only
            the context is).
-        4. Failure: clear the namespace (it can hold the script's closures),
-           then ``_recover``.
+        4. Failure: ``_recover`` (``Sandbox.run`` has already cleared the live
+           namespace, which can hold the script's closures).
         """
         memo: dict[int, Any] = {}
         namespace, attempt = self._sandbox.run(
@@ -301,7 +301,6 @@ class CodeActAgent(ToolAgent):
             task.complete = True  # STATE
             return task
 
-        namespace.clear()
         self._recover(task)
         return task
 
@@ -310,26 +309,23 @@ class CodeActAgent(ToolAgent):
         return await asyncio.to_thread(self.act, task)
 
     def _commit(self, task: CodeActTask, namespace: dict[str, Any]) -> None:
-        """Write the script's data variables, leaving out the sandbox's own
-        names (dunders, tools, reserved names); readonly ones are skipped by
-        the write.
+        """Write the script's data variables, leaving out ``__result__``;
+        readonly ones are skipped by the write. The namespace ``Sandbox.run``
+        returned already lacks the sandbox's own names (tools, defined classes,
+        imports and dunders).
 
         Each value is copied (``copy.deepcopy``, one memo) before it is
         written, so the context never holds an object the namespace can still
         reach (a saved class instance, a returned function's closure). A value
         that cannot be copied is not saved: a warning names it and nothing is
-        shared. A class or function is not data and is left out. The
+        shared. A class or function (a script's own included) is not data and is left out. The
         ``timeout`` covers running the script only: this copy has no deadline,
         so a script class's own ``__getattr__``, ``__new__`` or ``__hash__``
         can run during it (a documented limit)."""
-        reserved = set(script_reserved_context_names(namespace))
         bound = {
             name: value
             for name, value in namespace.items()
-            if not (name.startswith("__") and name.endswith("__"))
-            and name not in reserved
-            and name not in self._sandbox
-            and find_non_data(value) is None
+            if name != SCRIPT_RESULT_NAME and find_non_data(value) is None
         }
         memo: dict[int, Any] = {}
         copies: dict[str, Any] = {}

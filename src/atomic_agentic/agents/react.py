@@ -16,13 +16,14 @@ commits, then concludes or thinks again.
 
 The statement grammar is ``Sandbox.vet``'s statement grammar (see the sandbox
 for what a statement may contain). The statement runs against the context's
-current values (shared, not copied; ``task.context`` already holds per-call
-copies), with no per-statement timeout, and the model never sees printed output.
+current values (a readonly variable as a copy, a writable one as is; ``task.context``
+already holds per-call copies), with no per-statement timeout, and the model never sees printed output.
 
 Namespace commit: after every run, success or failure, each name the statement
-left in its namespace is written to ``task.context`` except dunders (so
-``__result__`` is never a variable), names the sandbox binds itself (tools,
-defined classes, import-bound names) and callable values. An existing writable
+left in its namespace is written to ``task.context`` except ``__result__`` (so it
+is never a variable); ``Sandbox.run`` has already left out the names the sandbox binds
+itself and every dunder. A callable value (an alias such as ``f = add``) is written
+like any other and stays in the task: the end-of-task save keeps data only. An existing writable
 variable has its value replaced, an existing readonly one is skipped, a new
 name is created. Nothing is restored after a failure.
 
@@ -115,10 +116,8 @@ class ReActAgent(ToolStatementAgent):
         trace_tool_calls: bool = True,
     ) -> None:
         """
-        Everything forwards to ``ToolAgent.__init__`` (one statement runs per
-        round, so there is no concurrency knob); ``statements_limit`` is
-        validated through its setter. There is no ``fail_fast`` or
-        ``replanning_limit``.
+        Everything forwards to ``ToolAgent.__init__``; ``statements_limit`` is
+        validated through its setter.
         """
         super().__init__(
             name=name,
@@ -226,7 +225,7 @@ class ReActAgent(ToolStatementAgent):
             return "", str(e)
         if dropped:
             logger.debug(
-                f"ReActAgent.{self.name}: ignored {dropped} statement(s) after the first"
+                f"{type(self).__name__}.{self.name}: ignored {dropped} statement(s) after the first"
             )
         issues = self._sandbox.vet(source, task.context)
         if issues:
@@ -268,7 +267,7 @@ class ReActAgent(ToolStatementAgent):
             self._finish(task, namespace[SCRIPT_RESULT_NAME])
         elif self._statements_limit is not None and len(task.attempts) >= self._statements_limit:
             logger.warning(
-                f"ReActAgent.{self.name}: reached statements_limit="
+                f"{type(self).__name__}.{self.name}: reached statements_limit="
                 f"{self._statements_limit} without a __result__; returning None."
             )
             self._finish(task)
