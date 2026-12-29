@@ -533,6 +533,42 @@ not treat it as a boundary against a hostile author.
 
 ------------------------------------------------------------------------
 
+## Security Model
+
+The sandbox behind `CodeActAgent`, `PlanActAgent` and `ReActAgent` is a **language-level sandbox that runs in
+your own process**. It narrows what a model's script can reach; it is not an operating-system boundary, and it has
+not had an independent security review. Treat it as one layer, not the only one.
+
+**What it does.** A script is checked as a whole before anything runs (`Sandbox.vet`). Builtins are default-deny
+(no `open`, `eval`, `exec`, `compile`, `getattr`, `setattr`, `globals` or `__import__`; `type` is gated). Every
+attribute read goes through a run-time gate that checks the value's type and the name against the sandbox's accept
+and reject rules, so dunder and unlisted routes are refused. Imports are explicit grants that bind a facade of what you granted, and
+registered tools are the only way a script reaches outside itself. A script cannot rebind a name the sandbox
+owns at module scope, and a failed run's error is scrubbed before the model sees it.
+
+**What it does not do.**
+- **No memory limit.** One native operation such as `"a" * 10**10` or `[0] * 10**10` can exhaust the host's memory.
+- **The timeout is cooperative.** `timeout` raises between script lines, so one long native call (for example
+  `sum(range(300_000_000))` or `3 ** 20_000_000` on a single line) runs to completion first: a 0.3 second limit
+  can take many seconds. A running Python thread cannot be killed, so there is no hard stop.
+- **Same process, same authority.** An escape from the gates, or a tool or imported module that reaches the
+  system, runs with your user's permissions and your process's credentials and memory. Tools run with the host's
+  authority whatever the model asked.
+- **Prompt injection is not a sandbox concern.** A model that has read hostile text can ask a tool to do anything
+  the tool allows; check what each tool is allowed to do.
+
+**For untrusted models, shared services or public inputs,** add isolation outside AA:
+- Run the agent process in a container or a separate process with CPU, memory and process-count limits, no
+  network unless a tool needs it, no mounted secrets, and a wall-clock kill.
+- Give the sandbox the fewest tools and imports you can, and write tools that validate their own arguments
+  (a model's arguments are untrusted input).
+- Do not put credentials in context variables a script can read.
+
+Other agent SDKs that run model-written code in-process (for example smolagents' local executor) document the
+same limits and recommend a container or a hosted sandbox for untrusted use.
+
+------------------------------------------------------------------------
+
 ## Shaping a Step's Output
 
 A pipeline step passes a mapping to the next step, so a step's function returns a dict whose keys are the next step's parameter names.
