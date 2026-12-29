@@ -15,7 +15,7 @@ from .utils.parameters import (
     semantically_identical,
     to_parameter_list,
 )
-from .invokables.atomic_invokable import AtomicInvokable
+from .invokables import AtomicInvokable, PromptTemplate, Tool
 
 __all__ = [
     # Parameters and parameter utilities
@@ -30,4 +30,6 @@ __all__ = [
     "parameter_collisions",
     # Invokable core types
     "AtomicInvokable",
+    "PromptTemplate",
+    "Tool",
     ]

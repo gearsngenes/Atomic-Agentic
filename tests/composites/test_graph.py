@@ -11,7 +11,7 @@ from atomic_agentic.composites import Graph, Pipeline
 from atomic_agentic.exceptions import TraversalLimitError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 GRAPH_LOGGER = "atomic_agentic.composites.graph"
 

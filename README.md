@@ -107,7 +107,7 @@ Tools adapt functions, methods, MCP endpoints, A2A services, and other
 callables into the Atomic-Agentic invocation contract.
 
 ``` python
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 accounts = [
     {"name": "Alice Johnson", "birthdate": "1985-03-15", "account_balance": 15750.50, "annual_interest_rate": 0.025},
@@ -574,7 +574,7 @@ same limits and recommend a container or a hosted sandbox for untrusted use.
 A pipeline step passes a mapping to the next step, so a step's function returns a dict whose keys are the next step's parameter names.
 
 ```python
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.composites import Pipeline
 
 def add(x: int, y: int) -> dict[str, int]:
@@ -706,7 +706,7 @@ Composites orchestrate Atomic-Agentic primitives deterministically. Every step, 
 `Pipeline` and `Router` are built over a private `Graph`. A `Graph` loop is a node with a router that sends the run back until a condition holds:
 
 ```python
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.composites import Graph
 
 def step(count: int) -> dict[str, int]:
@@ -728,7 +728,7 @@ print(result.trace)   # (('step',), ('step',), ('step',))
 A `Router` runs its selector, looks the response up in its routes and runs that branch:
 
 ```python
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.composites import Router
 
 def kind(n: int) -> str:

@@ -13,7 +13,7 @@ from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
 from atomic_agentic.a2a import A2ATool
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 from ..agents.conftest import make_stub_tool_agent
 

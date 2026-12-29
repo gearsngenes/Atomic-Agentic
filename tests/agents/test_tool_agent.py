@@ -21,7 +21,7 @@ from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_tools

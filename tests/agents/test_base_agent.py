@@ -9,7 +9,7 @@ import warnings
 import pytest
 import asyncio
 
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.agents.base import Agent
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable

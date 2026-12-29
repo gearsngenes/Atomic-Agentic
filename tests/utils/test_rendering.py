@@ -19,7 +19,7 @@ from atomic_agentic.constants.prompts import (
 )
 from atomic_agentic.models.agents.context import ContextVariable
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.models.agents.thoughts import QAThought
 from atomic_agentic.utils.rendering import (
     elide_markers,

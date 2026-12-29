@@ -12,7 +12,7 @@ directly — Tool re-wraps that into its own ``ToolResult`` envelope.
 """
 
 from dotenv import load_dotenv
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.llm import OpenAIEngine
 import logging

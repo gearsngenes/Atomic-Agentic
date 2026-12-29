@@ -8,7 +8,7 @@ import pytest
 from atomic_agentic.adapters.toolification import to_tool
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 from ..agents.conftest import add, make_stub_tool_agent
 

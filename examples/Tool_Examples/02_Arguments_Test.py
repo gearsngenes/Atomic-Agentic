@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 
 # ---------- Target callables with diverse signatures ----------

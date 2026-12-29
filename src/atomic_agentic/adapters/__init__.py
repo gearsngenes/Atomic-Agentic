@@ -1,4 +1,4 @@
-"""Conversion layer above ``tools/``, ``mcp/``, ``a2a/`` and ``llm/``: turns
+"""Conversion layer above ``invokables/``, ``mcp/``, ``a2a/`` and ``llm/``: turns
 callables, invokables and remote hubs into ``Tool`` / ``AtomicInvokable``
 objects, and SDK clients into ``LLMEngine`` objects."""
 from .llmification import to_llm

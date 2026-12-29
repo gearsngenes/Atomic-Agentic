@@ -11,11 +11,13 @@ from typing import (
     Optional,
 )
 
-from ..invokables.atomic_invokable import AtomicInvokable
+from .atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
 from ..utils.core import run_coro_sync
 from ..utils.parameters import extract_io
 from ..models.results.tools import ToolResult
+
+__all__ = ["Tool"]
 
 
 # ───────────────────────────────────────────────────────────────────────────────
@@ -34,17 +36,17 @@ class Tool(AtomicInvokable):
     its declared ``parameters``/``return_type``, and any other callable is
     introspected through ``extract_io(...)``. Name/description inference reads ``__name__``/``__doc__`` off
     the wrapped target — for an ``AtomicInvokable``, its ``.name`` and its
-    raw description, without the rendered parameter bullets. ``Tool`` stays otherwise blind to what kind of
+    raw description, without the rendered parameter bullets.
+    ``Tool`` stays otherwise blind to what kind of
     callable it wraps, with one narrow, deliberate exception: `async_execute`
     dispatches to `async_call` for an ``AtomicInvokable`` target, since a
     plain `iscoroutinefunction` check would miss it and silently thread-offload
     the *sync* ``__call__`` instead of awaiting the real async path.
 
     Subclasses may override ``_build_tool_signature()`` to customize how
-    parameter and return type schemas are built, such as from MCP metadata or
-    remote agent metadata. They may also override ``to_arg_kwarg()``,
-    ``execute()``, or ``async_execute()`` to customize transport or invocation
-    semantics. The public ``invoke()`` method should not be overridden.
+    parameter and return type schemas are built, and ``to_arg_kwarg()``,
+    ``execute()``, or ``async_execute()`` to customize invocation semantics.
+    The public ``invoke()`` method should not be overridden.
 
     Schema
     ------
@@ -67,12 +69,12 @@ class Tool(AtomicInvokable):
     ``(*args, **kwargs)`` before calling the stored callable.
 
     ``execute(...)`` and ``async_execute(...)`` return the result payload dict
-    (``{"result": <value>}``; proxies add their fixed transport fields).
+    (``{"result": <value>}``).
     Public ``invoke(...)`` and ``async_invoke(...)`` wrap that payload in a
     ``ToolResult`` whose ``.result`` field contains the caller-facing value.
 
-    Subclasses select their result class with ``result_cls``; proxy subclasses
-    also put their fixed transport fields in the dict their ``execute`` returns.
+    Subclasses select their result class with ``result_cls`` and put any extra
+    fields it needs in the dict their ``execute`` returns.
     """
 
     result_cls: ClassVar[type[ToolResult]] = ToolResult
@@ -184,8 +186,7 @@ class Tool(AtomicInvokable):
         ``extract_io(...)``.
 
         Subclasses can override this template hook to build signatures from
-        alternative metadata sources, such as MCP schemas or remote agent
-        metadata.
+        another metadata source.
 
         Returns
         -------
@@ -205,8 +206,8 @@ class Tool(AtomicInvokable):
     ) -> tuple[Optional[str], Optional[str]]:
         """Determine ``(module, qualname)`` for a callable-backed tool.
 
-        Subclasses that do not use Python import identity, such as
-        MCP-backed tools, should override this method.
+        Subclasses that do not use Python import identity should override
+        this method.
         """
         module = getattr(function, "__module__", None)
         qualname = getattr(function, "__qualname__", None)
@@ -218,8 +219,8 @@ class Tool(AtomicInvokable):
         Binds inputs into normal Python call-style ``(*args, **kwargs)``
         using ``AtomicInvokable._dict_to_args_kwargs()``.
 
-        Subclasses may override this method when their execution transport has
-        a different binding shape, such as MCP-backed or A2A-backed proxy tools.
+        Subclasses may override this method when their execution needs a
+        different binding shape.
 
         Raises
         ------
@@ -235,8 +236,7 @@ class Tool(AtomicInvokable):
 
         Calls the stored callable directly with ``(*args, **kwargs)``.
 
-        Subclasses may override this to change *how* a tool is executed, such
-        as by making a remote MCP call or invoking a transport client.
+        Subclasses may override this to change *how* a tool is executed.
 
         If the target returns an awaitable, the sync path runs it to completion
         using the shared sync-over-async bridge. The target's own exception

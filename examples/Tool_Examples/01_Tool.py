@@ -2,7 +2,7 @@
 Beginner-friendly demo: using Tool to wrap simple Python functions.
 """
 from typing import Annotated
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 import logging
 
 logging.basicConfig(level = logging.INFO)

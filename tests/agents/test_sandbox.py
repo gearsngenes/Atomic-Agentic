@@ -28,7 +28,7 @@ from atomic_agentic.constants.sandbox import (
 from atomic_agentic.exceptions import ScriptContainmentError, ScriptTimeoutError
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.utils.codeact import resolve_import
 
 from .conftest import add, multiply

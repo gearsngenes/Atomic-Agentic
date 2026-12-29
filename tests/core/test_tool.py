@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -9,7 +10,7 @@ import pytest
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import ToolResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 
 def add(a: int, b: int) -> int:
@@ -606,3 +607,7 @@ class TestToolInvokeHook:
 
     def test_no_result_fields_hook(self) -> None:
         assert not hasattr(Tool, "_result_fields")
+
+
+def test_the_old_tools_package_is_gone() -> None:
+    assert importlib.util.find_spec("atomic_agentic.tools") is None

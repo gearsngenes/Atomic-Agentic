@@ -18,7 +18,7 @@ from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.composites.pipeline import Pipeline
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 from .fake_engines import FakeLLMEngine
 

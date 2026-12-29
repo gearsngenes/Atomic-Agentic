@@ -11,7 +11,7 @@ every name it consumes must be known up front. For a lenient schema, give the
 optional parameters defaults instead.
 """
 from atomic_agentic.agents import BasicAgent
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.llm import OpenAIEngine  # swap for another engine if desired
 from typing import List, Optional
 from dotenv import load_dotenv

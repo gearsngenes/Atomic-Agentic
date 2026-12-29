@@ -12,7 +12,7 @@ import pytest
 
 from atomic_agentic.exceptions import ScriptTimeoutError
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.utils.codeact import check_script, gate_script, resolve_import
 from atomic_agentic.utils.codeact_runtime import (

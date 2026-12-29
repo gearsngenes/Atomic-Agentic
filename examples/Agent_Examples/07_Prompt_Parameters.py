@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 
 from atomic_agentic import Param
 from atomic_agentic.agents import BasicAgent
-from atomic_agentic.invokables.prompt_template import PromptTemplate
+from atomic_agentic import PromptTemplate
 from atomic_agentic.llm import OpenAIEngine
 
 load_dotenv()

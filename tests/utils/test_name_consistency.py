@@ -23,7 +23,7 @@ from atomic_agentic.constants.a2a_sdk import SKILL_ROUTING_KEY
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.parameters import OptionalParam, Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.utils.core import normalize_name_key
 
 from ..agents.test_base_agent import make_agent

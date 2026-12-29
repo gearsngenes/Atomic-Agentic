@@ -1,4 +1,4 @@
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 def sample_func(id: int, text: str, *args, **kwargs) -> str:
     """Convert input text to uppercase and display all inputs."""

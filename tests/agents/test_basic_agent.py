@@ -11,7 +11,7 @@ from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import OptionalParam, Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 
 CONTEXT_START = "==== RUNTIME CONTEXT [START] ===="

@@ -5,7 +5,7 @@ from tavily import TavilyClient
 from typing import Mapping
 from dotenv import load_dotenv
 
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 # Load TAVILY_API_KEY from environment or .env file
 load_dotenv()

@@ -9,7 +9,7 @@ from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.utils.core import normalize_name_key
 
 def param(

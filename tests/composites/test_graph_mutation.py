@@ -6,7 +6,7 @@ from typing import Any, Callable
 import pytest
 
 from atomic_agentic.composites import Graph
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 GRAPH_LOGGER = "atomic_agentic.composites.graph"
 COMP = "కై"

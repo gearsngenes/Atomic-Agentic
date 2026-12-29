@@ -5,7 +5,7 @@ from typing import Any, Callable
 from ..a2a import A2AClientHub, A2ATool
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub, MCPTool
-from ..tools.base import Tool
+from ..invokables.tool import Tool
 
 __all__ = ["to_tool", "to_tools"]
 

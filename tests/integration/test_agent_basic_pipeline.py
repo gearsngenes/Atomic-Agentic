@@ -8,7 +8,7 @@ import pytest
 
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.composites import Pipeline
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 from atomic_agentic.models.results import AtomicResult
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 

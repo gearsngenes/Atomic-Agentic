@@ -7,7 +7,7 @@ import pytest
 
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 
 TASK_PROMPT_START = "==== USER TASK PROMPT [START] ===="

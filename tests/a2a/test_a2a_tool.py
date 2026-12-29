@@ -15,7 +15,7 @@ from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AToolResult
 from atomic_agentic.a2a import A2ATool
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 
 class _FakeHub(A2AClientHub):

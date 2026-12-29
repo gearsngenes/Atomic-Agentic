@@ -10,7 +10,7 @@ from atomic_agentic.composites import Graph, Pipeline, Router
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import RouterResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 CALLS: list[str] = []
 
