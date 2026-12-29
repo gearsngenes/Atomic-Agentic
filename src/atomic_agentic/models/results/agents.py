@@ -27,9 +27,9 @@ class ToolUsageRecord:
     Fields
     ------
     tool_name:
-        Full registered tool name (e.g. ``"Tool.add"``).
+        The registered tool id (e.g. ``"add"``).
     call_count:
-        Number of non-return executions of this tool during the invocation.
+        Number of calls to this tool during the invocation.
         Always >= 1 for any entry present in a ToolAgentResult.
     """
 
@@ -64,7 +64,7 @@ class ToolUsageRecord:
 class ToolUsageReport:
     """
     Per-invocation tool-usage report, shared identically by every concrete
-    ToolAgent (PlanActAgent/ReActAgent).
+    ToolAgent (PlanActAgent, ReActAgent and CodeActAgent).
 
     Fields
     ------
@@ -252,7 +252,7 @@ class ToolStatementAgentResult(ToolAgentResult):
     failed_call_count:
         Count of statements that failed this run -- a cheap "did anything
         fail, how much" summary; the per-failure detail (the steps and the
-        actual exception) lives on ``record.failed_statements``. ``0`` when
+        actual exception) lives on the failed entries of ``record.attempts``. ``0`` when
         nothing failed.
     """
 

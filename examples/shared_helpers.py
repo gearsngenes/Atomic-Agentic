@@ -14,8 +14,11 @@ __all__ = ["ask", "run_cases"]
 def ask(prompt: str, default: Any, cast: Callable[[str], Any] = str) -> Any:
     """Ask on the terminal; Enter, a value ``cast`` rejects, or no input at all
     (a piped or scheduled run) gives ``default``."""
+    shown = str(default)
+    if len(shown) > 30:
+        shown = shown[:30] + "..."
     try:
-        raw = input(f"{prompt} [{default[:30]}...]: ").strip()
+        raw = input(f"{prompt} [{shown}]: ").strip()
     except EOFError:
         return default
     if not raw:

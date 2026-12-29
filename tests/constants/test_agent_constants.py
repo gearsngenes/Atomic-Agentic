@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import builtins
 
 import pytest
@@ -8,7 +7,6 @@ import pytest
 import atomic_agentic.constants.agents as agent_constants
 
 from atomic_agentic.constants.sandbox import (
-    ALIAS_RETURNING_ATTR_METHODS,
     ALLOWED_PY_BUILTINS,
     BUILTIN_TYPE_MEMBERS,
     CODE_ATTRS,
@@ -22,30 +20,25 @@ from atomic_agentic.constants.agents import (
     EMBEDDED_CODE_FENCE_PATTERN,
     DUNDER_ATTRIBUTE_PATTERN,
     FRAME_SUBJECTS,
-    KWARGS_UNPACK_KEY,
     LEADING_CODE_FENCE_PATTERN,
-    PY_BUILTIN_ALIAS,
     PY_BUILTIN_NAMES,
     RESERVED_SCRIPT_NAMES,
     SELF_ASK_FINAL_SCHEMA_TEMPLATE,
     SELF_ASK_ROUND_SCHEMA_TEMPLATE,
     SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE,
     STOP_EARLY_SCHEMA_TEMPLATE,
-    SUB_NAME_PREFIX,
     TASK_RESULT_PREFIX,
     TRAILING_CODE_FENCE_PATTERN,
-    UNSUPPORTED_EXPR_LABELS,
 )
 
 
 class TestScriptAgentSentinelLiterals:
-    def test_reserved_call_sentinels(self) -> None:
-        assert PY_BUILTIN_ALIAS == "py_builtin"
+    def test_the_attribute_gate_name(self) -> None:
         assert ATTR_ALIAS == "__attr__"
 
     def test_reserved_script_names_are_the_framework_names(self) -> None:
-        assert RESERVED_SCRIPT_NAMES == {"py_builtin", "__attr__", "__result__", "__builtins__"}
-        assert "attr_call" not in RESERVED_SCRIPT_NAMES
+        assert RESERVED_SCRIPT_NAMES == {"__attr__", "__result__", "__builtins__"}
+        assert "attr_call" not in RESERVED_SCRIPT_NAMES and "py_builtin" not in RESERVED_SCRIPT_NAMES
 
     def test_py_builtin_names_cover_every_real_builtin(self) -> None:
         assert {"open", "__import__"} <= PY_BUILTIN_NAMES
@@ -60,13 +53,8 @@ class TestScriptAgentSentinelLiterals:
         assert {"exit", "help", "id", "input", "PythonFinalizationError", "aiter"} <= PY_BUILTIN_NAMES
         assert not ipython_only & PY_BUILTIN_NAMES
 
-    def test_reserved_name_prefixes(self) -> None:
-        assert SUB_NAME_PREFIX == "_SUB_"
+    def test_task_result_prefix(self) -> None:
         assert TASK_RESULT_PREFIX == "task_result_"
-
-    def test_kwargs_unpack_key_is_not_a_valid_identifier(self) -> None:
-        assert KWARGS_UNPACK_KEY == "**"
-        assert not KWARGS_UNPACK_KEY.isidentifier()
 
 
 class TestAllowedPyBuiltins:
@@ -117,18 +105,6 @@ class TestCodeFencePatterns:
     def test_trailing_code_fence_pattern_matches_only_trailing_half(self) -> None:
         assert TRAILING_CODE_FENCE_PATTERN.search("x = 1\n```")
         assert not LEADING_CODE_FENCE_PATTERN.match("x = 1\n```")
-
-
-class TestUnsupportedExprLabels:
-    def test_covers_exactly_the_rejected_binding_introducing_expression_types(self) -> None:
-        assert set(UNSUPPORTED_EXPR_LABELS.keys()) == {
-            ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda,
-            ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.IfExp,
-        }
-
-    def test_labels_are_non_empty_strings(self) -> None:
-        for label in UNSUPPORTED_EXPR_LABELS.values():
-            assert isinstance(label, str) and label.strip()
 
 
 class TestFrameSubjects:

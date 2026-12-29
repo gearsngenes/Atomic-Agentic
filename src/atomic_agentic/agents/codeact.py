@@ -42,10 +42,9 @@ from ..mcp import MCPClientHub
 from ..models.agents.records import CodeActAgentRecord, LLMRecord
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
-from ..utils.agents import build_usage_report, strip_code_fence
-from ..utils.core import find_non_data
+from ..utils.agents import strip_code_fence
+from ..utils.core import best_effort_copy, find_non_data
 from ..utils.codeact import render_script_failure
-from ..utils.script import script_reserved_context_names
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +72,7 @@ class CodeActAgent(ToolAgent):
     """
 
     _TASK_CLS = CodeActTask
+    _RECORD_CLS = CodeActAgentRecord
     result_cls: ClassVar[type[CodeActAgentResult]] = CodeActAgentResult
     _IS_CODEACT = True
     TOOL_INSTRUCTIONS = CODEACT_PROMPT
@@ -274,17 +274,21 @@ class CodeActAgent(ToolAgent):
         """
         Run the staged script once, then conclude or recover.
 
-        1. ``Sandbox.run`` runs it in a fresh namespace under ``timeout``.
+        1. Copy the context values (``best_effort_copy``, one memo) so a failed
+           script leaves ``task.context`` as it was; ``Sandbox.run`` runs the
+           staged script on the copies under ``timeout``.
         2. File the attempt and clear the staged script.
         3. Success: write the script's data variables and finish with
            ``__result__``, whatever it is (the answer need not be data; only
            the context is).
-        4. Failure: the sandbox has already emptied the namespace, then
-           ``_recover``.
+        4. Failure: drop the returned namespace and ``_recover`` (``Sandbox.run``
+           has already cleared the live namespace, which can hold the script's
+           closures).
         """
+        memo: dict[int, Any] = {}
         namespace, attempt = self._sandbox.run(
             task.script,
-            {name: variable.value for name, variable in task.context.items()},
+            {name: best_effort_copy(name, variable.value, memo) for name, variable in task.context.items()},
             timeout=self._timeout,
             stdout_limit=self._stdout_hint_limit,
             trace=self._trace_tool_calls,
@@ -298,6 +302,7 @@ class CodeActAgent(ToolAgent):
             task.complete = True  # STATE
             return task
 
+        del namespace  # the failed attempt's traceback keeps this frame, and so its locals, alive
         self._recover(task)
         return task
 
@@ -306,26 +311,23 @@ class CodeActAgent(ToolAgent):
         return await asyncio.to_thread(self.act, task)
 
     def _commit(self, task: CodeActTask, namespace: dict[str, Any]) -> None:
-        """Write the script's data variables, leaving out the sandbox's own
-        names (dunders, tools, reserved names); readonly ones are skipped by
-        the write.
+        """Write the script's data variables, leaving out ``__result__``;
+        readonly ones are skipped by the write. The namespace ``Sandbox.run``
+        returned already lacks the sandbox's own names (tools, defined classes,
+        imports and dunders).
 
         Each value is copied (``copy.deepcopy``, one memo) before it is
         written, so the context never holds an object the namespace can still
         reach (a saved class instance, a returned function's closure). A value
         that cannot be copied is not saved: a warning names it and nothing is
-        shared. A class or function is not data and is left out. The
+        shared. A class or function (a script's own included) is not data and is left out. The
         ``timeout`` covers running the script only: this copy has no deadline,
         so a script class's own ``__getattr__``, ``__new__`` or ``__hash__``
         can run during it (a documented limit)."""
-        reserved = set(script_reserved_context_names(namespace))
         bound = {
             name: value
             for name, value in namespace.items()
-            if not (name.startswith("__") and name.endswith("__"))
-            and name not in reserved
-            and name not in self._sandbox
-            and find_non_data(value) is None
+            if name != SCRIPT_RESULT_NAME and find_non_data(value) is None
         }
         memo: dict[int, Any] = {}
         copies: dict[str, Any] = {}
@@ -357,22 +359,8 @@ class CodeActAgent(ToolAgent):
     # ------------------------------------------------------------------ #
     # Record and result construction
     # ------------------------------------------------------------------ #
-    def _build_record_from_task(self, task: CodeActTask) -> CodeActAgentRecord:
-        """A direct field copy from a finished ``CodeActTask``."""
-        return CodeActAgentRecord(
-            **self._record_base_fields(task),
-            attempts=tuple(task.attempts),
-            regenerations_used=task.regenerations_used,
-        )
-
     def result_payload_from_task(self, task: CodeActTask, result: Any) -> dict[str, Any]:
-        """``ToolAgent`` payload plus ``rewrites_used`` and ``usage_report``
-        (``None`` when tool calls are not traced)."""
+        """``ToolAgent`` payload plus ``rewrites_used``."""
         payload = super().result_payload_from_task(task, result)
-        report = None
-        if self._trace_tool_calls:
-            report = build_usage_report(
-                step for attempt in task.attempts for step in attempt.calls
-            )
-        payload.update(rewrites_used=task.rewrites_used, usage_report=report)
+        payload.update(rewrites_used=task.rewrites_used)
         return payload

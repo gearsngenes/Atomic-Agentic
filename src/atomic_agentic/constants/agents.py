@@ -1,5 +1,4 @@
 from __future__ import annotations
-import ast
 import re
 from typing import Any
 
@@ -130,53 +129,35 @@ SELF_ASK_FINAL_SCHEMA_TEMPLATE: dict[str, Any] = {
 
 
 # =============================================================================
-# PlanActAgent code-statement reserved literals
+# Script reserved literals
 # =============================================================================
 # Used by:
-# - models/agents/statement_models.py: Step.text rendering
-# - utils/script.py: parse_statement hoisting/assignment/return/
-#   task-result-reference logic
 # - agents/toolagent.py: ToolAgent.render_turn cross-invocation result
 #   addressing (TASK_RESULT_PREFIX); agents/toolagent.py: _seed_task
 #   seeds the same addressing as task_result_i context entries
+# - utils/codeact.py: check_script_tool_name, script_reserved_context_names and
+#   the vet check on names a script may not bind
 #
 # Reserved namespaces: a script-reserved name is a framework name
-# (RESERVED_SCRIPT_NAMES: the builtin and attribute sentinels, __result__ and
-# __builtins__), a real
-# Python builtin (PY_BUILTIN_NAMES) or a SUB_NAME_PREFIX name (the parser's
-# scratch names); TASK_RESULT_PREFIX can never be a model-chosen assignment
-# target. Other dunder names stay legal. Enforced in utils/script.py:
-# check_script_tool_name (tool names: all three), parse_statement (any
-# SUB_NAME_PREFIX name anywhere in a statement; assignment targets: framework
-# names and builtins), _build_call_step (callee: framework names);
-# ToolAgent._seed_task (context names: all three).
+# (RESERVED_SCRIPT_NAMES: the attribute gate's ``__attr__``, __result__ and
+# __builtins__) or a real Python builtin (PY_BUILTIN_NAMES); TASK_RESULT_PREFIX
+# can never be a model-chosen assignment target. Other dunder names stay legal.
 
-SUB_NAME_PREFIX = "_SUB_"
 TASK_RESULT_PREFIX = "task_result_"
 
-PY_BUILTIN_ALIAS = "py_builtin"
-"""Reserved Step.tool sentinel for a Python builtin call -- a name no real
-registered tool name may ever equal (enforced by utils/script.py's
-check_script_tool_name, which agents/sandbox.py's Sandbox applies). A step
-with this tool dispatches through the sandbox's builtin gate (agents.statement_gates.make_builtin_gate)."""
-
 ATTR_ALIAS = "__attr__"
-"""Reserved Step.tool sentinel of an attribute step on a value the plan already
-holds: a call (`obj.method(...)`, ``Step.kwargs`` a dict, empty for a
-zero-argument call) or a plain read (`obj.y`, ``Step.kwargs`` is ``None``).
-Same treatment as PY_BUILTIN_ALIAS: reserved from real tool names, dispatches
-through the sandbox's attribute gate (agents.statement_gates.make_attr_gate). A call
-counts toward tool-call budget accounting and the usage report; a read does
-not (a code node that is not a call is not a tool call)."""
+"""The name of the attribute gate in a script's namespace: ``gate_script`` rewrites every
+attribute access to route through it. Reserved from tool names, context variables and
+script bindings, so a script cannot rebind the gate."""
 
 SCRIPT_RESULT_NAME = "__result__"
-"""The name a CodeAct script binds its answer to."""
+"""The name every family's code binds its answer to."""
 
 RESERVED_SCRIPT_NAMES: frozenset[str] = frozenset(
-    {PY_BUILTIN_ALIAS, ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"}
+    {ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"}
 )
-"""Names the framework owns in a script's namespace; no tool, statement
-assignment target or context variable may carry one."""
+"""Names the framework owns in a script's namespace; no tool, script
+binding or context variable may carry one."""
 
 PY_BUILTIN_NAMES: frozenset[str] = frozenset({
         "ArithmeticError", "AssertionError", "AttributeError", "BaseException",
@@ -214,16 +195,10 @@ assignment target or context variable may carry one. A frozen literal, not
 ``get_ipython``), and a name must be accepted or rejected the same everywhere.
 Covers CPython 3.11 to 3.13."""
 
-# Reserved Step.kwargs key marking a `**expr` unpack in a real call.
-# "**" is never a valid Python identifier, so it can never collide with a
-# real keyword argument name -- no validation needed to guarantee this.
-KWARGS_UNPACK_KEY = "**"
-
 # Matches a single markdown code fence wrapping the *entire* generation --
 # any (or no) language tag on the opening fence line (```python, ```py,
 # ```text, a bare ```, ...), not just ```python. Tried first by
-# utils/agents.py's strip_code_fence (PlanActAgent's own code-statement
-# parsing), since a matched pair unambiguously marks everything between
+# utils/agents.py's strip_code_fence, since a matched pair unambiguously marks everything between
 # them as the intended code.
 CODE_FENCE_PATTERN: re.Pattern[str] = re.compile(r"^\s*```[^\n]*\n(.*?)\n?```\s*$", re.DOTALL)
 
@@ -245,31 +220,11 @@ EMBEDDED_CODE_FENCE_PATTERN: re.Pattern[str] = re.compile(
 )
 
 # Matches a dunder-shaped attribute name (`__class__`, `__globals__`, ...).
-# Rejected unconditionally by utils/agents.py's reject_unsupported_forms
-# (for a bare `ast.Attribute` anywhere in an expression -- PlanActAgent's
-# own code-statement grammar) and utils/script.py's _build_call_step (for
-# a method-call's own method name, the one position
-# reject_unsupported_forms's own walk never scans) -- closes the classic
-# attribute-chaining sandbox-escape class
-# (`().__class__.__bases__[0].__subclasses__()`-style), which the
-# `{"__builtins__": {}}` eval lockout alone does not defend against.
+# Read by utils/codeact.py's vet check on dunder names and by Sandbox.define's
+# name check; closes the classic attribute-chaining sandbox-escape class
+# (`().__class__.__bases__[0].__subclasses__()`-style).
 DUNDER_ATTRIBUTE_PATTERN: re.Pattern[str] = re.compile(r"^__.*__$")
 
-# Expression node types utils/agents.py's reject_unsupported_forms rejects
-# unconditionally (see its own docstring) -- each introduces a binding (or
-# a generator scope) that neither that function nor extract_identifiers
-# tracks.
-UNSUPPORTED_EXPR_LABELS: dict[type, str] = {
-    ast.ListComp: "list comprehension",
-    ast.SetComp: "set comprehension",
-    ast.DictComp: "dict comprehension",
-    ast.GeneratorExp: "generator expression",
-    ast.Lambda: "lambda",
-    ast.IfExp: "conditional",
-    ast.NamedExpr: "walrus assignment",
-    ast.Yield: "yield",
-    ast.YieldFrom: "yield from",
-}
 
 
 
@@ -283,20 +238,15 @@ __all__ = [
     "SELF_ASK_ROUND_SCHEMA_TEMPLATE",
     "SELF_ASK_STOP_EARLY_ROUND_SCHEMA_TEMPLATE",
     "SELF_ASK_FINAL_SCHEMA_TEMPLATE",
-    # Built-in agent parameters
-    # PlanActAgent code-statement reserved literals
-    "SUB_NAME_PREFIX",
+    # Script reserved literals
     "TASK_RESULT_PREFIX",
-    "PY_BUILTIN_ALIAS",
     "ATTR_ALIAS",
     "SCRIPT_RESULT_NAME",
     "RESERVED_SCRIPT_NAMES",
     "PY_BUILTIN_NAMES",
-    "KWARGS_UNPACK_KEY",
     "CODE_FENCE_PATTERN",
     "EMBEDDED_CODE_FENCE_PATTERN",
     "LEADING_CODE_FENCE_PATTERN",
     "TRAILING_CODE_FENCE_PATTERN",
     "DUNDER_ATTRIBUTE_PATTERN",
-    "UNSUPPORTED_EXPR_LABELS",
 ]

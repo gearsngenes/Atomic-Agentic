@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import datetime
 import inspect
@@ -14,7 +13,7 @@ from collections.abc import Mapping
 import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.constants.agents import ATTR_ALIAS, PY_BUILTIN_ALIAS
+from atomic_agentic.constants.agents import ATTR_ALIAS
 from atomic_agentic.constants.sandbox import (
     INSTANCE_LEVELS,
     MEMBER_LEVELS,
@@ -30,7 +29,7 @@ from atomic_agentic.exceptions import ScriptContainmentError, ScriptTimeoutError
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.tools import Tool
-from atomic_agentic.utils.codeact import imported_names, resolve_import
+from atomic_agentic.utils.codeact import resolve_import
 
 from .conftest import add, multiply
 
@@ -58,7 +57,7 @@ class TestConstruction:
         with pytest.raises(ValueError, match="duplicate tool name"):
             Sandbox([add, add])
 
-    @pytest.mark.parametrize("name", [PY_BUILTIN_ALIAS, ATTR_ALIAS, "len", "sorted"])
+    @pytest.mark.parametrize("name", [ATTR_ALIAS, "len", "sorted"])
     def test_a_name_a_statement_could_never_reach_raises_at_seed(self, name: str) -> None:
         with pytest.raises(ValueError):
             Sandbox([_tool(name)])
@@ -334,32 +333,22 @@ class TestFileLevel:
 
 
 class TestSettersTakeEffect:
-    def test_a_builtin_level_change_updates_the_surfaces_and_the_gate(self) -> None:
+    def test_a_builtin_level_change_updates_the_surfaces_and_the_run(self) -> None:
         box = Sandbox()
         box.builtin_level = "none"
 
         assert box.builtins == frozenset()
-        with pytest.raises(Exception, match="python builtin 'len'"):
-            box.dispatch_tools[PY_BUILTIN_ALIAS].invoke({"name": "len", "args": ([1],), "kwargs": {}})
+        assert box.vet("n = len([1])")
         box.builtin_level = "standard"
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS].invoke({"name": "len", "args": ([1],), "kwargs": {}}).result == 1
+        assert box.run("n = len([1])")[0]["n"] == 1
 
-    def test_a_member_level_change_updates_the_surfaces_and_the_gate(self) -> None:
+    def test_a_member_level_change_updates_the_surfaces_and_the_run(self) -> None:
         box = Sandbox()
         box.member_level = "read_only"
 
-        gate = box.dispatch_tools[ATTR_ALIAS]
-        assert gate.invoke({"obj": [1], "attr_name": "count", "args": (1,), "kwargs": {}}).result == 1
-        with pytest.raises(Exception, match="list.append"):
-            gate.invoke({"obj": [1], "attr_name": "append", "args": (2,), "kwargs": {}})
-
-    def test_an_earlier_gate_keeps_the_old_tables(self) -> None:
-        box = Sandbox()
-        old = box.dispatch_tools[ATTR_ALIAS]
-        box.member_level = "none"
-
-        assert old.invoke({"obj": [1], "attr_name": "count", "args": (1,), "kwargs": {}}).result == 1
-        assert box.dispatch_tools[ATTR_ALIAS] is not old
+        assert "append" not in box.attr_names and "count" in box.attr_names
+        assert box.run("n = [1].count(1)")[0]["n"] == 1
+        assert box.vet("items = [1]\nitems.append(2)")
 
     def test_an_invalid_value_changes_nothing(self) -> None:
         box = Sandbox()
@@ -514,12 +503,11 @@ class TestAllowLists:
 
     def test_an_allowed_attribute_is_usable_through_the_gate(self) -> None:
         box = Sandbox()
-        gate = box.dispatch_tools[ATTR_ALIAS]
-        with pytest.raises(Exception, match="on ._Widget. values"):
-            gate.invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}})
+        context = {"w": _Widget()}
+        assert box.vet("n = w.grow()", context)
         box.allow(_Widget, accept=["grow"])
 
-        assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Widget(), "attr_name": "grow", "args": (), "kwargs": {}}).result == 1
+        assert box.run("n = w.grow()", context)[0]["n"] == 1
 
     def test_allow_none_is_a_type_error(self) -> None:
         with pytest.raises(TypeError, match="must be a type"):
@@ -528,11 +516,7 @@ class TestAllowLists:
             Sandbox().revoke(None)  # type: ignore[arg-type]
 
     def test_a_value_of_an_unlisted_type_is_refused_whatever_the_name(self) -> None:
-        box = Sandbox()
-        gate = box.dispatch_tools[ATTR_ALIAS]
-
-        with pytest.raises(Exception, match="on ._Widget. values"):
-            gate.invoke({"obj": _Widget(), "attr_name": "strip", "args": (), "kwargs": {}})
+        assert Sandbox().run("n = w.strip()", {"w": _Widget()})[1].error is not None
 
 
 class TestDerivedViews:
@@ -544,19 +528,6 @@ class TestDerivedViews:
         assert "grow" in box.attr_names
         box.revoke(_Widget)
         assert "grow" not in box.attr_names
-
-    def test_define_imports_and_undefine_leave_the_statement_gates_alone(self) -> None:
-        box = _code_box()
-        gate = box.dispatch_tools[ATTR_ALIAS]
-
-        box.define(Ledger)
-        box.add_import("import math")
-        box.remove_import("math")
-        box.undefine("Ledger")
-
-        assert box.dispatch_tools[ATTR_ALIAS] is gate
-        box.member_level = "read_only"
-        assert box.dispatch_tools[ATTR_ALIAS] is not gate
 
 
 class TestToDictAndSharing:
@@ -572,7 +543,7 @@ class TestToDictAndSharing:
             f"{_Widget.__module__}.{_Widget.__qualname__}": {"accept": ["grow", "size"]},
             f"{_Box.__module__}.{_Box.__qualname__}": {"reject": ["label"]},
         }
-        assert d["imports"] == {}
+        assert d["imports"] == []
 
     def test_one_object_shared_by_two_holders_is_one_registry(self) -> None:
         box = Sandbox()
@@ -587,16 +558,6 @@ class TestToDictAndSharing:
         first.allow(_Widget, accept=["grow"])
 
         assert second.member_level == "read_mutate" and _Widget not in second.attr_rules
-        assert second.dispatch_tools[ATTR_ALIAS] is not first.dispatch_tools[ATTR_ALIAS]
-
-
-class TestDispatchTools:
-    def test_is_the_tools_plus_the_two_gates_under_their_reserved_names(self) -> None:
-        box = Sandbox([add])
-        tools = box.dispatch_tools
-
-        assert set(tools) == {"add", PY_BUILTIN_ALIAS, ATTR_ALIAS}
-        assert tools["add"] is box["add"]
 
 
 class TestGatesFollowTheSettings:
@@ -605,53 +566,14 @@ class TestGatesFollowTheSettings:
             level = 2
 
         box = Sandbox()
-        with pytest.raises(Exception, match="not in the currently available sandbox"):
-            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
+        context = {"c": _Cfg()}
+        assert box.vet("n = c.level", context)
 
         box.allow(_Cfg, accept=["level"])
-        assert box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"}).result == 2
+        assert box.run("n = c.level", context)[0]["n"] == 2
 
         box.revoke(_Cfg)
-        with pytest.raises(Exception, match="not in the currently available sandbox"):
-            box.dispatch_tools[ATTR_ALIAS].invoke({"obj": _Cfg(), "attr_name": "level"})
-
-    def test_the_gates_are_stable_until_a_setting_changes(self) -> None:
-        box = Sandbox()
-        first = box.dispatch_tools
-
-        assert box.dispatch_tools[ATTR_ALIAS] is first[ATTR_ALIAS]
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is first[PY_BUILTIN_ALIAS]
-        box.builtin_level = "none"
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is not first[PY_BUILTIN_ALIAS]
-        assert box.dispatch_tools[ATTR_ALIAS] is not first[ATTR_ALIAS]
-
-    @pytest.mark.parametrize(
-        "change",
-        [
-            lambda b: setattr(b, "builtin_level", "file"),
-            lambda b: setattr(b, "member_level", "read_only"),
-            lambda b: b.allow(_Widget, accept=["grow"]),
-        ],
-    )
-    def test_every_change_rebuilds_both_gates(self, change) -> None:
-        box = Sandbox()
-        before = box.dispatch_tools
-        change(box)
-        after = box.dispatch_tools
-
-        assert after[PY_BUILTIN_ALIAS] is not before[PY_BUILTIN_ALIAS]
-        assert after[ATTR_ALIAS] is not before[ATTR_ALIAS]
-
-    def test_a_failed_change_leaves_the_gates_alone(self) -> None:
-        box = Sandbox()
-        before = box.dispatch_tools
-        with pytest.raises(ValueError):
-            box.allow(_Widget, accept=["nope"])
-        with pytest.raises(ValueError):
-            box.builtin_level = "bogus"
-
-        assert box.dispatch_tools[ATTR_ALIAS] is before[ATTR_ALIAS]
-        assert box.dispatch_tools[PY_BUILTIN_ALIAS] is before[PY_BUILTIN_ALIAS]
+        assert box.vet("n = c.level", context)
 
 
 def _code_box(*tools) -> Sandbox:
@@ -682,6 +604,28 @@ class TestVet:
 
     def test_a_name_missing_from_the_context_is_an_issue(self) -> None:
         assert _code_box().vet("y = x") == ["line 1: name 'x' is not defined."]
+
+    def test_a_statement_sandbox_reads_readonly_flags_from_a_context_mapping(self) -> None:
+        class _Fixed:
+            readonly = True
+
+        class _Free:
+            readonly = False
+
+        box = Sandbox([add])
+        context = {"fixed": _Fixed(), "free": _Free(), "plain": 3}
+
+        assert box.vet("free = 1\nplain = 2", context) == []
+        assert box.vet("fixed = 1", context) == ["line 1: cannot assign to 'fixed': it is a readonly variable."]
+        assert box.vet("fixed = 1", ["fixed"]) == []
+
+    def test_the_two_sandbox_kinds_use_their_own_grammar(self) -> None:
+        script = "if True:\n    x = 1"
+
+        assert _code_box().vet(script) == []
+        assert "if statements are not available" in Sandbox([add]).vet(script)[0]
+        with pytest.raises(ValueError, match="if statements"):
+            Sandbox([add]).run(script)
 
     def test_arguments_are_checked(self) -> None:
         box = _code_box()
@@ -718,12 +662,19 @@ class TestRun:
         assert attempt.error is None and attempt.error_line is None
         assert attempt.stdout == "hi\n"
 
-    def test_context_values_are_copied_in(self) -> None:
+    def test_context_values_are_shared(self) -> None:
         data = [1]
 
         namespace, _ = _code_box().run("data.append(2)", {"data": data})
 
-        assert namespace["data"] == [1, 2] and data == [1]
+        assert namespace["data"] is data and data == [1, 2]
+
+    def test_rebinding_a_context_name_leaves_the_callers_mapping_alone(self) -> None:
+        context = {"x": 1}
+
+        namespace, _ = _code_box().run("x = 2", context)
+
+        assert namespace["x"] == 2 and context == {"x": 1}
 
     def test_trace_records_the_tool_calls(self) -> None:
         _, traced = _code_box().run("x = add(1, 2)\ny = add(x, 3)", trace=True)
@@ -745,17 +696,17 @@ class TestRun:
 
         assert calls == []
 
-    def test_a_failed_run_returns_an_empty_namespace_and_the_error(self) -> None:
+    def test_a_failed_run_returns_what_bound_before_the_error(self) -> None:
         namespace, attempt = _code_box().run("print('before')\nx = 1\nraise ValueError('boom')")
 
-        assert namespace == {}
+        assert namespace["x"] == 1
         assert isinstance(attempt.error, ValueError) and str(attempt.error) == "boom"
         assert attempt.error_line == 3 and attempt.stdout == "before\n"
 
     def test_a_deadline_is_the_attempt_error(self) -> None:
         namespace, attempt = _code_box().run("while True:\n    pass", timeout=0.2)
 
-        assert namespace == {} and isinstance(attempt.error, ScriptTimeoutError)
+        assert isinstance(attempt.error, ScriptTimeoutError)
 
     def test_stdout_is_capped(self) -> None:
         _, attempt = _code_box().run("print('abcdefghij')", stdout_limit=4)
@@ -770,6 +721,38 @@ class TestRun:
 
         assert namespace["Counter"]().bump() == 1
         assert namespace["later"]() == 5
+
+    def test_the_returned_namespace_holds_no_name_the_sandbox_binds(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        box.add_import("import math\nfrom datetime import date as day")
+
+        namespace, attempt = box.run("x: int = 1\ny = math.sqrt(4) + add(1, 1) + Ledger().add(1)\n__result__ = y")
+
+        assert attempt.error is None
+        assert set(namespace) == {"x", "y", "__result__"}
+
+    def test_the_returned_namespace_keeps_context_aliases_and_script_functions(self) -> None:
+        box = _code_box()
+        namespace, attempt = box.run(
+            "f = add\ndef later():\n    return f(1, 2)\nc = c + 1\n__result__ = later()", {"c": 1},
+        )
+
+        assert attempt.error is None
+        assert set(namespace) == {"c", "f", "later", "__result__"}
+        assert namespace["f"] is box["add"] and namespace["later"]() == 3 and namespace["c"] == 2
+
+    def test_a_failed_run_keeps_its_variables_but_clears_the_live_namespace(self) -> None:
+        namespace, attempt = _code_box().run("x = 1\ndef later():\n    return x\nraise ValueError('boom')")
+
+        assert isinstance(attempt.error, ValueError)
+        assert namespace["x"] == 1 and "later" in namespace
+        assert namespace["later"].__globals__ == {}
+
+    def test_a_clean_run_leaves_the_live_namespace_working(self) -> None:
+        namespace, _ = _code_box().run("def later():\n    return add(1, 2)")
+
+        assert namespace["later"].__globals__["add"] is not None and namespace["later"]() == 3
 
     def test_a_function_from_a_traced_run_still_works_after_it(self) -> None:
         namespace, attempt = _code_box().run("def later():\n    return add(2, 3)", trace=True)
@@ -858,7 +841,7 @@ class TestInstanceLevel:
         assert isinstance(attempt.error, ScriptContainmentError)
         assert "instance_level='forget'" in str(attempt.error) and "Box" in str(attempt.error).replace("Sub", "Box")
         assert attempt.status == "failed" and attempt.error_line is None
-        assert namespace == {}
+        assert "Box" in namespace  # the namespace is returned as it stood, the refused instance's class included
 
     def test_the_message_names_the_variable_and_the_class(self) -> None:
         _, attempt = _code_box().run("class Box:\n    pass\nmine = [Box()]")
@@ -936,13 +919,12 @@ class TestInstanceLevel:
         assert isinstance(attempt.error, ScriptContainmentError) and "top-level class statement" in str(attempt.error)
         assert box.defined == {}
 
-    def test_a_name_that_is_taken_by_another_class_cannot_be_retained(self) -> None:
+    def test_a_script_cannot_redefine_a_defined_class(self) -> None:
         box = Sandbox([add], is_codeact=True, instance_level="retain")
         box.define(_Shelf)
 
-        _, attempt = box.run("class _Shelf:\n    pass\nitem = _Shelf()")
-
-        assert isinstance(attempt.error, ScriptContainmentError) and "Use another class name" in str(attempt.error)
+        with pytest.raises(ValueError, match="cannot assign to '_Shelf': it is a defined class"):
+            box.run("class _Shelf:\n    pass\nitem = _Shelf()")
         assert list(box.defined) == ["_Shelf"] and box.defined["_Shelf"].cls is _Shelf
 
     def test_leaving_retain_keeps_the_classes_it_defined(self) -> None:
@@ -1008,25 +990,6 @@ class TestErrorScrubbing:
 
         assert str(error) == "<instance of Bad>"
         assert "Bad" in "".join(traceback.format_exception(error))
-
-
-class TestAsyncRun:
-    def test_it_matches_run(self) -> None:
-        namespace, attempt = asyncio.run(_code_box().async_run("x = add(1, 2)", trace=True))
-
-        assert namespace["x"] == 3 and [step.tool for step in attempt.calls] == ["add"]
-
-    def test_a_script_may_await_at_top_level(self) -> None:
-        namespace, attempt = asyncio.run(
-            _code_box().async_run("async def f():\n    return 2\nx = await f()")
-        )
-
-        assert attempt.error is None and namespace["x"] == 2
-
-    def test_a_failed_run_is_not_raised(self) -> None:
-        namespace, attempt = asyncio.run(_code_box().async_run("raise ValueError('boom')"))
-
-        assert namespace == {} and isinstance(attempt.error, ValueError)
 
 
 class Ledger:
@@ -1101,15 +1064,23 @@ class TestDefine:
         with pytest.raises(TypeError, match="cls must be a class"):
             _code_box().define(bad)
 
-    def test_a_statement_sandbox_refuses(self) -> None:
-        with pytest.raises(ValueError, match="CodeAct sandbox"):
-            Sandbox([add]).define(Ledger)
+    def test_a_statement_sandbox_defines_a_class_too(self) -> None:
+        box = Sandbox([add])
+
+        box.define(Ledger)
+
+        assert box.defined["Ledger"].cls is Ledger and "total" in box.defined["Ledger"].attrs
+        assert box.vet("a = Ledger(1)\nb = a.add(2)") == []
+        namespace, attempt = box.run("a = Ledger(1)\nb = a.add(2)")
+        assert attempt.error is None and namespace["b"] == 3
+        box.undefine("Ledger")
+        assert "Ledger" not in box.defined
 
     def test_a_builtin_type_is_refused(self) -> None:
         with pytest.raises(ValueError, match="built-in type"):
             _code_box().define(dict)
 
-    @pytest.mark.parametrize("name", ["len", "__attr__", "__x__", "_SUB_a", "add"])
+    @pytest.mark.parametrize("name", ["len", "__attr__", "__x__", "add"])
     def test_a_name_a_script_cannot_use_is_refused(self, name: str) -> None:
         with pytest.raises(ValueError):
             _code_box().define(type(name, (), {}))
@@ -1180,38 +1151,87 @@ class TestDefine:
             box.run("class E(ValueError):\n    pass")
 
 class TestAddImport:
-    def test_a_statement_string_registers_each_name_it_binds(self) -> None:
+    def test_a_statement_string_registers_one_clause_per_statement(self) -> None:
         box = _code_box()
 
         box.add_import("import math\nimport collections as c\nfrom datetime import date, timedelta as td")
 
-        assert [clause.bound for clause in box.imports] == ["math", "c", "date", "td"]
-        assert resolve_import(box.imports[0]) is math and resolve_import(box.imports[3]) is datetime.timedelta
-        assert box.imports[0].statement == "import math"
-        assert "sqrt" in imported_names(box.imports[0])
-        assert imported_names(box.imports[2]) == frozenset()
+        assert [clause.bound_names for clause in box.imports] == [("math",), ("c",), ("date", "td")]
+        assert [clause.statement for clause in box.imports] == [
+            "import math", "import collections as c", "from datetime import date, timedelta as td",
+        ]
+        assert box.imports[2].values == {"date": datetime.date, "td": datetime.timedelta}
+
+    def test_a_module_clause_holds_the_public_bucket(self) -> None:
+        box = _code_box()
+
+        box.add_import("import math\nimport os")
+
+        math_bucket, os_bucket = box.imports[0].values, box.imports[1].values
+        assert math_bucket["sqrt"] is math.sqrt and math_bucket["pi"] == math.pi
+        assert "path" not in os_bucket and "__name__" not in os_bucket and "_exit" not in os_bucket
+        assert os_bucket["getcwd"] is os.getcwd and os_bucket["sep"] == os.sep
+        assert box.imports[0].classes == () and datetime.date in ImportClause(
+            "datetime").with_values({"date": datetime.date}).classes
 
     def test_a_clause_and_a_list_of_both_forms_work(self) -> None:
         box = _code_box()
 
         box.add_import(ImportClause("math"))
-        box.add_import([ImportClause("datetime", "date"), "import json"])
+        box.add_import([ImportClause("datetime", names=("date",)), "import json"])
 
-        assert [clause.bound for clause in box.imports] == ["math", "date", "json"]
+        assert [clause.bound_names for clause in box.imports] == [("math",), ("date",), ("json",)]
+        assert all(clause.values is not None for clause in box.imports)
 
-    def test_a_from_import_falls_back_to_a_submodule(self) -> None:
+    def test_an_unresolved_clause_in_is_a_resolved_clause_out(self) -> None:
+        box = _code_box()
+        clause = ImportClause("math")
+
+        box.add_import(clause)
+
+        assert clause.values is None and box.imports[0] == clause and box.imports[0].values is not None
+        assert resolve_import(clause).values == box.imports[0].values
+
+    @pytest.mark.parametrize(
+        "text, kind",
+        [
+            ("from math import sqrt", "function"),
+            ("from math import pi", "float constant"),
+            ("from datetime import date", "class"),
+            ("from os import sep", "str constant"),
+        ],
+    )
+    def test_a_from_import_takes_a_function_a_class_or_a_constant(self, text: str, kind: str) -> None:
         box = _code_box()
 
-        box.add_import("from os import path")
+        box.add_import(text)
 
-        assert resolve_import(box.imports[0]) is os.path and "join" in imported_names(box.imports[0])
+        assert len(box.imports) == 1 and len(box.imports[0].values) == 1
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("from os import path", "write 'import os.path as path'"),
+            ("from os import path as p", "write 'import os.path as p'"),
+            ("from sys import path", "only functions, classes"),
+            ("from sys import stdout", "only functions, classes"),
+            ("from math import nope", "has no name 'nope'"),
+        ],
+    )
+    def test_a_from_import_of_a_module_or_an_instance_is_refused_with_the_fix(self, text: str, message: str) -> None:
+        box = _code_box()
+
+        with pytest.raises(ValueError, match=message):
+            box.add_import(text)
+
+        assert box.imports == ()
 
     def test_a_dotted_module_needs_as(self) -> None:
         box = _code_box()
 
         box.add_import("import os.path as osp")
 
-        assert resolve_import(box.imports[0]) is os.path
+        assert box.imports[0].bound_names == ("osp",) and box.imports[0].values["join"] is os.path.join
         with pytest.raises(ValueError, match="binds 'os'"):
             box.add_import("import os.path")
 
@@ -1242,13 +1262,22 @@ class TestAddImport:
         with pytest.raises(ImportError):
             _code_box().add_import("import no_such_module_anywhere")
 
-    def test_a_statement_sandbox_and_a_bad_type_are_refused(self) -> None:
-        with pytest.raises(ValueError, match="CodeAct sandbox"):
-            Sandbox([add]).add_import("import math")
+    def test_a_bad_type_is_refused(self) -> None:
         with pytest.raises(TypeError):
             _code_box().add_import([3])  # type: ignore[list-item]
+        with pytest.raises(TypeError):
+            _code_box().add_import(3)  # type: ignore[arg-type]
 
-    def test_the_same_clause_again_is_a_no_op_and_a_different_one_under_the_name_raises(self) -> None:
+    def test_a_statement_sandbox_takes_imports_like_a_codeact_one(self) -> None:
+        box = Sandbox([add])
+
+        box.add_import("import math\nfrom datetime import timedelta")
+
+        assert [clause.statement for clause in box.imports] == ["import math", "from datetime import timedelta"]
+        namespace, attempt = box.run("a = math.sqrt(9)\nb = timedelta(days=1).days")
+        assert attempt.error is None and (namespace["a"], namespace["b"]) == (3.0, 1)
+
+    def test_the_same_source_again_is_a_no_op_and_a_different_one_under_the_name_raises(self) -> None:
         box = _code_box()
         box.add_import("import math")
         before = box.imports
@@ -1257,12 +1286,35 @@ class TestAddImport:
         assert box.imports == before
         with pytest.raises(ValueError, match="already bound"):
             box.add_import("import json as math")
+        with pytest.raises(ValueError, match="already bound"):
+            box.add_import("from json import dumps as math")
+
+    def test_a_from_import_drops_the_names_already_bound_by_the_same_source(self) -> None:
+        box = _code_box()
+        box.add_import("from datetime import date, timedelta")
+
+        box.add_import("from datetime import date, time")
+
+        assert [clause.bound_names for clause in box.imports] == [("date", "timedelta"), ("time",)]
+        box.add_import("from datetime import date")
+        assert len(box.imports) == 2
+
+    def test_a_different_target_under_a_used_name_raises(self) -> None:
+        box = _code_box()
+        box.add_import("from datetime import date as d")
+
+        with pytest.raises(ValueError, match="already bound by 'from datetime import date as d'"):
+            box.add_import("from datetime import time as d")
 
     def test_a_failing_batch_registers_nothing(self) -> None:
         box = _code_box()
 
         with pytest.raises(ValueError):
             box.add_import(["import math", "import json as math"])
+        with pytest.raises(ValueError):
+            box.add_import(["import math", "from os import path"])
+        with pytest.raises(ValueError):
+            box.add_import("from datetime import date\nfrom datetime import time as date")
 
         assert box.imports == ()
 
@@ -1271,44 +1323,76 @@ class TestAddImport:
         box.define(Ledger)
         with pytest.raises(ValueError, match="tool name"):
             box.add_import("import json as add")
+        with pytest.raises(ValueError, match="tool name"):
+            box.add_import("from json import dumps as add")
         with pytest.raises(ValueError, match="defined class"):
             box.add_import("import json as Ledger")
 
-        box.add_import("import json")
+        box.add_import("import json\nfrom datetime import date")
         with pytest.raises(ValueError, match="imported name"):
             box.register_tool(_tool("json"))
         with pytest.raises(ValueError, match="imported name"):
+            box.register_tool(_tool("date"))
+        with pytest.raises(ValueError, match="imported name"):
             box.define(type("json", (), {}))
 
-    def test_remove_import_removes_by_the_bound_name(self) -> None:
+    def test_remove_import_drops_one_bound_name(self) -> None:
         box = _code_box()
-        box.add_import("import numbers as n\nfrom datetime import date")
+        box.add_import("import numbers as n\nfrom datetime import date, timedelta as td, time")
 
         box.remove_import("n")
+        assert [clause.bound_names for clause in box.imports] == [("date", "td", "time")]
+        box.remove_import("td")
 
-        assert [clause.bound for clause in box.imports] == ["date"]
+        clause = box.imports[0]
+        assert clause.bound_names == ("date", "time") and clause.statement == "from datetime import date, time"
+        assert clause.values == {"date": datetime.date, "time": datetime.time}
+        with pytest.raises(KeyError):
+            box.remove_import("td")
         with pytest.raises(KeyError):
             box.remove_import("numbers")
+        box.remove_import("date")
+        box.remove_import("time")
+        assert box.imports == ()
+
+    def test_remove_import_takes_the_granted_names_out_of_the_preflight_and_leaves_allow(self) -> None:
+        box = _code_box()
+        box.allow(datetime.date, accept=["year"])
+        box.add_import("from datetime import date as d")
+        assert "isoformat" in box.attr_names
+
+        box.remove_import("d")
+
+        assert "isoformat" not in box.attr_names and datetime.date in box.attr_rules
+
+    def test_imports_grant_their_names_to_the_by_name_preflight(self) -> None:
+        box = _code_box()
+        assert "sqrt" not in box.attr_names and "isoformat" not in box.attr_names
+
+        box.add_import("import math\nfrom datetime import date")
+
+        assert {"sqrt", "pi", "isoformat", "fromordinal"} <= box.attr_names
+        assert "_exit" not in box.attr_names
 
     def test_to_dict_lists_the_import_statements(self) -> None:
         box = _code_box()
-        box.add_import("import math\nfrom datetime import date as d")
+        box.add_import("import math\nfrom datetime import date as d, time")
 
-        assert box.to_dict()["imports"] == {"d": "from datetime import date as d", "math": "import math"}
+        assert box.to_dict()["imports"] == ["import math", "from datetime import date as d, time"]
 
-    def test_the_render_groups_from_imports_by_exact_module(self) -> None:
+    def test_the_render_lists_the_statements_sorted(self) -> None:
         box = _code_box()
         assert "# IMPORTS" not in box.render()
 
-        box.add_import("import math\nimport numbers as n\nfrom datetime import timedelta as td, date\nfrom os import path")
+        box.add_import("import math\nimport numbers as n\nfrom datetime import timedelta as td, date\nfrom json import dumps")
 
         text = box.render()
         section = text[text.index("# IMPORTS"):text.index("# BUILTIN-TYPE METHODS")]
         assert section.splitlines()[2:] == [
+            "from datetime import timedelta as td, date",
+            "from json import dumps",
             "import math",
             "import numbers as n",
-            "from datetime import date, timedelta as td",
-            "from os import path",
             "",
         ]
         assert text.index("# TOOLS") < text.index("# IMPORTS") < text.index("# BUILTIN-TYPE METHODS")
@@ -1322,7 +1406,7 @@ class TestAddImport:
         namespace, attempt = box.run(script)
 
         assert attempt.error is None and namespace["out"] == (4.0, "2026-01-03")
-        assert "math" in namespace
+        assert set(namespace) == {"out"}
 
     def test_a_stripped_import_does_not_shift_the_line_numbers(self) -> None:
         box = _code_box()

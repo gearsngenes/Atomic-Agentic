@@ -3,7 +3,7 @@ Level tables for the ``Sandbox`` (``agents/sandbox.py``): literals only.
 
 A sandbox picks one table per flag (``is_codeact``) and per level. The builtin
 levels are cumulative: ``"file"`` holds everything ``"standard"`` does. The
-the member level decides which methods a script may call on built-in types;
+member level decides which methods a script may call on built-in types;
 every table maps a type to the set of names a script may use on its values, and
 ``"read_only"`` is the full table without the mutating methods (it limits methods,
 not ``d[k] = 1`` or ``+=``). A type is written as a (read, mutate) pair.
@@ -37,16 +37,15 @@ ALLOWED_PY_BUILTINS: frozenset[str] = frozenset(
 """The builtins the ``"standard"`` level holds -- an explicit allowlist of
 value-in/value-out functions, never a blocklist over ``dir(builtins)`` (which
 also holds ``__loader__``, ``__spec__`` and the like). Read by the sandbox
-(``agents/sandbox.py``) and, through it, the parse-time check in
-utils/script.py's _build_call_step and the builtin gate made by
-agents/statement_gates.py's make_builtin_gate (runtime enforcement, the authoritative
-gate; the parse-time check exists so a real-but-disallowed builtin name gets a
-specific regen-repair message instead of the generic "unregistered tool" one).
-``type`` is single-argument only (enforced at dispatch)."""
+(``agents/sandbox.py``) and, through it, the vet check in
+utils/codeact.py and utils/statement_vet.py and the builtins table a script runs under
+(utils/codeact_runtime.py; runtime enforcement, the authoritative gate; the vet
+check exists so a real-but-disallowed builtin name gets a specific
+regen-repair message). ``type`` is single-argument only (enforced at run time)."""
 
 # What a script may use on a value of each builtin type, in three kinds: accessors
 # (return a value, leave the object unchanged), mutators (change it in place) and
-# attributes. The attribute gate made by agents.statement_gates.make_attr_gate resolves the
+# attributes. The attribute gate (utils/codeact_runtime.py) resolves the
 # receiver's most specific class in the sandbox's table (walking its MRO, so a
 # subclass resolves to its nearest table class) and calls the method off
 # that class itself, never off the instance. ``format``/``format_map`` are
@@ -95,11 +94,6 @@ def _levels(table: dict[type, MemberPair]) -> dict[str, MemberTable]:
         "read_mutate": {t: read | mutate for t, (read, mutate) in table.items()},
     }
 
-
-# Method names whose result may be the very object they were read from, or a
-# part of it (so a mutation of the result mutates the receiver). Both
-# _reads_writes (concurrency batches) follows an alias through these.
-ALIAS_RETURNING_ATTR_METHODS: frozenset[str] = frozenset({"get", "pop", "setdefault"})
 
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")
 MEMBER_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
@@ -214,6 +208,24 @@ never matches; a node type nobody listed is refused). Absent on purpose: ``Impor
 rewrite); the PEP 695 nodes (``TypeAlias``, ``TypeVar``, ``ParamSpec``, ``TypeVarTuple``; their
 lazily evaluated bounds would run outside the script's own lines); and whatever a later Python adds."""
 
+STATEMENT_NODES: frozenset[str] = CODE_NODES - frozenset({
+    # statements other than the module, a bare expression and an assignment
+    "AugAssign", "AnnAssign", "Delete", "Pass", "Break", "Continue", "Return", "Raise", "Assert",
+    "Global", "Nonlocal", "If", "For", "AsyncFor", "While", "With", "AsyncWith", "withitem", "Try",
+    "TryStar", "ExceptHandler", "FunctionDef", "AsyncFunctionDef", "ClassDef",
+    # expressions a statement script does not take
+    "Lambda", "IfExp", "NamedExpr", "ListComp", "SetComp", "DictComp", "GeneratorExp", "comprehension",
+    "Await", "Yield", "YieldFrom",
+    # function parameters and match patterns
+    "arguments", "arg",
+    "Match", "match_case", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping",
+    "MatchStar", "MatchAs", "MatchOr",
+})
+"""The ``ast`` node types a statement script (``is_codeact=False``) may contain, by name: ``Module``,
+``Expr``, ``Assign`` and the expression nodes of ``CODE_NODES`` (with their contexts and operators)
+except lambda, conditional and walrus expressions, comprehensions, generator expressions, ``await``
+and ``yield``. Every other statement is refused by the statement check's own shape table."""
+
 _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", "divmod", "pow",
                    "lshift", "rshift", "and", "xor", "or")
 
@@ -260,7 +272,6 @@ CLASS_DUNDERS: frozenset[str] = frozenset({
 __all__ = [
     "ALLOWED_PY_BUILTINS",
     "BUILTIN_TYPE_MEMBERS",
-    "ALIAS_RETURNING_ATTR_METHODS",
     "BUILTIN_LEVELS",
     "MEMBER_LEVELS",
     "INSTANCE_LEVELS",
@@ -276,5 +287,6 @@ __all__ = [
     "FILE_ATTRS",
     "CODE_FILE_ATTRS",
     "CODE_NODES",
+    "STATEMENT_NODES",
     "CLASS_DUNDERS",
 ]

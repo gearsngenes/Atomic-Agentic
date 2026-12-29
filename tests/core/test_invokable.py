@@ -1142,6 +1142,29 @@ class TestInvokeTemplate:
         assert result.invoker_id == invokable.full_name
         assert result.started_at <= result.ended_at
 
+    def test_a_wall_clock_stepped_back_never_ends_a_run_before_it_began(self, monkeypatch) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        import atomic_agentic.invokables.atomic_invokable as module
+
+        start = datetime(2026, 12, 29, 5, 0, 0, tzinfo=timezone.utc)
+        stamps = iter([start, start - timedelta(seconds=2), start, start - timedelta(seconds=2)])
+
+        class SteppedBackClock:
+            @staticmethod
+            def now(tz=None):
+                return next(stamps)
+
+        monkeypatch.setattr(module, "datetime", SteppedBackClock)
+        invokable = make_invokable()
+
+        sync_result = invokable.invoke({"x": 1})
+        async_result = asyncio.run(invokable.async_invoke({"x": 1}))
+
+        assert sync_result.ended_at == sync_result.started_at == start
+        assert async_result.ended_at == async_result.started_at == start
+        assert sync_result.elapsed_time == 0
+
     def test_async_filter_runs_once_and_hook_gets_filtered(self) -> None:
         invokable = _build(SpyInvokable)
 

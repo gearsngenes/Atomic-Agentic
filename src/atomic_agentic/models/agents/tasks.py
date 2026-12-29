@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from .script_models import ScriptAttempt
-from .statement_models import Statement
 from .context import ContextVariable
 from .records import AgentRecord, LLMRecord
 
 __all__ = [
     "AgentTask",
     "ToolAgentTask",
-    "ToolStatementTask",
     "PlanActTask",
     "ReActTask",
     "CodeActTask",
@@ -73,7 +71,7 @@ class AgentTask:
 
     generated_response : Any
         The record's produced-response equivalent — raw LLM text for
-        ``BasicAgent``, the executed return-tool value for ``ToolAgent``
+        ``BasicAgent``, the value the run produced for ``ToolAgent``
         and its subclasses. ``None`` until ``act`` sets it on the round
         that completes the task; read ``complete``.
 
@@ -147,62 +145,42 @@ class AgentTask:
 @dataclass(slots=True)
 class ToolAgentTask(AgentTask):
     """
-    Base task shape shared by every concrete ``ToolAgent`` family. Carries
-    only what is not tied to a grammar; the statement families add their
-    fields in ``ToolStatementTask``.
+    Base task shape shared by every concrete ``ToolAgent`` family.
 
     Fields
     ------
     regenerations_used : int
         Cumulative regeneration attempts consumed across every generation
         call this run -- irreducible; a rejected/regenerated draft leaves
-        no artifact anywhere else to derive this from (contrast
-        ``PlanActTask.tool_calls_used``, fully derivable from the statements).
+        no artifact anywhere else to derive this from.
+
+    attempts : list[ScriptAttempt]
+        Every statement or script run this invoke, failed ones included, in
+        run order; ``act`` appends. Becomes the owning record's ``attempts``
+        tuple verbatim at commit time.
 
     Result bindings and referenceable prior results live in ``task.context``
     (``task_result_i`` entries seeded by ``ToolAgent._seed_task``; run-local
     bindings written through ``Agent._write_context``), not on this task.
     """
     regenerations_used: int = 0
+    attempts: list[ScriptAttempt] = field(default_factory=list)
+
+    @property
+    def last_failure(self) -> ScriptAttempt | None:
+        """``attempts[-1]`` when it failed, else ``None``: "the last round failed".
+        It holds through an invalid-draft regeneration and ends when the next
+        attempt is appended."""
+        if self.attempts and self.attempts[-1].error is not None:
+            return self.attempts[-1]
+        return None
 
 
 @dataclass(slots=True)
-class ToolStatementTask(ToolAgentTask):
+class PlanActTask(ToolAgentTask):
     """
-    The statement family's task (``PlanActAgent``/``ReActAgent``): the
-    statements that ran or failed this run and the latest failed round.
-
-    Fields
-    ------
-    completed : list[Statement]
-        Every statement that ran to the end this run (status ``done``), in
-        commit order. Becomes the owning record's ``statements`` tuple
-        verbatim at commit time.
-
-    failed_statements : list[Statement]
-        Every statement that failed this run (status ``failed``), in the order
-        observed. A failed statement keeps the steps that ran and the failing
-        step's ``error``. A statement that never ran is held by the family
-        (``PlanActTask.pending``) and is never recorded.
-
-    round_failures : list[Statement]
-        The latest round's failed statements: set by the family's ``_commit``
-        and ``_recover`` on a failure, cleared by the family after an accepted
-        draft and kept through an invalid-draft regeneration. Non-empty means
-        "the last round failed" (a repair round for ``PlanActAgent``, a
-        redirected round for ``ReActAgent``).
-    """
-    completed: list[Statement] = field(default_factory=list)
-    failed_statements: list[Statement] = field(default_factory=list)
-    round_failures: list[Statement] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class PlanActTask(ToolStatementTask):
-    """
-    PlanActAgent-flavored task, a ``ToolStatementTask`` subclass. Adds the
-    scheduled ``pending`` batches, the repair counter and the calls-only
-    ``tool_calls_used``.
+    PlanActAgent-flavored task. Adds the statements of the accepted plan that
+    have not run yet and the repair counter.
 
     No __post_init__ -- matches AgentTask's own family-wide convention of
     zero constructor-time validation (an in-flight, internal-only object,
@@ -210,64 +188,43 @@ class PlanActTask(ToolStatementTask):
 
     Fields
     ------
-    pending : list[list[Statement]]
-        The scheduled batches of the accepted plan that have not run yet, in
-        run order (``pending[0]`` runs next). A failure clears it; a repair
-        plan refills it.
+    pending : list[str]
+        The source of each statement of the accepted plan that has not run
+        yet, in run order (``pending[0]`` runs next). A failure clears it; a
+        repair plan refills it.
 
     repair_rounds_used : int
         Framework-granted repair rounds so far this invoke; never counts the
         free initial plan. Checked against ``replanning_limit`` before another
         is granted.
     """
-    pending: list[list[Statement]] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
     repair_rounds_used: int = 0
-
-    @property
-    def tool_calls_used(self) -> int:
-        """
-        Tool calls spent this run, derived: ``calls_used`` over ``completed``
-        and ``failed_statements`` (steps of kind "tool" that ran or failed). A
-        plain assignment or the ``__result__`` assignment spends nothing; a failed call counts.
-        """
-        from ...utils.statements import calls_used
-        return calls_used([*self.completed, *self.failed_statements])
 
 
 @dataclass(slots=True)
-class ReActTask(ToolStatementTask):
+class ReActTask(ToolAgentTask):
     """
-    ReActAgent-flavored task: one Python statement generated, validated and
-    run per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
-    ``completed``/``failed_statements``/``round_failures`` are inherited from
-    ``ToolStatementTask``; only the field and property below are
-    ``ReActAgent``-specific.
+    ReActAgent-flavored task: one Python statement generated, vetted and run
+    per round -- the per-step sibling to ``PlanActTask``'s one-shot plan.
+    ``attempts`` and ``last_failure`` are inherited from ``ToolAgentTask``;
+    only the field below is ``ReActAgent``-specific.
     Result bindings live in ``task.context`` (written through
     ``Agent._write_context``).
 
     No fixed-size preallocated board and no observability-decay window --
-    every round renders the sources of ``completed`` (plus ``round_failures``)
-    as the steps block, and the bound values through the context block. No
-    ``__post_init__`` -- an in-flight, internal-only object, not a real
-    construction-time boundary.
+    every round renders the sources of the attempts that ran (plus the last
+    failure) as the steps block, and the bound values through the context
+    block. No ``__post_init__`` -- an in-flight, internal-only object, not a
+    real construction-time boundary.
 
     Fields
     ------
-    statement : Statement | None
-        The statement this round compiled (``parse_first_statement``).
-        ``think()`` sets it; ``act()`` runs it, files the result under
-        ``completed`` or ``failed_statements`` and clears it. ``None``
-        between rounds.
-
-    statements_used : int
-        Rounds spent, derived: ``len(completed) + len(failed_statements)``. A
-        statement that ran or failed costs one round; a regeneration is free.
+    statement : str
+        The accepted statement staged for ``act``; ``""`` when none is staged.
+        ``think`` sets it, ``act`` clears it.
     """
-    statement: Optional[Statement] = None
-
-    @property
-    def statements_used(self) -> int:
-        return len(self.completed) + len(self.failed_statements)
+    statement: str = ""
 
 
 @dataclass(slots=True)
@@ -281,11 +238,9 @@ class CodeActTask(ToolAgentTask):
         The accepted draft staged for ``act``; ``""`` when none is staged.
         ``think`` sets it, ``act`` clears it.
 
-    attempts : list[ScriptAttempt]
-        Every script run this invoke, failed ones included; ``act`` appends.
+    ``attempts`` is inherited from ``ToolAgentTask``.
     """
     script: str = ""
-    attempts: list[ScriptAttempt] = field(default_factory=list)
 
     @property
     def rewrites_used(self) -> int:

@@ -6,11 +6,11 @@ registry and level settings (a ``Sandbox`` on ``agent.sandbox``), the optional u
 ``instructions``, the one execution knob common to every grammar
 (``regeneration_limit``; each family owns its own budget), the
 lifecycle helper every family uses (``_reject_draft``), the
-sandbox rendering, and the context-native task frame. The statement family
-(``PlanActAgent``, ``ReActAgent``) has its own ancestor,
-``ToolStatementAgent``, which owns what is specific to Python-style
-statements: ``_commit``, ``_namespace`` and the statement fields of the
-result. There are no registered constants: a value the
+sandbox rendering, the record built from the task's attempts, and the
+context-native task frame. The statement family (``PlanActAgent``,
+``ReActAgent``) has its own ancestor, ``ToolStatementAgent``, which owns what
+is specific to Python-style statements: ``_run_statement``, ``_commit``, the
+shared steps block and ``failed_call_count`` (``CodeActAgent`` has its own ``_commit``). There are no registered constants: a value the
 model may reference lives in ``task.context`` (conversation variables, runtime
 and input-bound values, and the ``task_result_i`` entries ``_seed_task`` adds),
 shown in the runtime context block like any other variable.
@@ -24,8 +24,9 @@ family supplies only the two string hooks (``_render_steps``,
 genuinely differs.
 
 Failure policy and the draft loops stay in the subclasses: each family owns its
-budget (``tool_calls_limit`` on ``PlanActAgent``, ``statements_limit`` on
-``ReActAgent``), its ``_vet`` and its ``_recover``/``_conclude``.
+budget (``rewrite_limit`` on ``CodeActAgent``, ``statements_limit`` on the
+statement family, ``replanning_limit`` on ``PlanActAgent``) and the checks and recovery
+steps around it (``_vet``, ``_recover`` and ``_conclude`` where a family has them).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from typing import (
 from collections.abc import Iterable
 
 from .base import Agent
-from ..models.agents.records import AgentRecord
+from ..models.agents.records import AgentRecord, ToolAgentRecord
 from ..models.agents.context import WorkingVariable
 from ..models.agents.tasks import AgentTask, ToolAgentTask
 from ..exceptions import RegenerationBudgetError
@@ -57,9 +58,10 @@ from ..llm.base import LLMEngine
 from ..mcp import MCPClientHub
 from ..a2a import A2AClientHub
 from ..models.results.agents import ToolAgentResult
+from ..utils.agents import build_usage_report
+from ..utils.codeact import script_context_clashes, script_reserved_context_names
 from ..utils.core import best_effort_copy, find_non_data
 from ..utils.rendering import frame_content, render_context_entries, render_task_block
-from ..utils.script import script_context_clashes, script_reserved_context_names
 from .sandbox import Sandbox
 
 
@@ -91,10 +93,14 @@ class ToolAgent(Agent, ABC):
       the budget is spent).
     - ``_seed_task``: one read-only ``task_result_i`` context entry per
       visible prior turn (``render_turn`` labels the history with the same
-      names), then the context-name checks (no tool id, no reserved name).
+      names), then the context-name checks (no name the sandbox binds, no reserved name).
+    - ``_build_record_from_task``: the record (``_RECORD_CLS``) from the
+      task's ``attempts`` and ``regenerations_used``, plus whatever the
+      family's ``_extra_record_fields`` adds.
     - ``result_payload_from_task``: the base payload plus
-      ``regenerations_used``; each family fills ``usage_report`` (and the
-      statement family ``failed_call_count``) itself.
+      ``regenerations_used`` and ``usage_report``; each family fills only its
+      own counters (``failed_call_count``, ``rewrites_used``,
+      ``repair_rounds_used``).
     - The concrete ``_render_task_messages`` frame and the shared
       ``_render_system_message``: framed ``TOOL-CALLING INSTRUCTIONS``
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
@@ -102,9 +108,9 @@ class ToolAgent(Agent, ABC):
       tool list by ``Sandbox.render``), then the framed user instructions.
     - ``to_dict()`` diagnostics for the above.
 
-    What it does not own: any ``think``/``act`` body, any draft loop, or
-    record construction -- every concrete family owns those itself
-    (``ToolStatementAgent`` shares them between PlanAct and ReAct).
+    What it does not own: any ``think``/``act`` body or any draft loop --
+    every concrete family owns those itself (``ToolStatementAgent`` shares
+    its run-and-commit step between PlanAct and ReAct).
 
     Round contract (what each hook does):
 
@@ -112,7 +118,8 @@ class ToolAgent(Agent, ABC):
       regeneration retries; ends with the staged statements or script; no
       tool effects.
     - ``act``: run the staged statements through the statement core, commit
-      them (``ToolStatementAgent._commit``), then recover (``_recover``) or conclude
+      them (``ToolStatementAgent._commit``; CodeAct commits through its own
+      ``_commit``), then recover (``_recover``) or conclude
       (``_conclude``), which sets ``task.generated_response`` and
       ``task.complete`` on a ``__result__`` assignment.
     - Every assignment target (except ``__result__``, the answer) is written
@@ -135,6 +142,8 @@ class ToolAgent(Agent, ABC):
     #: surfaces as an ``AttributeError`` when the sandbox is built.
     _IS_CODEACT: ClassVar[bool]
     result_cls: ClassVar[type[ToolAgentResult]] = ToolAgentResult
+    #: The record class ``_build_record_from_task`` builds; a family sets its own.
+    _RECORD_CLS: ClassVar[type[ToolAgentRecord]] = ToolAgentRecord
 
     def __init__(
         self,
@@ -189,8 +198,8 @@ class ToolAgent(Agent, ABC):
             never ``None``. Defaults to ``5``.
         trace_tool_calls : bool
             Whether the registered-tool calls are recorded for the result's
-            ``usage_report`` (``None`` when ``False``; CodeAct also stops
-            recording them). Budgets do not read it. Defaults to ``True``.
+            ``usage_report`` (``None`` when ``False``; no family records them
+            then). Budgets do not read it. Defaults to ``True``.
         """
         # Set before super().__init__(): _extra_parameter_sources reads it there.
         self._instructions: Optional[AtomicInvokable] = (
@@ -496,8 +505,8 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context`` as ``readonly`` entries, so
            ``record`` never writes them back. The RUNTIME CONTEXT block does not
            list them (``_render_task_block``); the history labels them.
-        3. RULE: no context name is also a registered tool id, and none is a
-           framework name, a Python builtin or a ``_SUB_`` name. Either raises
+        3. RULE: no context name is also a tool id, a defined class or an
+           import-bound name of the sandbox, and none is a framework name or a Python builtin. Either raises
            ``ValueError`` before any model call.
         """
         for i, turn in enumerate(task.turns):
@@ -514,7 +523,7 @@ class ToolAgent(Agent, ABC):
         if clashes:
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {clashes!r} are also registered tool ids. "
+                f"unusable in a script: {clashes!r} are also a tool id, a defined class or an import in the sandbox. "
                 "Rename or forget the variable, or rename the tool with to_tool."
             )
         reserved = script_reserved_context_names(task.context)
@@ -522,14 +531,31 @@ class ToolAgent(Agent, ABC):
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {reserved!r} are reserved (a framework name, "
-                "a Python builtin or a `_SUB_` name). Rename or forget the "
+                "or a Python builtin). Rename or forget the "
                 "variable."
             )
 
+    def _extra_record_fields(self, task: ToolAgentTask) -> dict[str, Any]:
+        """Fields a family adds to its record; none by default."""
+        return {}
+
+    def _build_record_from_task(self, task: ToolAgentTask) -> ToolAgentRecord:
+        """Assemble the completed record (``_RECORD_CLS``) from a finished task."""
+        return self._RECORD_CLS(
+            **self._record_base_fields(task),
+            attempts=tuple(task.attempts),
+            regenerations_used=task.regenerations_used,
+            **self._extra_record_fields(task),
+        )
+
     def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
-        """Base payload plus ``regenerations_used``."""
+        """Base payload plus ``regenerations_used`` and ``usage_report`` (over
+        every attempt's traced calls; ``None`` when ``trace_tool_calls`` is off)."""
         payload = super().result_payload_from_task(task, result)
-        payload.update(regenerations_used=task.regenerations_used)
+        report = None
+        if self._trace_tool_calls:
+            report = build_usage_report(step for attempt in task.attempts for step in attempt.calls)
+        payload.update(regenerations_used=task.regenerations_used, usage_report=report)
         return payload
 
     @abstractmethod
@@ -546,7 +572,7 @@ class ToolAgent(Agent, ABC):
 
     @abstractmethod
     def act(self, task: AgentTask) -> AgentTask:
-        """Effects: dispatch tools, bind results into ``task.context`` via
+        """Effects: run what ``think`` staged, bind results into ``task.context`` via
         ``Agent._write_context(task, {...}, create=True)``, and set
         ``task.generated_response`` and ``task.complete``. Hard-abstract --
         each family's dispatch shape genuinely differs."""

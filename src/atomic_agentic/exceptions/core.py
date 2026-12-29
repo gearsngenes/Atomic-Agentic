@@ -29,7 +29,8 @@ class RegenerationBudgetError(LLMCallBudgetError):
 
 
 class ReplanningBudgetError(LLMCallBudgetError):
-    """PlanActAgent's ``replanning_limit`` was spent."""
+    """PlanActAgent spent a budget: ``replanning_limit`` (repair rounds) or ``statements_limit``
+    (statements); ``limit`` is the one that ran out."""
 
 
 class RewriteBudgetError(LLMCallBudgetError):

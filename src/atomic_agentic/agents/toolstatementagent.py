@@ -3,33 +3,38 @@ ToolStatementAgent: the statement family's shared ancestor.
 
 ``PlanActAgent`` and ``ReActAgent`` both have the model write Python-style
 statements that run against the sandbox. This class owns what is specific to
-that grammar and nothing else: ``_commit`` (file executed statements, bind
-their targets), ``_namespace`` (the context's current values, the snapshot a
-statement runs against), and the statement fields of the result
-(``usage_report``, ``failed_call_count``). Everything generic (the sandbox, the
-instructions, the context-name checks, ``_reject_draft``, the task frame) stays
-on ``ToolAgent``.
+that family and nothing else: ``statements_limit`` (the statements budget),
+``_run_statement`` (run one vetted statement through ``Sandbox.run``, file its
+attempt and commit what it left behind), ``_commit`` (what a run left in its
+namespace, written back to the task context), the shared steps block
+(``_render_steps``, headed by each family's two heading class attributes) and
+``failed_call_count`` in the result. Everything generic (the sandbox, the
+instructions, the context-name checks, ``_reject_draft``, the task frame, the
+record and ``usage_report``) stays on ``ToolAgent``.
 
-The draft loops, the budgets (``tool_calls_limit``, ``statements_limit``) and
-each family's ``_vet``/``_recover``/``_conclude`` stay in the concrete
-families. The class adds no constructor parameters and no class variables, and
-it inherits the abstract hooks, so it cannot be instantiated itself.
+Every statement run files one ``ScriptAttempt`` on ``task.attempts``, failed
+ones included; the record keeps them as ``attempts``. The draft loops, the
+other budgets and each family's ``_vet``/``_recover``/``_conclude`` stay in the
+concrete families. The class adds no constructor parameters; its only class
+attribute with a value is the ``_statements_limit`` default, and it inherits
+the abstract hooks, so it cannot be instantiated itself.
 """
 
 from __future__ import annotations
 
 from abc import ABC
-from collections.abc import Sequence
+from collections.abc import Mapping
 from typing import Any, ClassVar, Optional
 
 from .toolagent import ToolAgent
 from ..constants.agents import SCRIPT_RESULT_NAME
+from ..constants.prompts import NOTHING_COMPLETED
 from ..models.agents.records import ToolStatementAgentRecord
-from ..models.agents.statement_models import Statement
-from ..models.agents.tasks import ToolStatementTask
+from ..models.agents.script_models import ScriptAttempt
+from ..models.agents.tasks import ToolAgentTask
 from ..models.results.agents import ToolStatementAgentResult
-from ..utils.agents import build_usage_report
-from ..utils.statements import check_statements
+from ..utils.agents import render_attempt_failure
+from ..utils.core import best_effort_copy
 
 
 class ToolStatementAgent(ToolAgent, ABC):
@@ -38,92 +43,109 @@ class ToolStatementAgent(ToolAgent, ABC):
     work is Python-style statements run against the sandbox. See the module
     docstring for what it owns.
 
-    - ``_namespace`` and ``_commit``: what a statement runs against, and how
-      its outcome is filed (``task.completed``/``failed_statements``) and bound
-      into ``task.context``.
-    - ``_issues``: the shared vet check (names, bindings, readonly, budget).
-    - ``_build_record_from_task``: the statement record (``_RECORD_CLS``, with
-      ``_extra_record_fields`` for a family's own fields).
-    - ``result_payload_from_task``: ``usage_report`` and ``failed_call_count``
-      on top of ``ToolAgent``'s payload.
+    - ``statements_limit``: statements one invoke may spend (``None`` or an int
+      >= 1, mutable); it counts ``task.attempts``. ``None`` until a family sets it.
+    - ``_run_statement`` and ``_commit``: run one statement against the context's
+      values, and bind what it leaves behind into ``task.context``.
+    - ``_render_steps``: the completed statements and the last failure, under
+      the family's ``_COMPLETED_HEADING`` and ``_FAILED_HEADING``.
+    - ``result_payload_from_task``: ``failed_call_count`` on top of
+      ``ToolAgent``'s payload.
     """
 
     _IS_CODEACT = False
-    _RECORD_CLS: type[ToolStatementAgentRecord] = ToolStatementAgentRecord
+    _RECORD_CLS = ToolStatementAgentRecord
+    #: Headings of the steps block; each family sets both from ``constants/prompts.py``.
+    _COMPLETED_HEADING: ClassVar[str]
+    _FAILED_HEADING: ClassVar[str]
     result_cls: ClassVar[type[ToolStatementAgentResult]] = ToolStatementAgentResult
+    _statements_limit: Optional[int] = None
 
-    def _extra_record_fields(self, task: ToolStatementTask) -> dict[str, Any]:
-        """Fields a family adds to its record; none by default."""
-        return {}
+    @property
+    def statements_limit(self) -> Optional[int]:
+        """Statements one invoke may spend: a statement that ran or failed costs
+        one, a regeneration is free. ``None`` is unbounded (no forced return,
+        no exhaustion check). Mutable."""
+        return self._statements_limit
 
-    def _build_record_from_task(self, task: ToolStatementTask) -> ToolStatementAgentRecord:
-        """Assemble the completed statement record from a finished task."""
-        return self._RECORD_CLS(
-            **self._record_base_fields(task),
-            statements=tuple(task.completed),
-            failed_statements=tuple(task.failed_statements),
-            regenerations_used=task.regenerations_used,
-            **self._extra_record_fields(task),
-        )
-
-    @staticmethod
-    def _namespace(task: ToolStatementTask) -> dict[str, Any]:
-        """The context's current values, the snapshot a statement runs against."""
-        return {name: variable.value for name, variable in task.context.items()}
-
-    def _commit(self, task: ToolStatementTask, results: Sequence[Statement]) -> list[Statement]:
-        """
-        File the executed statements, bind their targets, return the failed ones.
-
-        A failed statement joins ``failed_statements``; a done one joins
-        ``completed`` and, when it has a target, is collected for one
-        ``_write_context`` that binds every success even when others failed. A
-        bare call has no target, so its value is discarded. A value that is not
-        data binds like any other (every agent's task context holds ``WorkingVariable``s); it is
-        simply not saved to the conversation. A ``__result__``
-        assignment is the answer, not a variable: it is filed with ``completed`` but never
-        bound into the context.
-        """
-        failed: list[Statement] = []
-        bound: dict[str, Any] = {}
-        for statement in results:
-            if statement.status == "failed":
-                failed.append(statement)
-                task.failed_statements.append(statement)  # STATE
-                continue
-            task.completed.append(statement)  # STATE
-            if statement.target is not None and statement.target != SCRIPT_RESULT_NAME:
-                bound[statement.target] = statement.value
-        # STATE: one write binds every success, even when others failed
-        self._write_context(task, bound, create=True)
-        return failed
-
-    def _issues(
-        self,
-        statements: Sequence[Statement],
-        task: ToolStatementTask,
-        remaining_budget: Optional[int] = None,
-    ) -> str | None:
-        """The numbered issues that reject ``statements`` (unknown names, bad
-        bindings, readonly writes, and an over-budget plan when
-        ``remaining_budget`` is given), or ``None`` when they are clean."""
-        readonly = frozenset(name for name, variable in task.context.items() if variable.readonly)
-        issues = check_statements(
-            statements, self._sandbox, frozenset(task.context), readonly, remaining_budget,
-        )
-        return "\n".join(f"{i + 1}. {m}" for i, m in enumerate(issues)) if issues else None
-
-    def result_payload_from_task(self, task: ToolStatementTask, result: Any) -> dict[str, Any]:
-        """``ToolAgent`` payload plus ``usage_report`` (``None`` when
-        ``trace_tool_calls`` is off) and ``failed_call_count``."""
-        payload = super().result_payload_from_task(task, result)
-        report = None
-        if self._trace_tool_calls:
-            report = build_usage_report(
-                step for statement in (*task.completed, *task.failed_statements) for step in statement.steps
+    @statements_limit.setter
+    def statements_limit(self, value: Optional[int]) -> None:
+        if value is not None and type(value) is not int:
+            raise TypeError(
+                f"{type(self).__name__}.{self.name}: statements_limit must be "
+                f"None or an int; got {value!r}."
             )
+        if value is not None and value < 1:
+            raise ValueError(
+                f"{type(self).__name__}.{self.name}: statements_limit must be "
+                f">= 1; got {value!r}."
+            )
+        self._statements_limit = value
+
+    def to_dict(self) -> dict[str, Any]:
+        """Extends ``ToolAgent.to_dict()`` with ``statements_limit``."""
+        d = super().to_dict()
+        d["statements_limit"] = self._statements_limit
+        return d
+
+    def _render_steps(self, task: ToolAgentTask) -> str:
+        """
+        No attempts: ``""``. Otherwise ``_COMPLETED_HEADING`` and the sources of
+        the attempts that ran (``NOTHING_COMPLETED`` when none), then, when
+        ``task.last_failure`` is set, ``_FAILED_HEADING`` and its failure note.
+        Values are in the runtime-context block, not here.
+        """
+        if not task.attempts:
+            return ""
+        ran = "\n".join(attempt.source for attempt in task.attempts if attempt.error is None)
+        steps = f"{self._COMPLETED_HEADING}\n{ran or NOTHING_COMPLETED}"
+        failure = task.last_failure
+        if failure is not None:
+            steps += f"\n\n{self._FAILED_HEADING}\n{render_attempt_failure(failure)}"
+        return steps
+
+    def _run_statement(
+        self, task: ToolAgentTask, source: str,
+    ) -> tuple[ScriptAttempt, dict[str, Any]]:
+        """
+        Run one vetted statement and commit what it left behind.
+
+        1. ``Sandbox.run`` it against the context's values (no printed output
+           kept): each readonly variable's value as a ``best_effort_copy`` (one
+           memo; an in-place change to it is discarded), each writable variable's
+           value as is.
+        2. File the attempt on ``task.attempts``.
+        3. ``_commit`` the namespace to the context.
+        4. Return ``(attempt, namespace)``.
+        """
+        memo: dict[int, Any] = {}
+        namespace, attempt = self._sandbox.run(
+            source,
+            {
+                name: best_effort_copy(name, variable.value, memo) if variable.readonly else variable.value
+                for name, variable in task.context.items()
+            },
+            stdout_limit=0, trace=self._trace_tool_calls,
+        )
+        task.attempts.append(attempt)  # STATE
+        self._commit(task, namespace)
+        return attempt, namespace
+
+    def _commit(self, task: ToolAgentTask, namespace: Mapping[str, Any]) -> None:
+        """
+        Write every name the run returned except ``__result__`` to ``task.context``
+        (``_write_context`` with ``create=True``): an existing writable variable is
+        replaced, a readonly one skipped, a new name created. A value that is not
+        data (a callable alias, say) binds like any other; the end-of-task save
+        leaves it out.
+        """
+        bound = {name: value for name, value in namespace.items() if name != SCRIPT_RESULT_NAME}
+        self._write_context(task, bound, create=True)  # STATE
+
+    def result_payload_from_task(self, task: ToolAgentTask, result: Any) -> dict[str, Any]:
+        """``ToolAgent`` payload plus ``failed_call_count`` (attempts with an error)."""
+        payload = super().result_payload_from_task(task, result)
         payload.update(
-            usage_report=report,
-            failed_call_count=len(task.failed_statements),
+            failed_call_count=sum(attempt.error is not None for attempt in task.attempts),
         )
         return payload

@@ -38,8 +38,9 @@ class          A class you write in Python (``LateFees``) and give the sandbox w
                and uses its methods in one script.
 imports        Date arithmetic with the standard library. ``sandbox.add_import`` hands
                the script ``date`` and ``timedelta`` without an import statement, and
-               ``sandbox.allow`` opens the methods and attributes of the values they
-               produce. Prints the sandbox's text, which lists what is imported.
+               importing a class also opens its public methods and attributes, on the
+               class and on the values it produces. Prints the sandbox's text, which
+               lists what is imported.
 retain         ``instance_level="retain"``: one invoke has the script write a class
                and save an instance of it; the class then becomes a defined class
                (the printed sandbox lists it) and a second invoke uses the instance's
@@ -91,6 +92,7 @@ def story() -> None:
         llm_engine=llm_engine,
         sandbox=[outliner, writer, reviewer],
         record_enabled=True,
+        context_map=["outline", "latest_review", "latest_draft"],  # only mapped names are saved after the call
         rewrite_limit=1,
         timeout=600,
         pre_invoke=lambda story_idea: f"Write a story based on the following idea: {story_idea!r}",
@@ -189,9 +191,7 @@ def defined_class() -> None:
 # ---------------------------------------------------------------------- #
 def imports() -> None:
     sandbox = Sandbox([list_loans], is_codeact=True)
-    sandbox.add_import("from datetime import date, timedelta")
-    sandbox.allow(date)  # a date's methods and attributes
-    sandbox.allow(timedelta)
+    sandbox.add_import("from datetime import date, timedelta")  # also opens their methods and attributes
     agent = CodeActAgent(
         name="Library_Calendar",
         description="Answers calendar questions about the library's overdue loans.",
@@ -219,6 +219,7 @@ def retained() -> None:
         description="Keeps a small tally object between turns.",
         llm_engine=llm_engine,
         sandbox=sandbox,
+        context_map=["tally"],  # only mapped names are saved, so the second invoke can see tally
         rewrite_limit=2,
     )
 
@@ -240,4 +241,4 @@ CASES = {
 }
 
 if __name__ == "__main__":
-    run_cases(CASES, "story")
+    run_cases(CASES, "imports")

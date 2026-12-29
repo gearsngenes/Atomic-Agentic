@@ -283,15 +283,8 @@ def _names_text(owner: type | None, names: Iterable[str]) -> str:
 
 
 def _render_imports(sandbox: Sandbox) -> str:
-    """The statements that make the registered imports: ``import`` lines, then one ``from`` line per exact module."""
-    plain = sorted(clause.statement for clause in sandbox.imports if clause.target is None)
-    grouped: dict[str, list[str]] = {}
-    for clause in sandbox.imports:
-        if clause.target is not None:
-            grouped.setdefault(clause.module, []).append(
-                clause.target + (f" as {clause.alias}" if clause.alias else "")
-            )
-    return "\n".join(plain + [f"from {module} import {', '.join(sorted(names))}" for module, names in sorted(grouped.items())])
+    """The registered import statements, sorted, one per clause (``clause.statement``)."""
+    return "\n".join(sorted(clause.statement for clause in sandbox.imports))
 
 
 def render_sandbox(

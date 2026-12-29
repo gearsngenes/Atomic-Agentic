@@ -4,18 +4,27 @@ from __future__ import annotations
 
 import ast
 import io
+import math
 
 import pytest
 
 from atomic_agentic.agents.sandbox import Sandbox
+from atomic_agentic.constants.agents import ATTR_ALIAS, SCRIPT_RESULT_NAME
 from atomic_agentic.constants.sandbox import CODE_NODES
 from atomic_agentic.models.agents.script_models import ScriptAttempt
+from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.utils.codeact import (
+    _importable_kind,
+    _registered_import,
     check_script,
+    check_script_tool_name,
     class_attribute_names,
     class_source_text,
     gate_script,
     render_script_failure,
+    resolve_import,
+    script_context_clashes,
+    script_reserved_context_names,
     type_attribute_names,
 )
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
@@ -283,6 +292,53 @@ class TestVetAccepts:
         assert vet("__result__ = add(basket, 1)", tools=["add"], context=["basket"])
 
 
+class TestModuleScopeBinds:
+    def check(self, source: str) -> list[str]:
+        box = Sandbox(is_codeact=True)
+        box.define(Stock)
+        box.add_import("import math")
+        return check_script(source, box, tool_names=["add"], context_names=())[1]
+
+    @pytest.mark.parametrize(
+        ("source", "name", "reason"),
+        [
+            ("len = 1", "len", "a builtin"),
+            ("add = 1", "add", "a registered tool"),
+            ("Stock = 1", "Stock", "a defined class"),
+            ("math = 1", "math", "an imported name"),
+            ("def add():\n    pass", "add", "a registered tool"),
+            ("async def len():\n    pass", "len", "a builtin"),
+            ("class len:\n    pass", "len", "a builtin"),
+            ("for len in [1]:\n    pass", "len", "a builtin"),
+            ("if 1:\n    with open as len:\n        pass", "len", "a builtin"),
+            ("x = (len := 1)", "len", "a builtin"),
+            ("x = [(len := i) for i in [1]]", "len", "a builtin"),
+            ("try:\n    pass\nexcept Exception as len:\n    pass", "len", "a builtin"),
+            ("match 1:\n    case len:\n        pass", "len", "a builtin"),
+            ("match [1]:\n    case [*len]:\n        pass", "len", "a builtin"),
+        ],
+    )
+    def test_a_module_level_bind_of_a_sandbox_owned_name_is_refused(self, source: str, name: str, reason: str) -> None:
+        assert any(f"cannot assign to {name!r}: it is {reason}." in issue for issue in self.check(source))
+
+    def test_the_message_carries_the_line(self) -> None:
+        assert self.check("x = 1\nlen = 2") == ["line 2: cannot assign to 'len': it is a builtin."]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def f(len, add):\n    return len\n__result__ = f(1, 2)",
+            "def f():\n    len = 1\n    return len\n__result__ = f()",
+            "__result__ = [id for id in [1, 2]]",
+            "class A:\n    def max(self):\n        return 1\n__result__ = A().max()",
+            "f = lambda len: len\n__result__ = f(1)",
+            "__result__ = 1",
+        ],
+    )
+    def test_local_shadows_and_the_result_name_are_allowed(self, source: str) -> None:
+        assert self.check(source) == []
+
+
 class TestRewrite:
     def test_every_attribute_goes_through_the_gate(self) -> None:
         source = "class A:\n    pass\na = A()\na.x = 1\na.x += 1\ny = a.x\ndel a.x"
@@ -406,3 +462,123 @@ class TestTypeAttributeNames:
             name: str
 
         assert {"name", "model_dump"} <= type_attribute_names(Item)
+
+
+class TestImportResolution:
+    @pytest.mark.parametrize(
+        ("obj", "kind"),
+        [(math, "module"), (Sandbox, "class"), (math.sqrt, "callable"), (math.pi, "constant"), ("s", "constant"),
+         (None, "constant"), ([1], None), ({}, None), (object(), None)],
+    )
+    def test_importable_kind(self, obj, kind) -> None:
+        assert _importable_kind(obj) == kind
+
+    def test_a_module_clause_resolves_to_its_public_bucket(self) -> None:
+        resolved = resolve_import(ImportClause("math"))
+
+        assert resolved.values["sqrt"] is math.sqrt and resolved.values["pi"] == math.pi
+        assert not any(name.startswith("_") for name in resolved.values)
+        assert resolve_import(ImportClause("os")).values.get("path") is None  # a module is not a member
+
+    def test_a_bucket_leaves_out_builtin_classes_and_other_instances(self) -> None:
+        values = resolve_import(ImportClause("collections")).values
+
+        assert values["Counter"].__name__ == "Counter" and "abc" not in values
+
+    def test_a_from_clause_binds_each_name_by_its_alias(self) -> None:
+        resolved = resolve_import(ImportClause("math", names=(("sqrt", "root"), "pi")))
+
+        assert resolved.values == {"root": math.sqrt, "pi": math.pi}
+
+    def test_a_from_clause_refuses_a_module_with_the_fix_and_an_instance(self) -> None:
+        with pytest.raises(ValueError, match="write 'import os.path as p'"):
+            resolve_import(ImportClause("os", names=(("path", "p"),)))
+        with pytest.raises(ValueError, match="only functions, classes"):
+            resolve_import(ImportClause("sys", names=("path",)))
+        with pytest.raises(ValueError, match="has no name 'nope'"):
+            resolve_import(ImportClause("math", names=("nope",)))
+
+    def test_a_from_clause_falls_back_to_a_submodule_which_is_then_refused_as_a_module(self) -> None:
+        with pytest.raises(ValueError, match="import xml.dom as dom"):
+            resolve_import(ImportClause("xml", names=(("dom", "dom"),)))
+
+    def test_resolving_leaves_the_declaration_unresolved(self) -> None:
+        clause = ImportClause("math")
+
+        resolve_import(clause)
+
+        assert clause.values is None
+
+    def test_a_missing_module_raises_import_error(self) -> None:
+        with pytest.raises(ImportError):
+            resolve_import(ImportClause("no_such_module_anywhere"))
+
+
+class TestRegisteredImport:
+    @staticmethod
+    def _registered(text: str, *registered: str) -> bool:
+        box = Sandbox(is_codeact=True)
+        box.add_import(list(registered))
+        return _registered_import(ast.parse(text).body[0], box)
+
+    def test_an_import_matches_by_alias_exactly_as_written(self) -> None:
+        assert self._registered("import math", "import math")
+        assert self._registered("import math as m", "import math as m")
+        assert not self._registered("import math as m", "import math")
+        assert not self._registered("import math", "import math as m")
+
+    def test_a_from_import_matches_by_target_and_alias_whatever_the_grouping(self) -> None:
+        registered = ("from datetime import date, timedelta as td",)
+
+        assert self._registered("from datetime import date", *registered)
+        assert self._registered("from datetime import timedelta as td, date", *registered)
+        assert not self._registered("from datetime import timedelta", *registered)
+        assert not self._registered("from datetime import date as d", *registered)
+
+    def test_one_clause_may_come_from_several_statements(self) -> None:
+        box_text = ("import math", "from datetime import date")
+
+        assert self._registered("import math", *box_text) and self._registered("from datetime import date", *box_text)
+
+    @pytest.mark.parametrize("text", ["import os.path", "from math import *", "from . import x", "x = 1"])
+    def test_a_dotted_star_relative_or_non_import_statement_is_not_registered(self, text: str) -> None:
+        assert not self._registered(text, "import math")
+
+
+class TestToolNameAndContextChecks:
+    def test_registrable_name_passes(self) -> None:
+        check_script_tool_name("add")
+
+    @pytest.mark.parametrize("name", [ATTR_ALIAS, SCRIPT_RESULT_NAME, "__builtins__"])
+    def test_framework_names_are_rejected_as_tool_names(self, name: str) -> None:
+        with pytest.raises(ValueError, match="reserved for the framework"):
+            check_script_tool_name(name)
+
+    @pytest.mark.parametrize("name", ["len", "open", "input", "ValueError", "__import__"])
+    def test_real_builtins_are_rejected_as_tool_names(self, name: str) -> None:
+        with pytest.raises(ValueError, match="real Python builtin"):
+            check_script_tool_name(name)
+
+    @pytest.mark.parametrize("name", ["state", "_x", "_tmp", "__x__", "__random_name__", "_SUB_x", "py_builtin"])
+    def test_other_names_pass(self, name: str) -> None:
+        check_script_tool_name(name)
+
+    def test_context_clashes_name_tool_ids_defined_classes_and_imports(self) -> None:
+        def add(x: int, y: int) -> int:
+            """Adds."""
+            return x + y
+
+        class _Defined:
+            """A class the sandbox defines."""
+
+        box = Sandbox([add], is_codeact=True)
+        box.define(_Defined)
+        box.add_import("import math\nfrom datetime import date as day")
+
+        assert script_context_clashes(["class", "add", "_Defined", "math", "day", "date", "ok"], box) == [
+            "_Defined", "add", "day", "math",
+        ]
+
+    def test_reserved_context_names_cover_framework_and_builtin_names(self) -> None:
+        names = ["ok", "_x", "attr_call", "__attr__", "len", "id", "_SUB_0", "__x__", "task_result_1"]
+        assert script_reserved_context_names(names) == ["__attr__", "id", "len"]

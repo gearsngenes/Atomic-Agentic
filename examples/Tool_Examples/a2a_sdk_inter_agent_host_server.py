@@ -47,7 +47,6 @@ def main() -> None:
         description="A planner that orchestrates remote trivia and math agents through A2AProxyTool proxies.",
         llm_engine=llm,
         record_enabled=False,
-        tool_calls_limit=16,
     )
 
     trivia_hub = A2AClientHub(TRIVIA_URL, TRANSPORT_JSON_RPC, persistent=False)

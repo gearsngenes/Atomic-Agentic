@@ -123,7 +123,7 @@ class TestSurface:
         assert snapshot["rewrite_limit"] == 2 and snapshot["timeout"] is None
         assert snapshot["stdout_hint_limit"] is None and snapshot["trace_tool_calls"] is False
 
-    @pytest.mark.parametrize("name", ["price_of", "len", "__name__", "_SUB_1"])
+    @pytest.mark.parametrize("name", ["price_of", "len", "__name__"])
     def test_an_unusable_context_name_raises_before_any_model_call(self, name: str) -> None:
         agent = make("__result__ = 1", context_map={"prompt": name})
 
@@ -210,6 +210,29 @@ class TestAct:
 
     def test_an_unset_result_is_none(self) -> None:
         assert make("x = 1").invoke({"prompt": "go"}).result is None
+
+    def test_a_script_that_mutates_a_variable_and_fails_leaves_the_context_unchanged(self) -> None:
+        agent = make("items.append(2)\nraise ValueError('boom')", "__result__ = items", context_map=["items"], rewrite_limit=1)
+        remember(agent, ContextVariable(name="items", value=[1]))
+
+        result = agent.invoke({"prompt": "go"})
+
+        assert result.result == [1] and result.rewrites_used == 1
+
+    def test_a_failed_attempt_returns_its_variables_and_the_next_one_starts_clean(self) -> None:
+        agent = make("x = 1\nraise ValueError('boom')", "__result__ = 2", rewrite_limit=1)
+        returned: list[dict[str, Any]] = []
+        original = agent.sandbox.run
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            namespace, attempt = original(*args, **kwargs)
+            returned.append(namespace)
+            return namespace, attempt
+
+        agent.sandbox.run = spy  # type: ignore[method-assign]
+        agent.invoke({"prompt": "go"})
+
+        assert returned[0] == {"x": 1} and returned[1] == {"__result__": 2}
 
     @pytest.mark.parametrize("mode", MODES)
     def test_a_rewrite_sees_the_failure_and_succeeds(self, mode: str) -> None:
@@ -326,8 +349,8 @@ class TestContext:
         assert agent.invoke({"prompt": "go"}).result == ["coffee"]
 
     def test_sandbox_names_and_non_data_are_not_written(self) -> None:
-        names = ("len", "price_of", "gen", "helper", "kept")
-        script = "len = 1\nprice_of = 2\ngen = (i for i in [1])\ndef helper():\n    pass\nx: int = 1\nkept = 3"
+        names = ("gen", "helper", "kept")
+        script = "gen = (i for i in [1])\ndef helper():\n    pass\nx: int = 1\nkept = 3"
         agent = make(script)
         task = agent.create_task({"prompt": "go"})
         task = agent.pre_process(agent.summarize(task))
@@ -336,6 +359,30 @@ class TestContext:
 
         assert [n for n in names if n in task.context] == ["kept"]
         assert "x" in task.context
+
+    def test_a_script_that_binds_a_sandbox_name_is_refused_at_vet_and_nothing_is_written(self) -> None:
+        agent = make("len = 1\nprice_of = 2\nkept = 3", "kept = 3\n__result__ = kept", rewrite_limit=1)
+
+        assert agent.invoke({"prompt": "go"}).result == 3
+
+        refusal = agent.llm_engine.sent[1][-1]["content"]
+        assert "line 1: cannot assign to 'len': it is a builtin." in refusal
+        assert "line 2: cannot assign to 'price_of': it is a registered tool." in refusal
+
+    def test_script_functions_classes_and_imports_are_not_written(self) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("import math")
+        agent = make(
+            "def helper():\n    return 1\nclass K:\n    pass\nkept = math.sqrt(4)\n__result__ = helper()",
+            tools=box, context_map=["kept", "helper", "K", "math"],
+        )
+        task = agent.create_task({"prompt": "go"})
+        task = agent.pre_process(agent.summarize(task))
+
+        agent.act(agent.think(task))
+
+        assert [n for n in ("helper", "K", "math", "kept") if n in task.context] == ["kept"]
+        assert task.generated_response == 1
 
     def test_instances_of_script_classes_are_written(self) -> None:
         agent = make(
@@ -509,3 +556,33 @@ class A:
         assert run(agent, "sync").regenerations_used == 1
         assert "defining '__del__' in a class" in agent.llm_engine.sent[1][-1]["content"]
 
+
+class TestImports:
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_registered_import_gives_a_facade_and_trusted_classes_with_no_allow(self, mode: str) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("import math\nfrom datetime import datetime, timedelta")
+        script = (
+            "when = datetime(2026, 1, 31) + timedelta(days=1)\n"
+            "__result__ = (math.sqrt(16), when.isoformat(), timedelta(hours=1).total_seconds())"
+        )
+
+        result = run(make(script, tools=box), mode)
+
+        assert result.result == (4.0, "2026-02-01T00:00:00", 3600.0) and result.rewrites_used == 0
+
+    def test_a_name_outside_a_modules_bucket_is_explained_as_feedback(self) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("import random")
+        agent = make("x = random._os", "__result__ = random.choice([2])", tools=box)
+
+        assert run(agent, "sync").regenerations_used == 1
+        assert "attribute '_os'" in agent.llm_engine.sent[1][-1]["content"]
+
+    def test_the_written_import_of_a_registered_name_is_dropped_and_another_is_explained(self) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("from math import floor")
+        agent = make("from math import floor\nimport os\n__result__ = floor(2.5)", "from math import floor\n__result__ = floor(2.5)", tools=box)
+
+        assert run(agent, "sync").result == 2
+        assert "Already imported: floor" in agent.llm_engine.sent[1][-1]["content"]

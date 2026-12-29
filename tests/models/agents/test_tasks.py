@@ -2,28 +2,16 @@ from __future__ import annotations
 
 import pytest
 
-from atomic_agentic.models.agents.statement_models import Statement, Step
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.agents.tasks import (
     AgentTask,
     ToolAgentTask,
-    ToolStatementTask,
     PlanActTask,
     ReActTask,
     ScratchpadTask,
     ThinkingTask,
 )
 from atomic_agentic.models.agents.context import ContextVariable
-
-
-def _statement(target: str | None = "x", *steps: Step, status: str = "ran") -> Statement:
-    """A one-step statement: a tool step by default, ``status`` applied to every step."""
-    from dataclasses import replace
-
-    steps = steps or (Step(kind="tool", tool="add"),)
-    return Statement(
-        ordinal=0, source="", target=target,
-        steps=tuple(replace(step, status=status) for step in steps),
-    )
 
 
 class TestAgentTask:
@@ -96,190 +84,127 @@ class TestToolAgentTask:
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
         assert task.regenerations_used == 0
+        assert task.attempts == []
+        assert task.last_failure is None
 
     def test_family_counters_are_not_on_the_base(self) -> None:
-        # repair_rounds_used lives on PlanActTask, tool_calls_used on PlanActTask,
-        # statements_used on ReActTask.
+        # repair_rounds_used and pending live on PlanActTask, rewrites_used on
+        # CodeActTask.
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
         assert not hasattr(task, "repair_rounds_used")
+        assert not hasattr(task, "pending")
         assert not hasattr(task, "tool_calls_used")
         assert not hasattr(task, "statements_used")
 
-    def test_no_blackboard_fields(self) -> None:
-        # The pre-toolstatement-unification blackboard model (running_
-        # blackboard/executed_steps/prepared_steps/valid_cache_indices/
-        # failed_cache_indices/retries_used) was fully retired --
-        # completed/failed_statements plus task.context replace it.
+    def test_the_old_statement_fields_are_gone(self) -> None:
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert not hasattr(task, "running_blackboard")
-        assert not hasattr(task, "executed_steps")
-        assert not hasattr(task, "prepared_steps")
-        assert not hasattr(task, "valid_cache_indices")
-        assert not hasattr(task, "failed_cache_indices")
-        assert not hasattr(task, "retries_used")
-
-    def test_no_messages_field(self) -> None:
-        # ToolAgentTask.messages was removed -- superseded by base
-        # AgentTask's historic_messages/task_messages split.
-        task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
-
-        assert not hasattr(task, "messages")
+        for removed in (
+            "completed", "failed_statements", "round_failures",
+            "running_blackboard", "executed_steps", "prepared_steps",
+            "valid_cache_indices", "failed_cache_indices", "retries_used", "messages",
+        ):
+            assert not hasattr(task, removed)
 
     def test_default_factories_are_independent_per_instance(self) -> None:
         first = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
         second = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
         first.task_messages.append({"role": "user", "content": "hi"})
+        first.attempts.append(ScriptAttempt(source="x = 1"))
 
         assert second.task_messages == []
+        assert second.attempts == []
 
-
-class TestToolStatementTask:
-    def test_inherits_tool_agent_task(self) -> None:
-        task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
-
-        assert isinstance(task, ToolAgentTask)
-        assert isinstance(task, AgentTask)
-
-    def test_statement_field_defaults(self) -> None:
-        task = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
-
-        assert task.completed == []
-        assert task.failed_statements == []
-        assert task.round_failures == []
-        assert task.regenerations_used == 0
-
-    def test_statement_fields_are_not_on_the_generic_task(self) -> None:
+    def test_last_failure_is_the_last_attempt_only_when_it_failed(self) -> None:
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
+        failed = ScriptAttempt(source="boom()", error=RuntimeError("no"))
+        task.attempts.append(failed)
+        assert task.last_failure is failed
 
-        assert not hasattr(task, "completed")
-        assert not hasattr(task, "failed_statements")
-        assert not hasattr(task, "round_failures")
+        task.attempts.append(ScriptAttempt(source="x = 1"))
+        assert task.last_failure is None
 
-    def test_default_factories_are_independent_per_instance(self) -> None:
-        first = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
-        second = ToolStatementTask(turns=[], inputs={}, user_prompt="hi")
+    def test_last_failure_is_a_property_not_a_field(self) -> None:
+        assert "last_failure" not in ToolAgentTask.__dataclass_fields__
+        assert isinstance(ToolAgentTask.__dict__["last_failure"], property)
 
-        first.completed.append(_statement())
-        first.failed_statements.append(_statement())
-        first.round_failures.append(_statement())
+    def test_tool_statement_task_is_gone(self) -> None:
+        from atomic_agentic.models.agents import tasks
 
-        assert second.completed == []
-        assert second.failed_statements == []
-        assert second.round_failures == []
+        assert not hasattr(tasks, "ToolStatementTask")
 
 
 class TestPlanActTask:
     def test_inherits_tool_agent_task_fields(self) -> None:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert isinstance(task, ToolStatementTask)
         assert isinstance(task, ToolAgentTask)
+        assert isinstance(task, AgentTask)
 
     def test_added_field_defaults(self) -> None:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
         assert task.pending == []
-        # Inherited from ToolStatementTask, not redeclared here.
-        assert task.completed == []
-        assert task.failed_statements == []
-        assert task.regenerations_used == 0
-        assert task.round_failures == []
         assert task.repair_rounds_used == 0
+        # Inherited from ToolAgentTask, not redeclared here.
+        assert task.attempts == []
+        assert task.regenerations_used == 0
         assert "repair_rounds_used" in PlanActTask.__dataclass_fields__
-        assert task.tool_calls_used == 0
+        assert "attempts" not in PlanActTask.__dict__.get("__annotations__", {})
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
 
-    def test_no_batch_or_resolved_args_fields(self) -> None:
-        # Concurrency comes from plan_batches over statements, and resolved
-        # arguments are never stored.
+    def test_pending_holds_statement_sources(self) -> None:
+        task = PlanActTask(turns=[], inputs={}, user_prompt="hi", pending=["x = 1", "y = x"])
+
+        assert task.pending == ["x = 1", "y = x"]
+
+    def test_no_tool_budget_or_batch_fields(self) -> None:
         task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert not hasattr(task, "batch_counter")
-        assert not hasattr(task, "resolved_args")
-
-    def test_no_pre_repair_rework_fields(self) -> None:
-        # planning_rounds_used/continue_planning/continuation_note were all
-        # retired by the repair-on-failure rework, and the lifecycle rework
-        # then replaced not_run/needs_repair/repair_batch_start with the
-        # inherited round_failures.
-        task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
-
-        assert not hasattr(task, "planning_rounds_used")
-        assert not hasattr(task, "continue_planning")
-        assert not hasattr(task, "continuation_note")
-        assert not hasattr(task, "not_run")
-        assert not hasattr(task, "needs_repair")
-        assert not hasattr(task, "repair_batch_start")
+        for removed in (
+            "tool_calls_used", "batch_counter", "resolved_args", "completed",
+            "failed_statements", "round_failures", "planning_rounds_used",
+            "continue_planning", "continuation_note", "not_run", "needs_repair",
+            "repair_batch_start",
+        ):
+            assert not hasattr(task, removed)
 
     def test_default_factories_are_independent_per_instance(self) -> None:
         first = PlanActTask(turns=[], inputs={}, user_prompt="hi")
         second = PlanActTask(turns=[], inputs={}, user_prompt="hi")
 
-        first.completed.append(_statement())
-        first.failed_statements.append(_statement())
-        first.pending.append([_statement(status="not_run")])
-        first.round_failures.append(_statement())
+        first.attempts.append(ScriptAttempt(source="x = 1"))
+        first.pending.append("y = 2")
 
-        assert second.completed == []
-        assert second.failed_statements == []
+        assert second.attempts == []
         assert second.pending == []
-        assert second.round_failures == []
-
-    def test_tool_calls_used_counts_calls_only(self) -> None:
-        # The defining property: calls_used over completed and failed.
-        assert isinstance(PlanActTask.__dict__["tool_calls_used"], property)
-        task = PlanActTask(turns=[], inputs={}, user_prompt="hi")
-        composed = _statement(
-            "x",
-            Step(kind="tool", tool="inner", name="_SUB_0"), Step(kind="tool", tool="add"),
-        )
-        task.completed.append(composed)                                              # 2 calls
-        task.completed.append(_statement("y", Step(kind="eval", args=())))  # assignment: 0
-        task.completed.append(_statement("__result__", Step(kind="eval", args=())))  # return: 0
-        task.failed_statements.append(_statement(None, status="failed"))     # failed call: 1
-
-        assert task.tool_calls_used == 3
 
 
 class TestReActTask:
     def test_inherits_tool_agent_task_fields(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert isinstance(task, ToolStatementTask)
         assert isinstance(task, ToolAgentTask)
 
     def test_added_field_defaults(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
-        assert task.statement is None
+        assert task.statement == ""
+        assert task.attempts == []
         assert not hasattr(task, "failure_note")
         assert not hasattr(task, "tool_calls_used")
         assert not hasattr(task, "repair_rounds_used")
-        assert task.statements_used == 0
-
-    def test_statements_used_is_derived_not_stored(self) -> None:
-        assert "statements_used" not in ReActTask.__dataclass_fields__
-        assert isinstance(ReActTask.__dict__["statements_used"], property)
-
-    def test_statements_used_counts_completed_and_failed(self) -> None:
-        task = ReActTask(turns=[], inputs={}, user_prompt="hi")
-        task.completed.append(_statement("y", Step(kind="eval", args=())))
-        task.completed.append(_statement(None))
-        task.failed_statements.append(_statement(None, status="failed"))
-
-        assert task.statements_used == 3
+        assert not hasattr(task, "statements_used")
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
 
-    def test_statement_holds_a_statement(self) -> None:
-        statement = _statement(status="not_run")
-        task = ReActTask(turns=[], inputs={}, user_prompt="hi", statement=statement)
+    def test_statement_holds_the_staged_source(self) -> None:
+        task = ReActTask(turns=[], inputs={}, user_prompt="hi", statement="x = 1")
 
-        assert task.statement is statement
+        assert task.statement == "x = 1"
 
     def test_no_json_only_fields(self) -> None:
         task = ReActTask(turns=[], inputs={}, user_prompt="hi")
@@ -296,13 +221,13 @@ class TestReActTask:
         assert not hasattr(task, "next_step_index")
         assert not hasattr(task, "step_meta")
 
-    def test_completed_is_independent_per_instance(self) -> None:
+    def test_attempts_are_independent_per_instance(self) -> None:
         first = ReActTask(turns=[], inputs={}, user_prompt="hi")
         second = ReActTask(turns=[], inputs={}, user_prompt="hi")
 
-        first.completed.append(_statement())
+        first.attempts.append(ScriptAttempt(source="x = 1"))
 
-        assert second.completed == []
+        assert second.attempts == []
 
 
 class TestThinkingTask:
@@ -404,7 +329,7 @@ class TestAgentTaskContextFields:
         assert second.context == {}
 
     @pytest.mark.parametrize(
-        "task_cls", [ToolAgentTask, ToolStatementTask, PlanActTask, ReActTask, ThinkingTask]
+        "task_cls", [ToolAgentTask, PlanActTask, ReActTask, ThinkingTask]
     )
     def test_subclass_tasks_inherit_new_fields(self, task_cls: type[AgentTask]) -> None:
         task = task_cls(turns=[], inputs={})

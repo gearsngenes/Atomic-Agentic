@@ -257,13 +257,13 @@ print(result.result)
 Atomic-Agentic's tool-calling agents write their work as restricted Python
 statements: a call to a registered tool (`total = add(a=6, b=7)`), a call to an
 approved Python builtin or method (`len(items)`, `names.append(x)`), plain
-arithmetic around the results, and a `return`. A name is the value itself, and
+arithmetic around the results, and `__result__ = ...` for the answer. A name is the value itself, and
 the grammar rejects loops, comprehensions, lambdas and `if` statements outright --
 it is not a general code-execution sandbox.
 
-`PlanActAgent` writes one whole plan up front. Statements that do not depend on
-each other may run together, and the plan ends with a `return` of the answer
-(or `return None` when the task expects none).
+`PlanActAgent` writes one whole plan up front. The plan is vetted as a whole and its
+statements run one at a time. The plan ends with `__result__ = ...` (assigning it ends the run
+and drops the rest of the plan); a plan without one ends with `None`.
 
 ```python
 from atomic_agentic.agents import PlanActAgent
@@ -304,8 +304,8 @@ give one `Sandbox` to several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
 `allow` is for types the model already knows from training. For a class of your
-own that the model has never seen, register it with `define(MyClass)` on a CodeAct sandbox
-(`Sandbox(..., is_codeact=True)`, or the agent's own `agent.sandbox`): scripts
+own that the model has never seen, register it with `define(MyClass)` on a sandbox
+(`Sandbox(...)`, or the agent's own `agent.sandbox`; either kind takes it): scripts
 build it by name, the model is shown its source exactly as you wrote it, and
 an instance of it, like an instance of a class the script wrote, is used
 freely through its public names (names starting with an underscore, dunders
@@ -326,17 +326,36 @@ under `remember` and `retain` the cost is yours. `super()` and `Base.__init__(se
 work for script bases, defined bases and the builtin bases a script may subclass; `super()`
 reaches only names an ordinary read of that base would.
 
-On a CodeAct sandbox, `add_import("import math\nfrom datetime import date")` (or an
-`ImportClause(module, target, alias)`, or a list of either) gives a script those names
-without an import statement: they are imported on the host when you register them, and a
-script that writes the same import has it dropped (any other import is reported, with the
-list of what is imported). A registered module's public names work, and a module you did
-not register is never reachable through it (`from os import path` registers `os.path`).
-What an imported function returns follows the normal rules, so open a returned type with
-`allow(date)`. `remove_import(alias)` removes one. An import runs the module's own code with
-your permissions: register only modules you would let a script call. A call into an
-imported function, like a tool call, finishes before the script's time limit is
-checked (`time.sleep(60)` waits the full minute).
+On either kind of sandbox, `add_import("import math\nfrom datetime import date, timedelta")`
+(or an `ImportClause`, or a list of either) gives a script those names without an import
+statement. Each is imported on the host when you register it, and a script that writes the
+same import has it dropped (any other import is reported, with the list of what is
+imported). One clause is one import statement, whichever form it takes:
+
+- `import math` (and `import a.b as ab`; plain `import a.b` is refused, Python would bind
+  `a`) binds a facade over the module's bucket: its public functions, classes and
+  constants (str, bytes, int, float, bool, complex and `None` values). A name outside the
+  bucket, a submodule, another module the module imported and every name starting with an
+  underscore are not reachable, so `random._os` is refused.
+- `from datetime import date as d, timedelta` binds exactly the names it lists. Each must
+  be a function, a class or one of those constants; a module (`from os import path`: write
+  `import os.path as path`) or any other object (`from sys import path`) raises when you
+  register it. Relative and star imports are refused.
+
+A class an import brings in is trusted: a script may read the public names of the class
+and of its instances and subclass instances without an `allow` (so
+`from datetime import datetime, timedelta` needs nothing else). Nothing else is trusted
+by path: what an imported function returns of another type follows the normal rules, so
+open it with `allow(...)`. `allow` is independent of imports: for a type you declared
+with it, the `allow` entry decides alone (it can narrow an imported class), removing an
+import never touches it, and an `allow` never makes an import trusted. A bound name
+must be a legal script name and not a tool, a defined class or a builtin; registering a
+name an identical source already bound is skipped, and a different source under it
+raises. A batch is all or nothing. `remove_import(name)` drops that one bound name (a
+`from` clause keeps its other names). An import runs the module's own code with your
+permissions: register only modules you would let a script call. A call into an imported
+function, like a tool call, finishes before the script's time limit is checked
+(`time.sleep(60)` waits the full minute).
 
 A `Sandbox` also vets and runs a CodeAct-style script on its own, with no agent
 (build it with `is_codeact=True`; the flag picks the builtin and attribute
@@ -355,16 +374,28 @@ namespace, attempt = sandbox.run("x = add(1, 2)")
 print(namespace["x"], attempt.error)             # 3 None
 ```
 
-`vet` returns the problems, one `line N: ...` string each. `run` checks the
+`vet` returns the problems, one `line N: ...` string each; its second argument is the
+context: a mapping of variables (a statement sandbox reads each value's `readonly`
+flag) or an iterable of names. A sandbox built without `is_codeact` vets the statement
+grammar instead: a script is a sequence of statements, each `name = expression`, one
+bare call, or a bare string; every other statement, a lambda, a comprehension, a
+conditional expression and a call through anything but a builtin, tool, defined class,
+imported name or attribute member is a problem. `run` checks the
 script again, so an unvetted script never runs. A failed run does not raise: it
-returns an empty namespace and the error in `attempt.error`. `async_run` is the
-same call for async code.
+returns the namespace as it stood (whatever bound before the error) and the error
+in `attempt.error`. The returned namespace is a new dict: the context variables, every
+other name the script assigned (aliases and the script's own functions and classes
+included) and `__result__`. It leaves out the names the sandbox binds itself (its
+tools, defined classes and imports) and every dunder name but `__result__`. `run` shares
+the values you pass in, so a script that changes one in place changes your object; copy
+the context first if you need the original. After a clean run the script's own globals
+stay alive (a returned function still works); after a failure `run` clears them.
 
-Its knobs: `tool_calls_limit` (the most registered-tool calls a whole plan may make;
-builtin and method calls are free; `None` for no limit), `replanning_limit` (how many repair rounds follow a failed call;
-the default `0` raises instead -- a repair plan covers only what is left), and
-`statement_concurrency_limit` (how many independent statements may run at once
-on the async path; the default is `1`).
+Its knobs: `statements_limit` (the most statements a whole run may spend, failed ones
+included and counted across repairs; a plan longer than what is left is rejected; `None`,
+the default, for no limit) and `replanning_limit` (how many repair rounds follow a failed
+statement; the default `0` raises instead -- a repair plan covers only what is left).
+The statements run one at a time.
 
 ------------------------------------------------------------------------
 
@@ -397,12 +428,20 @@ result = agent.invoke({"prompt": "Compute 6 + 7, then add 5. Return only the num
 print(result.result)
 ```
 
+Each round's statement is vetted and run in the sandbox, and the run is filed as one
+`ScriptAttempt` on `record.attempts`, failed ones included (`attempt.error` is set; the
+model sees the last failure next round). After every run, whatever the statement left in
+its namespace is written to the task's variables: a new name is created, a writable one is
+rebound, and a readonly one is skipped (a statement works on a copy of a readonly value, so
+an in-place change to it is discarded). A callable such as an alias (`f = add`) stays in the
+task for later statements but never reaches the conversation; only data is saved there.
+`__result__` ends the run and is never saved as a variable.
+
 Neither agent needs tools to be useful: allowed Python builtins such as
 `print`, `len` and `sorted` are available, and context variables set with
 `agent.get_conversation().remember(...)` can be referenced by name. See
 `examples/ToolAgent_Examples/`: `01_PlanActAgent.py` (delegation between
-planners, a story builder, builtin-only planning, concurrent statements,
-repair rounds), `02_ReActAgent.py` (a build and review loop, incident
+planners, a story builder, builtin-only planning, repair rounds), `02_ReActAgent.py` (a build and review loop, incident
 response, math), `03_CodeActAgent.py` (a story script, orchestration with a
 rewrite, a defined class, imports, a retained class) and `04_cross_turn_chat.py` (a chat with any of the
 three tool agents). Pick cases by name on the command line; shared pieces live
@@ -446,8 +485,8 @@ print(result.result)
 | `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
 
 Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
-successful run, the script's data variables are written back to the names the
-conversation already holds or the agent declares (read-only ones excepted). A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
+successful run, the script's data variables are written back to the names in the agent's
+`context_map` (read-only ones excepted); a name outside it is scratch, even one the conversation holds. A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
 class of your own, register it with `agent.sandbox.define`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a defined class).
 
 `sandbox.instance_level` decides whether an instance of a class the script wrote may leave its run:
@@ -471,6 +510,11 @@ not treat it as a boundary against a hostile author.
   interrupt a line that is already running, so one long builtin or tool call (`sum(range(10**9))`, `10**10**7`, `list(iter(int, 1))`) runs to its end, or forever, and a
   script can outlast the timeout (`finally: continue`).
 - `getattr`, `eval` and the other builtins that get around the gates are never allowed at any level.
+- An import is trusted as a whole: a module import gives the script every public function and class of that module, a
+  from-import the names it lists, and what they do runs outside the attribute gate. A name that reads attributes by name
+  gets around the gate (`operator.attrgetter('__class__')(x)` and `string.Formatter().format('{0.__class__}', x)` both
+  work once `operator` or `string.Formatter` is imported), and a module that reaches the system (`os`, `subprocess`)
+  gives the script that reach. Import only what you would put in a tool.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
@@ -687,12 +731,11 @@ names all follow Python's own rule, so one name works the same everywhere:
 - An MCP tool's `remote_name` stays the server's raw spelling (not normalized); a padded one is rejected.
 - A remote tool whose name is not a valid identifier (`get-weather`) is rejected at registration with an error that names it; leave it out with the hub's `exclude_names`.
 
-A few kinds add their own limits: a sandbox tool name may not be one of the
-parser's sentinel names (`py_builtin`, `__attr__`), a `_SUB_`-prefixed name or
-any real Python builtin; a parameter may not be named
+A few kinds add their own limits: a sandbox tool name may not be a framework
+name (`__attr__`, `__result__`, `__builtins__`) or any real Python builtin; a parameter may not be named
 `return_atomic_result_object`; a context variable may not start with
 `task_result_` when the caller writes it. PlanAct and ReAct also reject a
-context variable named like a builtin, a framework name or `_SUB_`, at the
+context variable named like a builtin or a framework name, at the
 start of a run.
 
 ------------------------------------------------------------------------

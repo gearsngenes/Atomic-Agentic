@@ -24,12 +24,18 @@ import builtins
 import importlib
 import textwrap
 import traceback
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from itertools import groupby
 from types import CodeType, ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN, RESERVED_SCRIPT_NAMES, SCRIPT_RESULT_NAME
+from ..constants.agents import (
+    ATTR_ALIAS,
+    DUNDER_ATTRIBUTE_PATTERN,
+    PY_BUILTIN_NAMES,
+    RESERVED_SCRIPT_NAMES,
+    SCRIPT_RESULT_NAME,
+)
 from ..constants.prompts import (
     CODEACT_FAILED_SCRIPT,
     CODEACT_OUTPUT,
@@ -39,20 +45,23 @@ from ..constants.prompts import (
 )
 from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
 from ..models.agents.sandbox import ImportClause
-from .script import attr_name_possible
+from .core import _SCALAR_TYPES
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
     from ..models.agents.script_models import ScriptAttempt
 
 __all__ = [
+    "bound_name_reason",
     "check_script",
+    "check_script_tool_name",
     "class_attribute_names",
     "class_source_text",
     "gate_script",
-    "imported_names",
     "render_script_failure",
     "resolve_import",
+    "script_context_clashes",
+    "script_reserved_context_names",
     "type_attribute_names",
 ]
 
@@ -64,6 +73,84 @@ _TOO_DEEP = (
     "the script is nested too deeply (a very long expression or a very deep "
     "structure); write it flatter."
 )
+
+
+def check_script_tool_name(name: str) -> None:
+    """
+    Raise ``ValueError`` for a tool name script source cannot reach: a framework name
+    (``RESERVED_SCRIPT_NAMES``) or a real Python builtin, approved for the sandbox or not.
+    Keywords never arrive here; the invokable name door rejects them.
+    """
+    if name in RESERVED_SCRIPT_NAMES:
+        raise ValueError(
+            f"tool name {name!r} is reserved for the framework's own names "
+            "and cannot be used as a registered tool name."
+        )
+    if name in PY_BUILTIN_NAMES:
+        raise ValueError(
+            f"tool name {name!r} collides with a real Python builtin "
+            "of the same name, approved or not -- a script could never "
+            "reach a tool with this name. Build the tool with a different "
+            "name via to_tool."
+        )
+
+
+def script_reserved_context_names(names: Iterable[str]) -> list[str]:
+    """Sorted context-variable names a script cannot use: framework names (``RESERVED_SCRIPT_NAMES``)
+    and real Python builtins (``PY_BUILTIN_NAMES``)."""
+    return sorted(n for n in names if n in RESERVED_SCRIPT_NAMES or n in PY_BUILTIN_NAMES)
+
+
+def script_context_clashes(names: Iterable[str], sandbox: Sandbox) -> list[str]:
+    """Sorted context-variable names that the sandbox binds itself: a tool id, a defined class or
+    an import-bound name. A name in call or read position would resolve to the sandbox's object, so the
+    variable could not be used unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
+    bound = {*sandbox, *sandbox.defined, *(name for clause in sandbox.imports for name in clause.bound_names)}
+    return sorted(n for n in names if n in bound)
+
+
+def bound_name_reason(name: str, sandbox: Sandbox, tool_names: Collection[str]) -> str | None:
+    """Why a script may not bind ``name`` itself: "reserved by the framework", "a registered tool",
+    "a defined class", "an imported name" or "a builtin"; ``None`` when the bind is free.
+    ``__result__`` is free. A bind of any of these would leave the script's value in the
+    returned namespace under a name the sandbox owns."""
+    if name == SCRIPT_RESULT_NAME:
+        return None
+    if name in _FRAMEWORK_NAMES:
+        return "reserved by the framework"
+    if name in tool_names:
+        return "a registered tool"
+    if name in sandbox.defined:
+        return "a defined class"
+    if any(name in clause.bound_names for clause in sandbox.imports):
+        return "an imported name"
+    if name in sandbox.builtins or hasattr(builtins, name):
+        return "a builtin"
+    return None
+
+
+def _module_binds(tree: ast.Module) -> Iterator[tuple[str, int]]:
+    """Every ``(name, line)`` the script binds at module scope, in any module-level compound statement.
+    Function, lambda and class bodies are not entered (their names never persist); a comprehension
+    is entered only for its walrus targets, which bind in the enclosing scope."""
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield node.name, node.lineno
+            stack.extend(node.decorator_list)
+        elif isinstance(node, ast.Lambda):
+            continue
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            stack.extend(n for n in ast.walk(node) if isinstance(n, ast.NamedExpr))
+        else:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                yield node.id, node.lineno
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                yield node.name, node.lineno
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                yield node.rest, node.lineno
+            stack.extend(ast.iter_child_nodes(node))
 
 
 def _identifier(node: ast.AST) -> str | None:
@@ -245,50 +332,87 @@ def type_attribute_names(cls: type) -> frozenset[str]:
     return frozenset(names)
 
 
-def resolve_import(clause: ImportClause) -> Any:
-    """
-    The object ``clause`` binds, imported on the host.
+def _importable_kind(obj: object) -> str | None:
+    """``"module"`` for a ``ModuleType``; ``"class"`` for a ``type``; ``"callable"`` for any other
+    callable; ``"constant"`` when ``type(obj)`` is in ``_SCALAR_TYPES``; else ``None``."""
+    if isinstance(obj, ModuleType):
+        return "module"
+    if isinstance(obj, type):
+        return "class"
+    if callable(obj):
+        return "callable"
+    return "constant" if type(obj) in _SCALAR_TYPES else None
 
-    1. ``importlib.import_module(clause.module)``; an ``ImportError`` propagates.
-    2. No target: the module.
-    3. A target: ``getattr`` of it, else the submodule ``module.target``; neither is
-       a ``ValueError``.
+
+def resolve_import(clause: ImportClause) -> ImportClause:
+    """
+    The clause with its ``values`` filled; imports on the host now.
+
+    1. ``importlib.import_module(clause.module)`` (an ``ImportError`` propagates).
+    2. Module form: ``values`` is the bucket: for each name in ``dir(module)`` not starting with
+       ``_`` (a ``getattr`` that raises is skipped), keep the object when ``_importable_kind``
+       is ``"class"`` (not one whose ``__module__`` is ``builtins``), ``"callable"`` or
+       ``"constant"``; modules and everything else are left out.
+    3. From-form: for each ``(target, alias)``: ``getattr(module, target)``, else the submodule
+       ``module.target`` (neither: ``ValueError``). A module, or an object whose kind is
+       ``None``, is a ``ValueError`` naming it and the fix. ``values`` maps ``alias or target``
+       to the object.
+    4. Return ``clause.with_values(values)``.
     """
     module = importlib.import_module(clause.module)
-    if clause.target is None:
-        return module
-    try:
-        return getattr(module, clause.target)
-    except AttributeError:
-        pass
-    try:
-        return importlib.import_module(f"{clause.module}.{clause.target}")
-    except ImportError:
-        raise ValueError(f"module {clause.module!r} has no name {clause.target!r}.") from None
+    values: dict[str, object] = {}
+    if not clause.names:  # module form: the bucket
+        for name in dir(module):
+            if name.startswith("_"):
+                continue
+            try:
+                obj = getattr(module, name)
+            except Exception:
+                continue
+            kind = _importable_kind(obj)
+            if kind in ("callable", "constant") or (kind == "class" and obj.__module__ != "builtins"):
+                values[name] = obj
+        return clause.with_values(values)
 
-
-def imported_names(clause: ImportClause) -> frozenset[str]:
-    """The public names a script may read on what ``clause`` binds: a module's ``dir`` without
-    names starting with ``_``; empty for anything else."""
-    value = resolve_import(clause)
-    if not isinstance(value, ModuleType):
-        return frozenset()
-    return frozenset(name for name in dir(value) if not name.startswith("_"))
+    for target, alias in clause.names:
+        bound = alias or target
+        try:
+            obj = getattr(module, target)
+        except AttributeError:
+            try:
+                obj = importlib.import_module(f"{clause.module}.{target}")
+            except ImportError:
+                raise ValueError(f"module {clause.module!r} has no name {target!r}.") from None
+        kind = _importable_kind(obj)
+        if kind == "module":
+            raise ValueError(
+                f"{target!r} from {clause.module!r} is a module; write 'import {clause.module}.{target} as {bound}'."
+            )
+        if kind is None:
+            raise ValueError(
+                f"{target!r} from {clause.module!r} cannot be imported: only functions, classes and "
+                "str/bytes/int/float/bool/complex/None constants can be imported."
+            )
+        values[bound] = obj
+    return clause.with_values(values)
 
 
 def _registered_import(node: ast.stmt, sandbox: Sandbox) -> bool:
-    """Whether ``node`` is an import statement whose every alias is registered exactly as written."""
+    """Whether ``node`` is an import statement whose every alias is registered exactly as written
+    (grouping does not matter; a relative import, a star import and a dotted ``import a.b`` are not registered)."""
+    registered: set[tuple[str, ...]] = set()
+    for clause in sandbox.imports:
+        if clause.names:
+            registered.update(("from", clause.module, target, alias or target) for target, alias in clause.names)
+        else:
+            registered.add(("import", clause.module, clause.module_alias))
     if isinstance(node, ast.Import):
-        parts = [(alias.name, None, alias.asname) for alias in node.names]
+        keys = [("import", alias.name, alias.asname or alias.name) for alias in node.names]
     elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-        parts = [(node.module, alias.name, alias.asname) for alias in node.names]
+        keys = [("from", node.module, alias.name, alias.asname or alias.name) for alias in node.names]
     else:
         return False
-    try:
-        clauses = [ImportClause(*part) for part in parts]
-    except ValueError:  # a star import, or a dotted module without `as`
-        return False
-    return all(clause in sandbox.imports for clause in clauses)
+    return all(key in registered for key in keys)
 
 
 def check_script(
@@ -333,6 +457,7 @@ def _find_problems(
         return None, ["no code found in the reply; reply with one ```python block."]
 
     # 2. What the script defines, anywhere: a definition may sit below its use
+    tool_names = set(tool_names)
     nodes = list(ast.walk(tree))
     defined = {name for node in nodes if not _is_read(node) and (name := _identifier(node))}
     assigned_attrs = {
@@ -340,12 +465,12 @@ def _find_problems(
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
     known_names = defined.union(
-        sandbox.builtins, tool_names, context_names, sandbox.defined, (c.bound for c in sandbox.imports), {"__name__"},
+        sandbox.builtins, tool_names, context_names, sandbox.defined,
+        (n for c in sandbox.imports for n in c.bound_names), {"__name__"},
     )
     known_attrs = (  # a class's name is readable
         defined | assigned_attrs | {"__name__"}
         | frozenset().union(*(record.attrs for record in sandbox.defined.values()))
-        | frozenset().union(*(imported_names(clause) for clause in sandbox.imports))
     )
 
     # 3. Check each node
@@ -358,7 +483,7 @@ def _find_problems(
         if kind in ("Import", "ImportFrom") and sandbox.imports:
             text = (
                 f"this import is {SANDBOX_REFUSAL}. Already imported: "
-                f"{', '.join(sorted(c.bound for c in sandbox.imports))}. Do not write imports."
+                f"{', '.join(sorted(n for c in sandbox.imports for n in c.bound_names))}. Do not write imports."
             )
         elif kind not in CODE_NODES:
             text = f"{kind} syntax is not available."
@@ -374,7 +499,7 @@ def _find_problems(
         elif (
             isinstance(node, ast.Attribute)
             and node.attr not in known_attrs
-            and not attr_name_possible(node.attr, sandbox)
+            and node.attr not in sandbox.attr_names
         ):
             text = f"attribute {node.attr!r} is {SANDBOX_REFUSAL}."
         else:
@@ -389,6 +514,10 @@ def _find_problems(
     for node, name in _class_body_bindings(tree):
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
+    for name, line in _module_binds(tree):  # a framework name is already reported above
+        reason = None if name in _FRAMEWORK_NAMES else bound_name_reason(name, sandbox, tool_names)
+        if reason:
+            problems.add((line, f"cannot assign to {name!r}: it is {reason}."))
     for node in nodes:
         if isinstance(node, ast.ClassDef):
             for base in node.bases:

@@ -7,11 +7,8 @@ import pytest
 
 from atomic_agentic.adapters.toolification import to_tool
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.tools import Tool
-from atomic_agentic.utils.script import parse_first_statement
-from atomic_agentic.utils.statements import run_statement
 
 from ..agents.conftest import add, make_stub_tool_agent
 
@@ -90,8 +87,8 @@ class TestTelugu:
         agent = make_stub_tool_agent(sandbox=[tool])
         assert COMP in agent.sandbox
         for spelling in (COMP, DEC):
-            statement = parse_first_statement(f"r = {spelling}(1, 2)", Sandbox())[0]
-            assert run_statement(statement, {}, agent.sandbox.dispatch_tools) is not None
+            namespace, attempt = agent.sandbox.run(f"r = {spelling}(1, 2)")
+            assert attempt.error is None and namespace["r"] == 3
 
     def test_telugu_parameter_name_on_a_callable_tool(self):
         ns = {}

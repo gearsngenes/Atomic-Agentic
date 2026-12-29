@@ -9,7 +9,7 @@ agent or tool built for it.
 Run a case by name (the first one runs by default):
 
     python 01_PlanActAgent.py                 # delegator
-    python 01_PlanActAgent.py builtin async   # several cases in a row
+    python 01_PlanActAgent.py builtin repair  # several cases in a row
 
 Cases
 -----
@@ -18,14 +18,10 @@ delegator  One task, two kinds of work. A haiku planner and a math planner, each
            routes each part of the task to the right one.
 story      An outliner, a writer and a reviewer are tools of a story director.
            The plan spells out every review-and-revise cycle, so the tool-call
-           budget grows with the number of cycles (2 * cycles + 2). Asks for the
-           story idea and the cycle count; Enter takes the default. Prints the
-           executed plan.
+           length grows with the number of cycles. Asks for the story idea and
+           the cycle count; Enter takes the default. Prints the executed plan.
 builtin    No tools at all: the task is solved with arithmetic and the allowed
            builtins. Prints the executed script (``record.render_as_code()``).
-async      Independent statements may run at the same time
-           (``statement_concurrency_limit``). Five 3-second calls take about 3
-           seconds, or about 15 when limited to one at a time.
 repair     A tool raises inside the plan. With ``replanning_limit`` the model is
            shown what completed and what failed, and writes a plan for the rest.
 
@@ -36,12 +32,10 @@ for the agent under test.
 import logging
 import math
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from atomic_agentic.adapters import to_tool
 from atomic_agentic.agents import BasicAgent, PlanActAgent
 from atomic_agentic.llm import OpenAIEngine
 
@@ -130,8 +124,8 @@ def story() -> None:
         description="Directs an outliner, a writer and a reviewer to turn a story idea into a polished story.",
         llm_engine=llm_engine,
         record_enabled=True,
+        context_map=["outline", "latest_review", "latest_draft"],  # only mapped names are saved after the call
         replanning_limit=1,
-        tool_calls_limit=2 * loops + 2,  # outline + first draft + cycles * (review + rewrite)
         pre_invoke=lambda story_idea: f"Write a story based on the following idea: {story_idea!r}",
         instructions=DIRECTOR_INSTRUCTIONS,
     )
@@ -169,26 +163,6 @@ def builtin() -> None:
     print(agent.get_conversation().records[-1].render_as_code())
 
 
-def async_dispatch() -> None:
-    def delay_print() -> None:
-        print("Called, now waiting 3 seconds...")
-        time.sleep(3)
-
-    agent = PlanActAgent(
-        name="Async_Delay_Tester",
-        description="Runs independent statements at the same time.",
-        llm_engine=llm_engine,
-        replanning_limit=2,
-    )
-    agent.sandbox.register_tool(to_tool(delay_print, name="DelayPrint", description="Delay for 3 seconds."))
-    prompt = "Call 'DelayPrint' five times."
-    for label, limit in (("one at a time", 1), ("concurrent", None)):
-        agent.statement_concurrency_limit = limit
-        start = time.time()
-        agent.invoke({"prompt": prompt})
-        print(f"{label}: {time.time() - start:.1f}s")
-
-
 def divide(numerator: int, denominator: int) -> float:
     """Divide numerator by denominator. No zero check: a first draft of this
     function before anyone hit the edge case."""
@@ -218,14 +192,14 @@ def repair() -> None:
     record = agent.get_conversation().records[-1]
     print(f"\nResult: {result.result}")
     print(f"repair_rounds_used: {result.repair_rounds_used}, regenerations_used: {result.regenerations_used}")
-    print("\nExecuted script (successful statements):")
+    print("\nExecuted script (failed statements are marked):")
     print(record.render_as_code())
-    for statement in record.failed_statements:
-        failed = next(step for step in statement.steps if step.status == "failed")
-        print(f"Failed: {statement.source}  ->  {failed.error!r}")
+    for attempt in record.attempts:
+        if attempt.error is not None:
+            print(f"Failed: {attempt.source}  ->  {attempt.error!r}")
 
 
-CASES = {"delegator": delegator, "story": story, "builtin": builtin, "async": async_dispatch, "repair": repair}
+CASES = {"delegator": delegator, "story": story, "builtin": builtin, "repair": repair}
 
 if __name__ == "__main__":
     run_cases(CASES, "delegator")

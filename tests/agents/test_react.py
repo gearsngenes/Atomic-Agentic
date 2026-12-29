@@ -1,4 +1,4 @@
-"""ReActAgent on the statement core: one Python statement per round.
+"""ReActAgent on ``Sandbox.vet`` and ``Sandbox.run``: one Python statement per round.
 
 Scripted replies are plain Python text; ``FakeLLMEngine`` returns them as the
 engine result. The tools come from ``conftest.register_math_tools``:
@@ -20,24 +20,14 @@ from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.constants.prompts import REACTOR_PROMPT, SANDBOX_REFUSAL
 from atomic_agentic.constants.prompts import LAST_STATEMENT_NOTICE
 from atomic_agentic.exceptions import RegenerationBudgetError
-from atomic_agentic.models.agents.statement_models import Statement
+from atomic_agentic.models.agents.script_models import ScriptAttempt
 from atomic_agentic.models.results.agents import ToolStatementAgentResult
 
-from .conftest import FakeLLMEngine, make_react_agent
-
-
-def fenced(code: str) -> str:
-    return f"```python\n{code}\n```"
+from .conftest import FakeLLMEngine, fenced, make_react_agent, new_task, second_item, shout
 
 
 def run_round(agent: ReActAgent, task: Any) -> Any:
     return agent.act(agent.think(task))
-
-
-def new_task(agent: ReActAgent, prompt: str = "run") -> Any:
-    task = agent.create_task(agent.filter_inputs({"prompt": prompt}))
-    task.user_prompt = prompt
-    return task
 
 
 def prompt_text(agent: ReActAgent, call: int) -> str:
@@ -161,38 +151,38 @@ class TestReActInvokeRoundTrip:
 # think() / act() handoff
 # --------------------------------------------------------------------------- #
 class TestReActThinkActHandoff:
-    def test_think_compiles_one_statement_without_running_it(self) -> None:
+    def test_think_stages_one_statement_without_running_it(self) -> None:
         agent = make_react_agent(["x = add(1, 2)"])
         task = agent.think(new_task(agent))
 
-        assert isinstance(task.statement, Statement)
-        assert task.statement.status == "not_run"
-        assert task.statement.target == "x"
-        assert task.completed == [] and task.failed_statements == []
-
+        assert task.statement == "x = add(1, 2)"
+        assert task.attempts == []
+        assert "x" not in task.context
     def test_think_clears_the_round_frame(self) -> None:
         agent = make_react_agent(["x = add(1, 2)"])
         task = agent.think(new_task(agent))
         assert task.task_messages == []
 
-    def test_act_commits_the_statement_and_clears_it(self) -> None:
+    def test_act_files_an_attempt_commits_and_clears_the_statement(self) -> None:
         agent = make_react_agent(["x = add(1, 2)"])
         task = run_round(agent, new_task(agent))
 
-        assert task.statement is None
-        assert [s.source for s in task.completed] == ["x = add(1, 2)"]
-        assert task.completed[0].status == "done"
+        assert task.statement == ""
+        assert [a.source for a in task.attempts] == ["x = add(1, 2)"]
+        assert isinstance(task.attempts[0], ScriptAttempt) and task.attempts[0].status == "done"
         assert task.context["x"].value == 3
+        assert task.last_failure is None
         assert task.complete is False
-
-    def test_ordinals_run_across_completed_and_failed(self) -> None:
+    def test_failed_and_done_runs_file_in_run_order(self) -> None:
         agent = make_react_agent(["fail_tool()", "x = add(1, 2)"])
         task = run_round(agent, new_task(agent))
+        assert [a.status for a in task.attempts] == ["failed"]
+        assert task.last_failure is task.attempts[0]
+
         task = run_round(agent, task)
-
-        assert task.failed_statements[0].ordinal == 0
-        assert task.completed[0].ordinal == 1
-
+        assert [a.status for a in task.attempts] == ["failed", "done"]
+        assert task.last_failure is None
+        assert len(task.attempts) == 2
     def test_return_sets_response_and_completes(self) -> None:
         agent = make_react_agent(["__result__ = add(2, 2)"], statements_limit=1)
         task = run_round(agent, new_task(agent))
@@ -215,35 +205,31 @@ class TestReActThinkActHandoff:
 
         task = asyncio.run(go())
         assert task.context["x"].value == 3
-        assert task.statement is None
-        assert [s.source for s in task.completed] == ["x = add(1, 2)"]
+        assert task.statement == ""
+        assert [a.source for a in task.attempts] == ["x = add(1, 2)"]
 
 
 # --------------------------------------------------------------------------- #
-# Composed statements
+# Composed statements (every call traced on the attempt)
 # --------------------------------------------------------------------------- #
 class TestReActComposedStatements:
     def test_composed_call_runs_innermost_first_and_binds_only_the_target(self) -> None:
         agent = make_react_agent(["x = add(multiply(2, 3), 4)"])
         task = run_round(agent, new_task(agent))
 
-        statement = task.completed[0]
-        assert [s.status for s in statement.steps] == ["ran", "ran"]
-        assert statement.steps[0].value == 6 and statement.value == 10
+        attempt = task.attempts[0]
+        assert [c.tool for c in attempt.calls] == ["multiply", "add"]
+        assert [c.value for c in attempt.calls] == [6, 10]
         assert task.context["x"].value == 10
-        assert not any(name.startswith("_SUB_") for name in task.context)
-
     def test_failing_inner_call_records_what_ran_and_skips_the_rest(self) -> None:
         agent = make_react_agent(["x = add(multiply(2, 3), fail_tool())"])
         task = run_round(agent, new_task(agent))
 
-        failed = task.failed_statements[0]
-        assert failed.status == "failed"
-        assert [s.status for s in failed.steps] == ["ran", "failed", "not_run"]
-        assert failed.steps[0].value == 6
+        failed = task.attempts[0]
+        assert failed.status == "failed" and isinstance(failed.error, RuntimeError)
+        assert [(c.tool, c.status) for c in failed.calls] == [("multiply", "ran"), ("fail_tool", "failed")]
         assert "x" not in task.context
-        assert task.round_failures == [failed]
-
+        assert task.last_failure is failed
     def test_a_statement_with_many_calls_costs_one_round(self) -> None:
         agent = make_react_agent(["x = add(multiply(1, 2), add(3, 4))", "__result__ = x"], statements_limit=2)
         assert agent.invoke({"prompt": "run"}).result == 9
@@ -261,14 +247,13 @@ class TestReActBareCall:
         agent = make_react_agent(["add(2, 3)"])
         task = run_round(agent, new_task(agent))
 
-        assert task.completed[0].value == 5
-        assert not any(name.startswith("__r") for name in task.context)
-
+        assert task.attempts[0].status == "done"
+        assert task.context == {}
     def test_a_later_statement_cannot_read_the_old_auto_name(self) -> None:
         agent = make_react_agent(["add(1, 2)", "__result__ = __r0__", "__result__ = 0"], regeneration_limit=1)
 
         assert agent.invoke({"prompt": "run"}).result == 0
-        assert "undefined name '__r0__'" in agent._llm_engine.calls[2][-1]["content"]
+        assert "name '__r0__' is not defined" in agent._llm_engine.calls[2][-1]["content"]
 
     def test_assign_to_keep_the_value(self) -> None:
         agent = make_react_agent(["a = add(1, 2)", "__result__ = a"])
@@ -298,7 +283,7 @@ class TestReActGenerationRetry:
         assert agent.invoke({"prompt": "run"}).result == 7
         record = agent.get_conversation().records[-1]
         assert record.regenerations_used == 1
-        assert record.failed_statements == ()
+        assert [a.status for a in record.attempts] == ["done"]
         assert len(record.llm_records) == 2
 
     def test_budget_exhausted_raises(self) -> None:
@@ -314,7 +299,7 @@ class TestReActGenerationRetry:
         retry = agent._llm_engine.calls[1]
         assert retry[-2]["role"] == "assistant" and retry[-2]["content"] == "__result__ = missing"
         assert retry[-1]["content"].startswith("Your statement could not be used:")
-        assert "undefined name 'missing'" in retry[-1]["content"]
+        assert "name 'missing' is not defined" in retry[-1]["content"]
         assert retry[-1]["content"].endswith("Write a corrected statement.")
 
     def test_several_issues_are_numbered(self) -> None:
@@ -373,9 +358,8 @@ class TestReActLastRound:
 
         assert result.result is None
         assert agent._llm_engine.call_count == 1
-        assert [s.source for s in agent.get_conversation().records[-1].statements] == ["x = add(1, 2)"]
+        assert [a.source for a in agent.get_conversation().records[-1].attempts] == ["x = add(1, 2)"]
         assert "statements_limit=1" in caplog.text
-
     def test_a_result_before_the_cap_stops_early_and_does_not_warn(self, caplog) -> None:
         agent = make_react_agent(["a = add(1, 2)", "__result__ = a"], statements_limit=5)
 
@@ -385,12 +369,12 @@ class TestReActLastRound:
         assert agent._llm_engine.call_count == 2
         assert "statements_limit" not in caplog.text
 
-    def test_a_return_reply_is_a_repairable_parse_error(self) -> None:
+    def test_a_return_reply_is_a_repairable_vet_issue(self) -> None:
         agent = make_react_agent(["return 1", "__result__ = 1"], regeneration_limit=1)
 
         assert agent.invoke({"prompt": "run"}).result == 1
         assert agent._llm_engine.call_count == 2
-        assert "__result__ =" in agent._llm_engine.calls[1][-1]["content"]
+        assert "'return' outside function" in agent._llm_engine.calls[1][-1]["content"]
 
     def test_the_result_assignment_ends_the_run_and_is_never_written_to_the_context(self) -> None:
         agent = make_react_agent(["a = add(1, 2)", "__result__ = a"])
@@ -457,58 +441,67 @@ class TestReActLastRound:
 
 
 class TestReActVetAndBudget:
-    def test_a_value_error_from_the_parser_is_feedback_and_other_errors_propagate(self, monkeypatch) -> None:
+    def test_a_syntax_error_is_feedback_with_its_line(self) -> None:
         agent = make_react_agent([])
-        monkeypatch.setattr("atomic_agentic.agents.react.parse_first_statement", lambda *a, **k: (_ for _ in ()).throw(ValueError("rejected")))
-        assert agent._vet("anything", new_task(agent)) == "rejected"
-        monkeypatch.setattr("atomic_agentic.agents.react.parse_first_statement", lambda *a, **k: (_ for _ in ()).throw(TypeError("bug")))
-        with pytest.raises(TypeError, match="bug"):
-            agent._vet("anything", new_task(agent))
+        source, issues = agent._vet("x = (", new_task(agent))
+        assert source == "" and issues.startswith("line 1:")
 
-    def test_statements_remaining(self) -> None:
+    def test_no_statement_is_feedback(self) -> None:
+        agent = make_react_agent([])
+        source, issues = agent._vet('"just a note"', new_task(agent))
+        assert source == "" and "no statement found" in issues
+
+    def test_the_directive_counts_the_statements_remaining_and_floors_at_zero(self) -> None:
+        from atomic_agentic.constants.prompts import STATEMENTS_REMAINING_LINE
+
         agent = make_react_agent([], statements_limit=3)
         task = new_task(agent)
-        assert agent._statements_remaining(task) == 3
-        task.completed.append(agent._vet("a = add(1, 2)", task))
-        task.completed.append(agent._vet("b = add(1, 2)", task))
-        assert agent._statements_remaining(task) == 1
-        task.failed_statements.append(agent._vet("__result__ = 1", task))
-        assert agent._statements_remaining(task) == 0
+        assert STATEMENTS_REMAINING_LINE.format(remaining=3, limit=3) in agent._render_directive(task)
+        task.attempts.append(ScriptAttempt(source="a = 1"))
+        task.attempts.append(ScriptAttempt(source="b = 1"))
+        assert STATEMENTS_REMAINING_LINE.format(remaining=1, limit=3) in agent._render_directive(task)
+        task.attempts.append(ScriptAttempt(source="c = 1", error=RuntimeError("x")))
+        task.attempts.append(ScriptAttempt(source="d = 1"))
+        assert STATEMENTS_REMAINING_LINE.format(remaining=0, limit=3) in agent._render_directive(task)
 
-    def test_statements_remaining_is_none_without_a_limit(self) -> None:
+    def test_the_directive_has_no_remaining_line_without_a_limit(self) -> None:
+        from atomic_agentic.constants.prompts import STATEMENTS_REMAINING_LINE
+
         agent = make_react_agent([], statements_limit=None)
-        assert agent._statements_remaining(new_task(agent)) is None
+        directive = agent._render_directive(new_task(agent))
+        assert STATEMENTS_REMAINING_LINE.split("{")[0] not in directive
 
-    def test_vet_returns_a_statement_numbered_after_the_run_so_far(self) -> None:
+    def test_vet_returns_the_source_as_written(self) -> None:
         agent = make_react_agent([])
-        task = new_task(agent)
-        task.completed.append(agent._vet("a = add(1, 2)", task))
-        statement = agent._vet("b = add(1, 2)", task)
-
-        assert isinstance(statement, Statement) and statement.ordinal == 1
+        assert agent._vet("a   =   add(1,2)", new_task(agent)) == ("a   =   add(1,2)", None)
 
     def test_vet_keeps_only_the_first_statement(self) -> None:
         agent = make_react_agent([])
-        statement = agent._vet("a = add(1, 2)\nb = nonexistent(1)", new_task(agent))
-        assert isinstance(statement, Statement) and statement.source == "a = add(1, 2)"
+        assert agent._vet("a = add(1, 2)\nb = nonexistent(1)", new_task(agent)) == ("a = add(1, 2)", None)
+
+    def test_vet_logs_the_dropped_statements(self, caplog) -> None:
+        agent = make_react_agent([])
+        with caplog.at_level("DEBUG"):
+            agent._vet("a = 1\nb = 2\nc = 3", new_task(agent))
+        assert "ignored 2 statement(s)" in caplog.text
 
     def test_vet_accepts_a_non_result_on_the_last_round(self) -> None:
         agent = make_react_agent([], statements_limit=1)
         task = new_task(agent)
 
-        assert isinstance(agent._vet("x = add(1, 2)", task), Statement)
-        assert isinstance(agent._vet("__result__ = add(1, 2)", task), Statement)
+        assert agent._vet("x = add(1, 2)", task)[1] is None
+        assert agent._vet("__result__ = add(1, 2)", task)[1] is None
 
     def test_vet_numbers_the_issues(self) -> None:
         agent = make_react_agent([])
-        outcome = agent._vet("x = nope(missing)", new_task(agent))
-        assert isinstance(outcome, str) and outcome.startswith("1. ")
+        source, issues = agent._vet("x = nope(missing)", new_task(agent))
+        assert source == "" and issues.startswith("1. ") and "\n2. " in issues
 
     def test_vet_rejects_a_readonly_write(self) -> None:
         agent = make_react_agent([])
         agent.get_conversation().remember("limit", 10, readonly=True)
-        outcome = agent._vet("limit = add(1, 1)", new_task(agent))
-        assert isinstance(outcome, str) and "readonly variable" in outcome
+        _, issues = agent._vet("limit = add(1, 1)", new_task(agent))
+        assert "readonly" in issues
 
 
 # --------------------------------------------------------------------------- #
@@ -519,11 +512,11 @@ class TestReActVetProfile:
         agent, other = make_react_agent([]), make_react_agent([])
         source = "z = 'ab'.zfill(5)"
 
-        assert isinstance(agent._vet(source, new_task(agent)), str)
+        assert agent._vet(source, new_task(agent))[1] is not None
         agent.sandbox.allow(str, accept=["zfill"])
 
-        assert isinstance(agent._vet(source, new_task(agent)), Statement)
-        assert isinstance(other._vet(source, new_task(other)), str)
+        assert agent._vet(source, new_task(agent)) == (source, None)
+        assert other._vet(source, new_task(other))[1] is not None
 
 
 class TestReActExecutionFailure:
@@ -534,22 +527,22 @@ class TestReActExecutionFailure:
         assert result.result == 1
         assert result.failed_call_count == 1
         record = agent.get_conversation().records[-1]
-        assert len(record.failed_statements) == 1
-        failed = record.failed_statements[0]
-        assert failed.status == "failed" and failed.steps[0].error is not None
-        assert [s.source for s in record.statements] == ["__result__ = 1"]
-
-    def test_a_failure_is_shown_next_round_then_cleared_on_acceptance(self) -> None:
+        assert [a.status for a in record.attempts] == ["failed", "done"]
+        failed = record.attempts[0]
+        assert isinstance(failed.error, RuntimeError) and failed.calls[0].error is not None
+        assert record.attempts[1].source == "__result__ = 1"
+    def test_a_failure_is_shown_next_round_until_the_next_run(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"])
         task = run_round(agent, new_task(agent))
 
-        assert [s.source for s in task.round_failures] == ["fail_tool()"]
+        assert task.last_failure is task.attempts[0]
         assert "YOUR LAST STATEMENT FAILED" in agent._render_steps(task)
 
-        task = agent.think(task)
-        assert task.round_failures == []
-        assert task.statement.source == "__result__ = 1"
-
+        task = agent.think(task)  # accepting a draft does not clear it; the next run does
+        assert task.last_failure is task.attempts[0]
+        assert task.statement == "__result__ = 1"
+        task = agent.act(task)
+        assert task.last_failure is None
     def test_a_sandbox_refusal_failure_note_carries_the_refusal_suffix(self) -> None:
         agent = make_react_agent(["r = n.strip()", "__result__ = 1"])
         agent.get_conversation().remember("n", 1)
@@ -590,15 +583,14 @@ class TestReActExecutionFailure:
         task = run_round(agent, new_task(agent))
 
         assert task.complete is True and task.generated_response is None
-        assert [s.source for s in task.failed_statements] == ["__result__ = fail_tool()"]
-        assert task.round_failures == task.failed_statements
-        assert task.statement is None
-        assert isinstance(task.failed_statements[0].steps[-1].error, RuntimeError)
-
+        assert [a.source for a in task.attempts] == ["__result__ = fail_tool()"]
+        assert task.last_failure is task.attempts[0]
+        assert task.statement == ""
+        assert isinstance(task.attempts[0].error, RuntimeError)
     def test_a_failure_with_a_round_left_does_not_raise(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], statements_limit=2)
         task = run_round(agent, new_task(agent))
-        assert task.complete is False and agent._statements_remaining(task) == 1
+        assert task.complete is False and len(task.attempts) == 1
 
     def test_async_failure_is_tolerated_with_rounds_left(self) -> None:
         agent = make_react_agent(["fail_tool()", "__result__ = 1"], record_enabled=True)
@@ -657,8 +649,7 @@ class TestReActSyncAsyncParity:
     def _view(agent: ReActAgent) -> tuple[Any, ...]:
         record = agent.get_conversation().records[-1]
         return (
-            [s.source for s in record.statements],
-            [s.source for s in record.failed_statements],
+            [(a.source, a.status) for a in record.attempts],
             record.regenerations_used,
             len(record.llm_records),
         )
@@ -712,7 +703,7 @@ class TestReActSyncAsyncParity:
 # Record and result
 # --------------------------------------------------------------------------- #
 class TestReActRecordAndResult:
-    def test_successful_run_records_statements_and_usage(self) -> None:
+    def test_successful_run_records_attempts_and_usage(self) -> None:
         agent = make_react_agent(
             ["a = add(2, 3)", "b = add(a, 1)", "__result__ = b"], record_enabled=True,
         )
@@ -720,16 +711,15 @@ class TestReActRecordAndResult:
 
         assert result.result == 6
         record = agent.get_conversation().records[-1]
-        assert [s.source for s in record.statements] == ["a = add(2, 3)", "b = add(a, 1)", "__result__ = b"]
-        assert all(isinstance(s, Statement) and s.status == "done" for s in record.statements)
-        assert record.failed_statements == ()
+        assert [a.source for a in record.attempts] == ["a = add(2, 3)", "b = add(a, 1)", "__result__ = b"]
+        assert all(a.status == "done" for a in record.attempts)
+        assert record.usage_report() == result.usage_report
 
         by_tool = {u.tool_name: u.call_count for u in result.usage_report.by_tool}
         assert by_tool == {"add": 2}
         assert result.usage_report.total_dispatched == 2
         assert result.usage_report.total_failed == 0
         assert result.failed_call_count == 0
-
     def test_failed_run_usage_counts_the_failed_call(self) -> None:
         agent = make_react_agent(
             ["fail_tool()", "add(1, 2)", "__result__ = 3"], statements_limit=3, record_enabled=True,
@@ -749,9 +739,6 @@ class TestReActRecordAndResult:
 
         assert result.result == 4
         assert result.usage_report.by_tool == () and result.usage_report.total_dispatched == 0
-        steps = [s for st in agent.get_conversation().records[-1].statements for s in st.steps]
-        assert {s.tool for s in steps} >= {"py_builtin", "__attr__"}
-
     def test_trace_tool_calls_off_drops_the_report(self) -> None:
         agent = make_react_agent(["a = add(1, 2)", "__result__ = a"], trace_tool_calls=False)
         result = agent.invoke({"prompt": "run"})
@@ -844,6 +831,50 @@ class TestReActContextBinding:
 
 
 # --------------------------------------------------------------------------- #
+# Namespace commit
+# --------------------------------------------------------------------------- #
+class TestReActNamespaceCommit:
+    def test_a_new_name_is_created_in_the_task_context(self) -> None:
+        agent = make_react_agent(["y = add(1, 2)"])
+        task = run_round(agent, new_task(agent))
+        assert task.context["y"].value == 3 and not task.context["y"].readonly
+
+    def test_a_writable_name_is_rebound_and_a_readonly_one_is_left_alone(self) -> None:
+        agent = make_react_agent(["total = add(total, limit)"])
+        agent.get_conversation().remember("total", 1)
+        agent.get_conversation().remember("limit", 10, readonly=True)
+        task = run_round(agent, new_task(agent))
+
+        assert task.context["total"].value == 11
+        assert task.context["limit"].value == 10 and task.context["limit"].readonly
+
+    def test_result_ends_the_run_and_is_not_saved(self) -> None:
+        agent = make_react_agent(["__result__ = add(1, 2)"])
+        task = run_round(agent, new_task(agent))
+        assert task.complete and task.generated_response == 3
+        assert "__result__" not in task.context
+
+    def test_an_in_place_change_persists_through_the_shared_object(self) -> None:
+        agent = make_react_agent(["notes.append(add(1, 1))"])
+        agent.get_conversation().remember("notes", [])
+        task = new_task(agent)
+        shared = task.context["notes"].value
+        task = run_round(agent, task)
+        assert shared == [2] and task.context["notes"].value == [2]
+
+    def test_a_failed_run_commits_without_restoring_or_losing_anything(self) -> None:
+        agent = make_react_agent(["notes.append(fail_tool())", "__result__ = notes"], statements_limit=3)
+        agent.get_conversation().remember("notes", [])
+        task = run_round(agent, new_task(agent))
+        assert task.last_failure is not None
+        assert task.context["notes"].value == []  # nothing was restored or lost
+
+    def test_the_start_of_round_values_are_what_a_statement_runs_against(self) -> None:
+        agent = make_react_agent(["a = add(1, 2)", "b = add(a, 1)", "__result__ = b"])
+        assert agent.invoke({"prompt": "run"}).result == 4
+
+
+# --------------------------------------------------------------------------- #
 # Rendering
 # --------------------------------------------------------------------------- #
 class TestReActRendering:
@@ -919,14 +950,12 @@ class TestReActRendering:
         assert "YOUR LAST STATEMENT FAILED" not in third
         assert "Your last statement failed" not in third
 
-    def test_multi_step_failure_note_names_the_substep_and_what_ran(self) -> None:
+    def test_failure_note_is_the_source_and_the_error(self) -> None:
         agent = make_react_agent(["x = add(multiply(2, 3), fail_tool())", "__result__ = 1"])
         agent.invoke({"prompt": "run"})
 
         steps = [m for m in agent._llm_engine.calls[1] if m["role"] == "assistant"][0]["content"]
-        assert "# sub-step `fail_tool()` failed:" in steps
-        assert "`multiply(2, 3)` -> 6" in steps
-
+        assert "x = add(multiply(2, 3), fail_tool())  # FAILED: RuntimeError('intentional failure')" in steps
     def test_budget_line_is_absent_without_a_limit(self) -> None:
         agent = self._two_round_agent(statements_limit=None)
         assert "Statements remaining" not in agent._llm_engine.calls[0][-1]["content"]
@@ -971,12 +1000,18 @@ class TestReActRendering:
 # --------------------------------------------------------------------------- #
 # post_invoke / response_to_post / context_map routing
 # --------------------------------------------------------------------------- #
-def shout(result: Any) -> str:
-    return f"{result}!"
+class TestAliasStatements:
+    def test_a_tool_alias_lives_across_rounds_and_is_not_saved_to_the_conversation(self) -> None:
+        agent = make_react_agent(["f = add", "r = f", "__result__ = 5"], context_map=["f"])
 
+        assert agent.invoke({"prompt": "go"}).result == 5
+        assert "f" not in agent.get_conversation().context
 
-def second_item(second: Any) -> str:
-    return f"second={second}"
+    def test_calling_the_alias_is_rejected_by_vet(self) -> None:
+        agent = make_react_agent(["f = add", "r = f(1, 2)"], regeneration_limit=0)
+
+        with pytest.raises(RegenerationBudgetError, match="which is not a builtin"):
+            agent.invoke({"prompt": "go"})
 
 
 class TestReActPostInvokeRouting:
