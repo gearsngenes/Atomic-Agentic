@@ -33,9 +33,8 @@ class Tool(AtomicInvokable):
     Schema comes from the wrapped target: an ``AtomicInvokable`` contributes
     its declared ``parameters``/``return_type``, and any other callable is
     introspected through ``extract_io(...)``. Name/description inference reads ``__name__``/``__doc__`` off
-    the wrapped target — for an ``AtomicInvokable`` these are kept in sync
-    with ``.name``/``.description`` by the base class itself, so no special
-    handling is needed here. ``Tool`` stays otherwise blind to what kind of
+    the wrapped target — for an ``AtomicInvokable``, its ``.name`` and its
+    raw description, without the rendered parameter bullets. ``Tool`` stays otherwise blind to what kind of
     callable it wraps, with one narrow, deliberate exception: `async_execute`
     dispatches to `async_call` for an ``AtomicInvokable`` target, since a
     plain `iscoroutinefunction` check would miss it and silently thread-offload
@@ -125,7 +124,8 @@ class Tool(AtomicInvokable):
         # requires both to resolve to non-empty strings.
         if isinstance(function, AtomicInvokable):
             source_name = function.name
-            source_doc = function.description
+            # Base text only: bullets are derived from the parameters this Tool also takes.
+            source_doc = function._description
         else:
             source_name = getattr(function, "__name__", None)
             source_doc = getattr(function, "__doc__", None)
@@ -172,17 +172,6 @@ class Tool(AtomicInvokable):
     def qualname(self) -> Optional[str]:
         """Best-effort qualified-name identity for the wrapped callable."""
         return self._qualname
-
-    def _extra_description(self) -> str:
-        """Chain into the wrapped invokable's own extra description.
-
-        AtomicInvokable-backed tools surface `self._function`'s own
-        `_extra_description()` verbatim. Plain callable-backed tools have no
-        wrapped instance to chain to, so this returns `""`.
-        """
-        if isinstance(self._function, AtomicInvokable):
-            return self._function._extra_description()
-        return ""
 
     # ------------------------------------------------------------------ #
     # Signature Building (Template Method)

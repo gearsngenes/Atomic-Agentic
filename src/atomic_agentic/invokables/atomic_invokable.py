@@ -155,29 +155,16 @@ class AtomicInvokable(ABC):
     @property
     def description(self) -> str:
         """
-        Human-friendly description, augmented with per-parameter bullets and
-        subclass/wrapper extras when present.
-
-        1. Start from `self._description` as the base text.
-        2. Collect parameters with a non-None `.description`, in declaration
-           order.
-        3. If any exist, append a blank-line-separated `- name: description`
-           bullet block; otherwise this step is a no-op.
-        4. Call `self._extra_description()`; if non-empty, append it with a
-           single newline separator; otherwise this step is a no-op.
+        Human-friendly description: ``_description``, plus a per-parameter
+        bullet block when any parameter has a description.
         """
         text = self._description
 
-        # Step 2-3: conditional per-parameter bullet block
+        # Conditional per-parameter bullet block
         described = [p for p in self._parameters if p.description is not None]
         if described:
             bullets = "\n".join(f"- {p.name}: {p.description}" for p in described)
             text = f"{text}\n\n{bullets}"
-
-        # Step 4: conditional subclass/wrapper extra content
-        extra = self._extra_description()
-        if extra:
-            text = f"{text}\n{extra}"
 
         return text
 
@@ -189,20 +176,6 @@ class AtomicInvokable(ABC):
             raise ValueError("description must be a non-empty string")
         self._description = value.strip()
         self.__doc__ = self._description
-
-    def _extra_description(self) -> str:
-        """
-        Override point for wrapper/subclass-specific description additions.
-
-        Default is `""` (no extra content). Subclasses that wrap another
-        `AtomicInvokable` instance by composition (e.g. `self._function`) must chain into *that wrapped instance's*
-        `_extra_description()` — never `super()` — since wrapping is
-        composition, not inheritance, and `super()` cannot reach an unrelated
-        class's override. Ordinary (non-wrapper) subclasses may use
-        `super()._extra_description()` normally to preserve an ancestor
-        class's own extra content.
-        """
-        return ""
 
     @property
     def full_name(self) -> str:
@@ -590,7 +563,7 @@ class AtomicInvokable(ABC):
     # ---------------------------------------------------------------- #
     def __str__(self) -> str:
         """Constructor-style dump using the augmented `description` getter
-        (per-parameter bullets and any `_extra_description()` included) for
+        (per-parameter bullets included) for
         the most comprehensive human-readable detail. Unlike `to_dict()`,
         which uses raw `_description` to avoid duplicating bullets in
         persisted metadata, `__str__` favors completeness over compactness."""

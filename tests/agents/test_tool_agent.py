@@ -60,7 +60,6 @@ def _a2a_sdk_skill_metadata(*, remote_name: str) -> A2AtomicSkillMetadata:
     return A2AtomicSkillMetadata(
         remote_name=remote_name,
         description=f"Remote skill {remote_name}.",
-        extra_description="",
         params=(
             Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
             Param(name="b", index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),

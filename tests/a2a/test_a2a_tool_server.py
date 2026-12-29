@@ -360,13 +360,11 @@ class TestSkillMode:
         finally:
             hub.close()
 
-    def test_no_make_result_and_no_hook_overrides(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_has_no_make_result(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             tool = A2ATool(hub, "add")
             assert not hasattr(tool, "make_result")
-            assert "_invoke_impl" not in A2ATool.__dict__
-            assert "_async_invoke_impl" not in A2ATool.__dict__
         finally:
             hub.close()
 

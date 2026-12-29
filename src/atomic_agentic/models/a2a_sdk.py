@@ -52,7 +52,6 @@ class A2AtomicSkillMetadata:
 
     remote_name: str
     description: str | None
-    extra_description: str
     params: tuple[Param, ...]
     return_type: tuple[str, ...]
 
@@ -73,11 +72,6 @@ class A2AtomicSkillMetadata:
         if isinstance(cleaned_description, str):
             cleaned_description = cleaned_description.strip() or None
 
-        if not isinstance(self.extra_description, str):
-            raise TypeError(
-                f"A2AtomicSkillMetadata.extra_description must be a str, got {type(self.extra_description).__name__}"
-            )
-
         if not isinstance(self.params, tuple) or not all(isinstance(p, Param) for p in self.params):
             raise TypeError("A2AtomicSkillMetadata.params must be a tuple[Param, ...]")
 
@@ -93,7 +87,6 @@ class A2AtomicSkillMetadata:
         """Return the explicit serialized dictionary representation."""
         d: dict[str, Any] = {
             "remote_name": self.remote_name,
-            "extra_description": self.extra_description,
             "params": [p.to_dict() for p in self.params],
             "return_type": list(self.return_type),
         }
@@ -109,7 +102,6 @@ class A2AtomicSkillMetadata:
 
         remote_name = d.get("remote_name")
         description = d.get("description", None)
-        extra_description = d.get("extra_description", "")
         params = d.get("params")
         return_type = d.get("return_type")
 
@@ -138,7 +130,6 @@ class A2AtomicSkillMetadata:
         return cls(
             remote_name=remote_name,
             description=description,
-            extra_description=extra_description,
             params=tuple(Param.from_dict(p) for p in coerced_params),
             return_type=return_type,
         )

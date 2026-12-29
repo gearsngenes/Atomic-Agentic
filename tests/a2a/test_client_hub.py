@@ -1360,7 +1360,6 @@ def _skill_metadata(name: str) -> A2AtomicSkillMetadata:
     return A2AtomicSkillMetadata(
         remote_name=name,
         description=f"Skill {name}.",
-        extra_description="",
         params=(),
         return_type="int",
     )

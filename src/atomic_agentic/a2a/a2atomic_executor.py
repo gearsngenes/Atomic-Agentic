@@ -96,14 +96,13 @@ class A2AtomicExecutor(AgentExecutor):
     def _build_skill_metadata(remote_name: str, invokable: AtomicInvokable) -> A2AtomicSkillMetadata:
         """
         The one place AtomicInvokable-awareness meets A2AtomicSkillMetadata --
-        raw `_description` (not the rendered getter) and `_extra_description()`
-        called directly, so the receiving proxy builds its own parameter-
-        bullet block from `params` without duplicating it.
+        raw `_description` (not the rendered getter), so the receiving side
+        builds its own parameter-bullet block from `params` without
+        duplicating it.
         """
         return A2AtomicSkillMetadata(
             remote_name=remote_name,
             description=invokable._description,
-            extra_description=invokable._extra_description(),
             params=tuple(invokable.parameters),
             return_type=invokable.return_type,
         )

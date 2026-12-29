@@ -59,12 +59,10 @@ class _FakeHub(A2AClientHub):
 def _skill(
     remote_name: str = "add",
     description: str = "Remote skill.",
-    extra_description: str = "",
 ) -> A2AtomicSkillMetadata:
     return A2AtomicSkillMetadata(
         remote_name=remote_name,
         description=description,
-        extra_description=extra_description,
         params=(
             Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
             Param(name="b", index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
@@ -159,7 +157,7 @@ class TestDescriptionFallback:
     def test_skill_mode_uses_stub_when_both_blank(self) -> None:
         hub = _FakeHub(skills={"add": _skill(description="")}, card_description="")
 
-        assert A2ATool(hub, "add")._description.startswith("A2A atomic skill proxy tool 'add'")
+        assert A2ATool(hub, "add")._description.startswith("A2A atomic skill tool 'add'")
 
     def test_description_is_replaceable_through_setter(self) -> None:
         tool = A2ATool(_FakeHub(), "add")
@@ -169,26 +167,29 @@ class TestDescriptionFallback:
         assert tool._description == "Explicit."
 
     def test_generic_mode_uses_card_then_default_text(self) -> None:
-        assert A2ATool(_FakeHub(card_description="Card text."))._description == "Card text."
+        assert A2ATool(_FakeHub(card_description="Card text."))._description.startswith("Card text.\n")
         assert A2ATool(_FakeHub(card_description=""))._description.startswith(
-            "A2A generic send-parts proxy tool"
+            "A2A generic send-parts tool"
         )
 
 
-class TestExtraDescription:
-    def test_skill_mode_surfaces_remote_extra_description(self) -> None:
-        hub = _FakeHub(skills={"add": _skill(extra_description="Output schema: [result]")})
+class TestGenericShapeGuidance:
+    @pytest.mark.parametrize("card", ["Card text.", ""])
+    def test_generic_default_description_ends_with_the_guidance(self, card: str) -> None:
+        tool = A2ATool(_FakeHub(card_description=card))
 
-        tool = A2ATool(hub, "add")
+        assert tool._description.endswith("\n" + GENERIC_SHAPE_GUIDANCE)
+        assert tool.description.index(GENERIC_SHAPE_GUIDANCE) < tool.description.index("- parts:")
 
-        assert tool._extra_description() == "Output schema: [result]"
-        assert "Output schema: [result]" in tool.description
+    def test_setter_replaces_the_guidance(self) -> None:
+        tool = A2ATool(_FakeHub())
 
-    def test_empty_by_default(self) -> None:
-        assert A2ATool(_FakeHub(), "add")._extra_description() == ""
+        tool.description = "Explicit."
 
-    def test_generic_mode_carries_shape_guidance(self) -> None:
-        assert A2ATool(_FakeHub())._extra_description() == GENERIC_SHAPE_GUIDANCE
+        assert GENERIC_SHAPE_GUIDANCE not in tool.description
+
+    def test_skill_mode_has_no_guidance(self) -> None:
+        assert GENERIC_SHAPE_GUIDANCE not in A2ATool(_FakeHub(), "add").description
 
 
 class TestPayload:

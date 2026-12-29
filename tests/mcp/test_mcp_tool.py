@@ -149,7 +149,7 @@ class TestMCPToolConstruction:
 
         tool = make_tool(hub=hub)
 
-        assert tool.description == "MCP proxy tool 'search'"
+        assert tool.description == "MCP tool 'search'"
 
     def test_blank_remote_name_raises_hub_not_found(self) -> None:
         with pytest.raises(KeyError, match="not found"):
@@ -540,7 +540,7 @@ class TestNaming:
             hub_name="files", tools={"search": search_metadata(description="")}
         )
         tool = make_tool(hub=hub)
-        assert tool.description == "MCP proxy tool 'files_search'"
+        assert tool.description == "MCP tool 'files_search'"
 
         tool.description = "Replaced."
         assert tool.description == "Replaced."

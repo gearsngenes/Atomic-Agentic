@@ -168,7 +168,6 @@ def a2a_sdk_skill_metadata(
     return A2AtomicSkillMetadata(
         remote_name=remote_name,
         description=description,
-        extra_description="",
         params=(
             make_param("a", 0, type_="int"),
             make_param("b", 1, type_="int"),
@@ -397,7 +396,7 @@ class TestToToolExistingProxyTool:
     mode) --
     an explicit Pass 4 checklist item that was previously unverified."""
 
-    def test_mcp_proxy_tool_without_overrides_returned_unchanged(self) -> None:
+    def test_mcp_tool_without_overrides_returned_unchanged(self) -> None:
         original = MCPTool(FakeMCPClientHub(), "search")
 
         result = to_tool(original)
@@ -411,7 +410,7 @@ class TestToToolExistingProxyTool:
 
         assert result[0] is original
 
-    def test_mcp_proxy_tool_with_overrides_wraps_by_reference(self) -> None:
+    def test_mcp_tool_with_overrides_wraps_by_reference(self) -> None:
         original = MCPTool(FakeMCPClientHub(), "search")
 
         result = to_tool(original, name="local_search")
@@ -429,14 +428,14 @@ class TestToToolExistingProxyTool:
 
         assert result[0] is original
 
-    def test_a2a_proxy_tool_skill_mode_without_overrides_returned_unchanged(self) -> None:
+    def test_a2a_tool_skill_mode_without_overrides_returned_unchanged(self) -> None:
         original = A2ATool(FakeA2AClientHub(), "add")
 
         result = to_tool(original)
 
         assert result is original
 
-    def test_a2a_proxy_tool_skill_mode_with_overrides_wraps_by_reference(self) -> None:
+    def test_a2a_tool_skill_mode_with_overrides_wraps_by_reference(self) -> None:
         original = A2ATool(FakeA2AClientHub(), "add")
 
         result = to_tool(original, name="local_add")
@@ -447,14 +446,14 @@ class TestToToolExistingProxyTool:
         assert result.name == "local_add"
         assert result.invoke({"a": 1, "b": 2}).result == 42
 
-    def test_a2a_proxy_tool_generic_mode_without_overrides_returned_unchanged(self) -> None:
+    def test_a2a_tool_generic_mode_without_overrides_returned_unchanged(self) -> None:
         original = A2ATool(FakeA2AClientHub())
 
         result = to_tool(original)
 
         assert result is original
 
-    def test_a2a_proxy_tool_generic_mode_with_overrides_wraps_by_reference(self) -> None:
+    def test_a2a_tool_generic_mode_with_overrides_wraps_by_reference(self) -> None:
         original = A2ATool(FakeA2AClientHub())
 
         result = to_tool(original, name="local_send")
@@ -518,7 +517,7 @@ class TestToToolMCPClientHub:
         with pytest.raises(KeyError):
             to_tool(FakeMCPClientHub(), name="")
 
-    def test_mcp_proxy_tool_invokes_fake_hub(self) -> None:
+    def test_mcp_tool_invokes_fake_hub(self) -> None:
         hub = FakeMCPClientHub(result={"structuredContent": {"result": "ok"}})
         tool = to_tool(hub, name="search")
 

@@ -39,8 +39,9 @@ class A2ATool(AtomicInvokable):
       plain JSON-safe dict normalized to/from an a2a-sdk ``Part`` via
       ``utils/a2a.py`` -- no a2a-sdk types or heuristic type-sniffing ever
       appear on its schema. The result is a dict ``{parts,
-      task_id, context_id, state}``; its shape guidance rides in the extra
-      description so a remote card's own description cannot hide it.
+      task_id, context_id, state}``; its shape guidance is part of the
+      default description, after the card's text, so replacing the
+      description replaces the guidance too.
 
     Its name is ``<hub.name>_<name>`` or ``<hub.name>_send_parts``, the
     raw name when the hub is unnamed; ``remote_name`` is the raw skill name
@@ -84,14 +85,15 @@ class A2ATool(AtomicInvokable):
             resolved_description = (
                 skill_description
                 or card_description
-                or f"A2A atomic skill proxy tool {tool_name!r}"
+                or f"A2A atomic skill tool {tool_name!r}"
             )
         else:
-            resolved_description = card_description or (
-                f"A2A generic send-parts proxy tool {tool_name!r} via "
+            base = card_description or (
+                f"A2A generic send-parts tool {tool_name!r} via "
                 f"{client_hub.transport_mode}. Sends one or more Parts to the "
                 "remote agent and returns its reply."
             )
+            resolved_description = f"{base}\n{GENERIC_SHAPE_GUIDANCE}"
 
         parameters, return_type = self._signature()
         super().__init__(
@@ -160,14 +162,6 @@ class A2ATool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     # Helpers
     # ------------------------------------------------------------------ #
-    def _extra_description(self) -> str:
-        """Skill mode surfaces the remote invokable's own extra description
-        (carried in the skill metadata); generic mode carries the part and
-        result shape guidance."""
-        if self._remote_name is not None:
-            return self._skill_metadata.extra_description
-        return GENERIC_SHAPE_GUIDANCE
-
     def _normalize_parts_input(self, kwargs: Dict[str, Any]) -> list:
         parts_input = kwargs.get("parts")
         if not isinstance(parts_input, (list, tuple)):

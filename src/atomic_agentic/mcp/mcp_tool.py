@@ -47,7 +47,7 @@ class MCPTool(AtomicInvokable):
             ) from exc
         description = (
             str(self._mcpdata.get("description") or "").strip()
-            or f"MCP proxy tool '{tool_name}'"
+            or f"MCP tool '{tool_name}'"
         )
         super().__init__(
             name=tool_name,

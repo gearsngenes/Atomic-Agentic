@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 
@@ -100,17 +100,6 @@ def make_param(
     return OptionalParam(**fields, default=default)
 
 
-class _ExtraDescriptionTool(Tool):
-    """Tool whose _extra_description is a fixed string, for flow/Tool chaining tests."""
-
-    def __init__(self, *args: Any, extra: str, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._extra = extra
-
-    def _extra_description(self) -> str:
-        return self._extra
-
-
 class TestToolConstruction:
     def test_valid_construction_from_callable(self) -> None:
         tool = Tool(
@@ -183,21 +172,18 @@ class TestToolConstruction:
         assert data["return_type"] == ["int"]
 
 
-class TestToolExtraDescription:
-    def test_plain_callable_backed_tool_has_no_extra_description(self) -> None:
-        tool = Tool(function=add, name="add")
+class TestToolWrappedDescription:
+    def test_wrapping_an_invokable_renders_its_bullets_once(self) -> None:
+        def described(x: Annotated[int, "the x"]) -> int:
+            return x
 
-        assert tool._extra_description() == ""
-        assert tool.description == tool._description
+        inner = Tool(described, "described", "Base text.")
 
-    def test_invokable_backed_tool_chains_wrapped_extra_description(self) -> None:
-        inner = _ExtraDescriptionTool(
-            function=add, name="add_extra", extra="inner extra"
-        )
-        tool = Tool(function=inner, name="chained_add")
+        outer = Tool(inner, "wrapped")
 
-        assert tool._extra_description() == "inner extra"
-
+        assert outer._description == inner._description == "Base text."
+        assert outer.description == inner.description
+        assert outer.description.count("- x: the x") == 1
 
 
 class TestToolBindingBasic:
