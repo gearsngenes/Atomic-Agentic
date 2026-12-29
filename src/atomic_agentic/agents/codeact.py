@@ -281,8 +281,9 @@ class CodeActAgent(ToolAgent):
         3. Success: write the script's data variables and finish with
            ``__result__``, whatever it is (the answer need not be data; only
            the context is).
-        4. Failure: ``_recover`` (``Sandbox.run`` has already cleared the live
-           namespace, which can hold the script's closures).
+        4. Failure: drop the returned namespace and ``_recover`` (``Sandbox.run``
+           has already cleared the live namespace, which can hold the script's
+           closures).
         """
         memo: dict[int, Any] = {}
         namespace, attempt = self._sandbox.run(
@@ -301,6 +302,7 @@ class CodeActAgent(ToolAgent):
             task.complete = True  # STATE
             return task
 
+        del namespace  # the failed attempt's traceback keeps this frame, and so its locals, alive
         self._recover(task)
         return task
 

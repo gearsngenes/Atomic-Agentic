@@ -201,6 +201,16 @@ class TestRunStatement:
         attempt, _ = agent._run_statement(new_task(agent), "a = add(1, 2)")
         assert attempt.calls == ()
 
+    def test_a_readonly_variable_is_unchanged_after_an_in_place_change(self) -> None:
+        agent = _headed()
+        agent.get_conversation().remember("items", [1, 2], readonly=True)
+        task = new_task(agent)
+
+        attempt, namespace = agent._run_statement(task, "items.append(3)")
+
+        assert attempt.error is None
+        assert task.context["items"].value == [1, 2] and namespace["items"] == [1, 2, 3]
+
     def test_the_context_value_is_shared_not_copied(self) -> None:
         agent = _headed()
         agent.get_conversation().remember("items", [1, 2])
@@ -222,7 +232,7 @@ class TestSeedTask:
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
-        with pytest.raises(ValueError, match=r"\['add'\] are also registered tool ids"):
+        with pytest.raises(ValueError, match=r"\['add'\] are also a tool id, a defined class or an import"):
             new_task(agent)
 
     @pytest.mark.parametrize(
@@ -287,31 +297,14 @@ class TestCommit:
 
         assert task.context["limit"].value == 10
 
-    def test_tool_defined_class_and_import_names_are_skipped(self) -> None:
+    def test_everything_returned_but_the_result_is_written(self) -> None:
         agent = self._agent()
         task = new_task(agent)
 
-        agent._commit(task, {"add": 1, "Point": 2, "math": 3, "kept": 4})
+        agent._commit(task, {"f": len, "cls": int, "n": 1, "__result__": 2})
 
-        assert "add" not in task.context and "Point" not in task.context and "math" not in task.context
-        assert task.context["kept"].value == 4
-
-    def test_callable_values_are_skipped(self) -> None:
-        agent = self._agent()
-        task = new_task(agent)
-
-        agent._commit(task, {"f": len, "g": lambda: 1, "cls": int, "n": 1})
-
-        assert set(task.context) - {"prompt"} == {"n"}
-
-    def test_dunders_are_skipped(self) -> None:
-        agent = self._agent()
-        task = new_task(agent)
-
-        agent._commit(task, {"__builtins__": {}, "__name__": "x", "__result__": 1, "n": 1})
-
-        assert not any(name.startswith("__") for name in task.context)
-        assert task.context["n"].value == 1
+        assert set(task.context) - {"prompt"} == {"f", "cls", "n"}
+        assert task.context["f"].value is len and task.context["n"].value == 1
 
     def test_one_write_binds_the_whole_namespace(self) -> None:
         agent = self._agent()

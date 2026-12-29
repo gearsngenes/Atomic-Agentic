@@ -182,7 +182,7 @@ class TestReActThinkActHandoff:
         task = run_round(agent, task)
         assert [a.status for a in task.attempts] == ["failed", "done"]
         assert task.last_failure is None
-        assert task.statements_used == 2
+        assert len(task.attempts) == 2
     def test_return_sets_response_and_completes(self) -> None:
         agent = make_react_agent(["__result__ = add(2, 2)"], statements_limit=1)
         task = run_round(agent, new_task(agent))
@@ -1000,6 +1000,20 @@ class TestReActRendering:
 # --------------------------------------------------------------------------- #
 # post_invoke / response_to_post / context_map routing
 # --------------------------------------------------------------------------- #
+class TestAliasStatements:
+    def test_a_tool_alias_lives_across_rounds_and_is_not_saved_to_the_conversation(self) -> None:
+        agent = make_react_agent(["f = add", "r = f", "__result__ = 5"], context_map=["f"])
+
+        assert agent.invoke({"prompt": "go"}).result == 5
+        assert "f" not in agent.get_conversation().context
+
+    def test_calling_the_alias_is_rejected_by_vet(self) -> None:
+        agent = make_react_agent(["f = add", "r = f(1, 2)"], regeneration_limit=0)
+
+        with pytest.raises(RegenerationBudgetError, match="which is not a builtin"):
+            agent.invoke({"prompt": "go"})
+
+
 class TestReActPostInvokeRouting:
     def test_post_invoke_receives_the_whole_response(self) -> None:
         agent = make_react_agent(

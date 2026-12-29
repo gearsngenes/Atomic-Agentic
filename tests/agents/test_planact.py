@@ -609,7 +609,7 @@ class TestPlanActFailureAndRepair:
         agent = make_planact_agent(["a = fail_tool()", "__result__ = 1"], replanning_limit=3, statements_limit=1)
         with pytest.raises(ReplanningBudgetError, match=r"no statements left \(statements_limit=1\)") as info:
             agent.invoke({"prompt": "run"})
-        assert info.value.limit == 3
+        assert info.value.limit == 1
         assert isinstance(info.value.__cause__, RuntimeError)
         assert agent._llm_engine.call_count == 1
 
@@ -931,7 +931,7 @@ class TestPlanActRecover:
         attempt = self._failed(agent, task)
         with pytest.raises(ReplanningBudgetError, match=r"no statements left \(statements_limit=1\)") as raised:
             agent._recover(task, attempt)
-        assert raised.value.limit == 2 and raised.value.__cause__ is attempt.error
+        assert raised.value.limit == 1 and raised.value.__cause__ is attempt.error
         assert task.repair_rounds_used == 0
 
     def test_a_statement_left_still_grants_the_repair(self) -> None:
@@ -978,6 +978,20 @@ class TestPlanActConclude:
 # --------------------------------------------------------------------------- #
 # Mutation by reference and the restricted-grammar safety corpus
 # --------------------------------------------------------------------------- #
+class TestAliasStatements:
+    def test_a_tool_alias_completes_and_is_not_saved_to_the_conversation(self) -> None:
+        agent = make_planact_agent([fenced("f = add\nr = f\n__result__ = 5")], context_map=["f"])
+
+        assert agent.invoke({"prompt": "go"}).result == 5
+        assert "f" not in agent.get_conversation().context
+
+    def test_calling_the_alias_is_rejected_by_vet(self) -> None:
+        agent = make_planact_agent([fenced("f = add\nr = f(1, 2)")], regeneration_limit=0)
+
+        with pytest.raises(RegenerationBudgetError, match="which is not a builtin"):
+            agent.invoke({"prompt": "go"})
+
+
 class TestMutationAndSafety:
     def test_method_call_mutates_the_tasks_copy_and_record_saves_it(self) -> None:
         agent = make_planact_agent(
@@ -1029,11 +1043,11 @@ class TestMutationAndSafety:
 
         assert agent.invoke({"prompt": "get a"}).result == 1
 
-    def test_mutator_on_a_readonly_variable_runs_on_the_copy(self) -> None:
+    def test_a_mutator_on_a_readonly_variable_is_discarded(self) -> None:
         agent = make_planact_agent([fenced("items.append(99)\n__result__ = items")])
         agent.get_conversation().remember("items", [1], readonly=True)
 
-        assert agent.invoke({"prompt": "go"}).result == [1, 99]
+        assert agent.invoke({"prompt": "go"}).result == [1]
         assert agent.get_conversation().context["items"].value == [1]
 
     def test_copying_a_readonly_variable_then_mutating_the_copy_works(self) -> None:

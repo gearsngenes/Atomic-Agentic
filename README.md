@@ -383,9 +383,13 @@ conditional expression and a call through anything but a builtin, tool, defined 
 imported name or attribute member is a problem. `run` checks the
 script again, so an unvetted script never runs. A failed run does not raise: it
 returns the namespace as it stood (whatever bound before the error) and the error
-in `attempt.error`. `run` shares the values you pass in, so a script that changes
-one in place changes your object; copy the context first if you need the original.
-`async_run` is the same call for async code.
+in `attempt.error`. The returned namespace is a new dict: the context variables, every
+other name the script assigned (aliases and the script's own functions and classes
+included) and `__result__`. It leaves out the names the sandbox binds itself (its
+tools, defined classes and imports) and every dunder name but `__result__`. `run` shares
+the values you pass in, so a script that changes one in place changes your object; copy
+the context first if you need the original. After a clean run the script's own globals
+stay alive (a returned function still works); after a failure `run` clears them.
 
 Its knobs: `statements_limit` (the most statements a whole run may spend, failed ones
 included and counted across repairs; a plan longer than what is left is rejected; `None`,
@@ -428,7 +432,9 @@ Each round's statement is vetted and run in the sandbox, and the run is filed as
 `ScriptAttempt` on `record.attempts`, failed ones included (`attempt.error` is set; the
 model sees the last failure next round). After every run, whatever the statement left in
 its namespace is written to the task's variables: a new name is created, a writable one is
-rebound, and a readonly one, a tool, a defined class, an import or a function is skipped.
+rebound, and a readonly one is skipped (a statement works on a copy of a readonly value, so
+an in-place change to it is discarded). A callable such as an alias (`f = add`) stays in the
+task for later statements but never reaches the conversation; only data is saved there.
 `__result__` ends the run and is never saved as a variable.
 
 Neither agent needs tools to be useful: allowed Python builtins such as

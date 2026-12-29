@@ -88,8 +88,8 @@ class TestToolAgentTask:
         assert task.last_failure is None
 
     def test_family_counters_are_not_on_the_base(self) -> None:
-        # repair_rounds_used and pending live on PlanActTask, statements_used
-        # on ReActTask, rewrites_used on CodeActTask.
+        # repair_rounds_used and pending live on PlanActTask, rewrites_used on
+        # CodeActTask.
         task = ToolAgentTask(turns=[], inputs={}, user_prompt="hi")
 
         assert not hasattr(task, "repair_rounds_used")
@@ -197,18 +197,7 @@ class TestReActTask:
         assert not hasattr(task, "failure_note")
         assert not hasattr(task, "tool_calls_used")
         assert not hasattr(task, "repair_rounds_used")
-        assert task.statements_used == 0
-
-    def test_statements_used_is_derived_not_stored(self) -> None:
-        assert "statements_used" not in ReActTask.__dataclass_fields__
-        assert isinstance(ReActTask.__dict__["statements_used"], property)
-
-    def test_statements_used_counts_every_attempt(self) -> None:
-        task = ReActTask(turns=[], inputs={}, user_prompt="hi")
-        task.attempts.append(ScriptAttempt(source="y = 1"))
-        task.attempts.append(ScriptAttempt(source="boom()", error=RuntimeError("no")))
-
-        assert task.statements_used == 2
+        assert not hasattr(task, "statements_used")
         assert not hasattr(task, "cache")
         assert not hasattr(task, "constant_values")
 

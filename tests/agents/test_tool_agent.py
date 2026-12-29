@@ -1096,6 +1096,21 @@ COMP = "కై"
 DEC = "కై"
 
 
+class Gadget:
+    """A class a sandbox can define."""
+
+
+class TestContextNameClashesWithTheSandbox:
+    @pytest.mark.parametrize("name", ["Gadget", "math", "day"])
+    def test_a_defined_class_or_import_name_is_rejected(self, name: str) -> None:
+        agent = make_stub_tool_agent(sandbox=[add], context_map={"prompt": name})
+        agent.sandbox.define(Gadget)
+        agent.sandbox.add_import("import math\nfrom datetime import date as day")
+
+        with pytest.raises(ValueError, match=f"'{name}'.*a tool id, a defined class or an import"):
+            new_task(agent)
+
+
 class TestContextNamesAcrossDoors:
     def test_every_door_reaches_one_variable(self) -> None:
         agent = make_stub_tool_agent(context_map={"prompt": COMP})

@@ -769,7 +769,12 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         }
         if error is not None:
             namespace.clear()
-        return returned, attempt
+        try:
+            return returned, attempt
+        finally:
+            # an error's traceback keeps this frame alive through ``f_back``, and the frame
+            # keeps its locals: drop the one that holds the script's values
+            del returned
 
     def _contain(
         self, namespace: dict[str, Any], script_classes: dict[int, type], defined_ids: set[int],

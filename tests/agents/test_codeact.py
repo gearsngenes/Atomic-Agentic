@@ -219,7 +219,7 @@ class TestAct:
 
         assert result.result == [1] and result.rewrites_used == 1
 
-    def test_a_failed_attempt_clears_the_namespace(self) -> None:
+    def test_a_failed_attempt_returns_its_variables_and_the_next_one_starts_clean(self) -> None:
         agent = make("x = 1\nraise ValueError('boom')", "__result__ = 2", rewrite_limit=1)
         returned: list[dict[str, Any]] = []
         original = agent.sandbox.run
@@ -232,7 +232,7 @@ class TestAct:
         agent.sandbox.run = spy  # type: ignore[method-assign]
         agent.invoke({"prompt": "go"})
 
-        assert returned[0] == {} and returned[1]["__result__"] == 2
+        assert returned[0] == {"x": 1} and returned[1] == {"__result__": 2}
 
     @pytest.mark.parametrize("mode", MODES)
     def test_a_rewrite_sees_the_failure_and_succeeds(self, mode: str) -> None:
@@ -349,7 +349,7 @@ class TestContext:
         assert agent.invoke({"prompt": "go"}).result == ["coffee"]
 
     def test_sandbox_names_and_non_data_are_not_written(self) -> None:
-        names = ("len", "price_of", "gen", "helper", "kept")
+        names = ("len", "price_of", "gen", "helper", "kept")  # len shadows a builtin: plain data, so it is kept
         script = "len = 1\nprice_of = 2\ngen = (i for i in [1])\ndef helper():\n    pass\nx: int = 1\nkept = 3"
         agent = make(script)
         task = agent.create_task({"prompt": "go"})
@@ -357,8 +357,23 @@ class TestContext:
 
         agent.act(agent.think(task))
 
-        assert [n for n in names if n in task.context] == ["kept"]
+        assert [n for n in names if n in task.context] == ["len", "kept"]
         assert "x" in task.context
+
+    def test_script_functions_classes_and_imports_are_not_written(self) -> None:
+        box = Sandbox([price_of], is_codeact=True)
+        box.add_import("import math")
+        agent = make(
+            "def helper():\n    return 1\nclass K:\n    pass\nkept = math.sqrt(4)\n__result__ = helper()",
+            tools=box, context_map=["kept", "helper", "K", "math"],
+        )
+        task = agent.create_task({"prompt": "go"})
+        task = agent.pre_process(agent.summarize(task))
+
+        agent.act(agent.think(task))
+
+        assert [n for n in ("helper", "K", "math", "kept") if n in task.context] == ["kept"]
+        assert task.generated_response == 1
 
     def test_instances_of_script_classes_are_written(self) -> None:
         agent = make(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import datetime
 import inspect
@@ -723,6 +722,38 @@ class TestRun:
         assert namespace["Counter"]().bump() == 1
         assert namespace["later"]() == 5
 
+    def test_the_returned_namespace_holds_no_name_the_sandbox_binds(self) -> None:
+        box = _code_box()
+        box.define(Ledger)
+        box.add_import("import math\nfrom datetime import date as day")
+
+        namespace, attempt = box.run("x: int = 1\ny = math.sqrt(4) + add(1, 1) + Ledger().add(1)\n__result__ = y")
+
+        assert attempt.error is None
+        assert set(namespace) == {"x", "y", "__result__"}
+
+    def test_the_returned_namespace_keeps_context_aliases_and_script_functions(self) -> None:
+        box = _code_box()
+        namespace, attempt = box.run(
+            "f = add\ndef later():\n    return f(1, 2)\nc = c + 1\n__result__ = later()", {"c": 1},
+        )
+
+        assert attempt.error is None
+        assert set(namespace) == {"c", "f", "later", "__result__"}
+        assert namespace["f"] is box["add"] and namespace["later"]() == 3 and namespace["c"] == 2
+
+    def test_a_failed_run_keeps_its_variables_but_clears_the_live_namespace(self) -> None:
+        namespace, attempt = _code_box().run("x = 1\ndef later():\n    return x\nraise ValueError('boom')")
+
+        assert isinstance(attempt.error, ValueError)
+        assert namespace["x"] == 1 and "later" in namespace
+        assert namespace["later"].__globals__ == {}
+
+    def test_a_clean_run_leaves_the_live_namespace_working(self) -> None:
+        namespace, _ = _code_box().run("def later():\n    return add(1, 2)")
+
+        assert namespace["later"].__globals__["add"] is not None and namespace["later"]() == 3
+
     def test_a_function_from_a_traced_run_still_works_after_it(self) -> None:
         namespace, attempt = _code_box().run("def later():\n    return add(2, 3)", trace=True)
 
@@ -960,25 +991,6 @@ class TestErrorScrubbing:
 
         assert str(error) == "<instance of Bad>"
         assert "Bad" in "".join(traceback.format_exception(error))
-
-
-class TestAsyncRun:
-    def test_it_matches_run(self) -> None:
-        namespace, attempt = asyncio.run(_code_box().async_run("x = add(1, 2)", trace=True))
-
-        assert namespace["x"] == 3 and [step.tool for step in attempt.calls] == ["add"]
-
-    def test_a_script_may_await_at_top_level(self) -> None:
-        namespace, attempt = asyncio.run(
-            _code_box().async_run("async def f():\n    return 2\nx = await f()")
-        )
-
-        assert attempt.error is None and namespace["x"] == 2
-
-    def test_a_failed_run_is_not_raised(self) -> None:
-        namespace, attempt = asyncio.run(_code_box().async_run("raise ValueError('boom')"))
-
-        assert isinstance(attempt.error, ValueError)
 
 
 class Ledger:
@@ -1395,7 +1407,7 @@ class TestAddImport:
         namespace, attempt = box.run(script)
 
         assert attempt.error is None and namespace["out"] == (4.0, "2026-01-03")
-        assert "math" in namespace
+        assert set(namespace) == {"out"}
 
     def test_a_stripped_import_does_not_shift_the_line_numbers(self) -> None:
         box = _code_box()

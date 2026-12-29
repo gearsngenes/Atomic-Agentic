@@ -516,8 +516,21 @@ class TestToolNameAndContextChecks:
     def test_other_names_pass(self, name: str) -> None:
         check_script_tool_name(name)
 
-    def test_context_clashes_name_only_tool_ids(self) -> None:
-        assert script_context_clashes(["class", "add", "ok"], {"add"}) == ["add"]
+    def test_context_clashes_name_tool_ids_defined_classes_and_imports(self) -> None:
+        def add(x: int, y: int) -> int:
+            """Adds."""
+            return x + y
+
+        class _Defined:
+            """A class the sandbox defines."""
+
+        box = Sandbox([add], is_codeact=True)
+        box.define(_Defined)
+        box.add_import("import math\nfrom datetime import date as day")
+
+        assert script_context_clashes(["class", "add", "_Defined", "math", "day", "date", "ok"], box) == [
+            "_Defined", "add", "day", "math",
+        ]
 
     def test_reserved_context_names_cover_framework_and_builtin_names(self) -> None:
         names = ["ok", "_x", "attr_call", "__attr__", "len", "id", "_SUB_0", "__x__", "task_result_1"]
