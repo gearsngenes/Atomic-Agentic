@@ -5,6 +5,41 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a39.post4] - 2026-12-29
+
+Statement agents on `Sandbox.run`. `ReActAgent` and `PlanActAgent` now vet and run each statement through the same sandbox call as `CodeActAgent`, so the three tool agents share one vet, one attribute and builtin gate and one tool-call trace. The statement parser, hoisting, concurrency and the second gate module are gone. `PlanActAgent` runs its plan one statement at a time and both families share one `statements_limit` budget. `Sandbox.run` now returns a filtered namespace. This release carries breaking changes.
+
+### Added
+
+- `Sandbox(..., is_codeact=False)` sandboxes (ReAct and PlanAct) vet under a statement grammar: one assignment or one call per statement, a name bound before it is used, no `def`, `class`, `lambda`, `for`, `if`, `try`, comprehension, conditional expression, walrus or augmented assignment. `and`/`or` short-circuit. `add_import` and `define` work on these sandboxes.
+- `PlanActAgent(statements_limit=...)`, default `None` (no cap): the most statements a whole run may spend, repairs included, one per statement whether or not it calls a tool. A plan longer than the statements left is rejected and costs a regeneration.
+- `ReActAgent` and `PlanActAgent` keep one `ScriptAttempt` per statement on the task and the record (`attempts`); `usage_report` and `failed_call_count` read from them.
+- An opt-in live suite, `tests/integration/test_live_tool_agents.py`, runs ReAct and PlanAct against OpenAI, Anthropic and Mistral models (`AA_RUN_LIVE_LLM_TESTS=1`, models from `AA_TEST_*_MODEL`) and prints a table of regenerations, statements and failed calls.
+
+### Changed
+
+- breaking: `Sandbox.run` returns a new namespace holding the context variables, every other name the code assigned (callables and the script's own functions and classes included) and `__result__`. It leaves out the names the sandbox binds itself (tools, defined classes, imported names) and every dunder but `__result__`. It shares the context values as given, and after a failure it clears the live namespace itself. `CodeActAgent` copies its context first.
+- breaking: `PlanActAgent` and `ReActAgent` take `statements_limit` and no longer accept `tool_calls_limit`; `statement_concurrency_limit` is removed. Statements run one at a time, in order; there are no batches and no concurrency.
+- breaking: an empty `PlanActAgent` plan, or a plan of only notes, is rejected.
+- breaking: records and tasks hold `attempts` (one `ScriptAttempt` per statement) in place of `statements` and `failed_statements`. `ToolStatementTask` is removed, and a `ScriptAttempt` call dict no longer carries `kind`, `name` or `text`.
+- breaking: `ImportClause` is reshaped (a clause owns the names it binds), `import math` binds a facade of the module's public names, a from-import of a module or of a non-builtin instance raises, and `to_dict()["imports"]` is a list.
+- breaking: the names `py_builtin` and `_SUB_` are no longer reserved.
+- breaking: a script may not bind a name the sandbox owns (a tool, a defined class, an imported name or a builtin) at module scope, in all three tool-agent families: `line N: cannot assign to 'len': it is a builtin.` Parameters and names inside a function stay free.
+- breaking: a context variable named like a defined class or an import raises `ValueError` before any model call, as a tool-name clash already did.
+- `ReActAgent` and `PlanActAgent` prompts describe the real runtime (sequential statements, real short-circuit, the statements budget, `__result__` ending the run, one failure per round). The repair round's heading is `# THE STATEMENT THAT FAILED:`, and the shared RUNTIME CONTEXT paragraph in all three prompts says every assigned name becomes a variable and `__result__` is the one reserved for the final answer.
+- The refusal for a `try` statement tells the model to write no handler, and the one for a conditional expression points to `and`/`or` or to choosing after seeing the value.
+- Statement agents run a readonly variable as a copy, so an in-place change to it (`xs.append(9)`) is discarded and it keeps its starting value; a name bound to a callable (`f = add`) stays in the task context as an ordinary variable and never reaches the conversation.
+- `ReplanningBudgetError.limit` carries `statements_limit` when the statements ran out, and `replanning_limit` when the repairs did.
+
+### Fixed
+
+- An invocation whose wall clock stepped back no longer fails: `ended_at` is never earlier than `started_at`.
+
+### Removed
+
+- breaking: `Sandbox.async_run`.
+- The statement parser, hoisting and step builder (`utils/script.py`, `utils/statements.py`), `agents/statement_gates.py` and `models/agents/statement_models.py` are deleted; their checks live in the shared sandbox gate and the statement vet.
+
 ## [2.0.0a39.post3] - 2026-12-26
 
 Sandbox run, class and import ergonomics, result addressing and conversation compaction. `Sandbox` can now vet and run a script by itself (`vet`, `run`, `async_run`), accept real classes by name (`define`), registered imports (`add_import`), a rule for instances that outlive a run (`instance_level`) and class rules that let scripts write ordinary classes with `super()`. Agents can summarize a long conversation: set `summary_instructions` and the agent's own model writes a summary into the call's record, and later calls show it in place of the turns before it. This release carries breaking changes to the sandbox's public surface (`attr_level`, `allow`, the member tables), to what a CodeAct run saves, and to which class bases a script may use.
