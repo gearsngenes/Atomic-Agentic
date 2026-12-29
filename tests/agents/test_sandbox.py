@@ -923,7 +923,7 @@ class TestInstanceLevel:
         box = Sandbox([add], is_codeact=True, instance_level="retain")
         box.define(_Shelf)
 
-        _, attempt = box.run("class _Shelf:\n    pass\nitem = _Shelf()")
+        _, attempt = box.run("def make():\n    class _Shelf:\n        pass\n    return _Shelf()\nitem = make()")
 
         assert isinstance(attempt.error, ScriptContainmentError) and "Use another class name" in str(attempt.error)
         assert list(box.defined) == ["_Shelf"] and box.defined["_Shelf"].cls is _Shelf

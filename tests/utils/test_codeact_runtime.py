@@ -162,7 +162,7 @@ class TestGates:
             "tb_frame = 1\ntry:\n    raise Exception()\nexcept Exception as e:\n    __result__ = e.tb_frame",
             "func = 1\n__result__ = add.func",
             "mro = 1\n__result__ = int.mro()",
-            "class S(str):\n    pass\nformat = 1\n__result__ = S('{0}').format",
+            "class S(str):\n    pass\ndef f(format):\n    pass\n__result__ = S('{0}').format",
         ],
     )
     def test_refused(self, source: str) -> None:
@@ -336,12 +336,12 @@ class TestAttackReview:
         ],
     )
     def test_a_name_the_script_defines_is_still_gated_at_run_time(self, name: str, expression: str) -> None:
-        # defining the name makes it "known" to the vet; the run-time gate decides
-        refused(f"class A:\n    pass\ndef {name}(): pass\n__result__ = {expression}")
+        # a parameter of that name makes it "known" to the vet (it never binds at module scope); the run-time gate decides
+        refused(f"class A:\n    pass\ndef f({name}): pass\n__result__ = {expression}")
 
     @pytest.mark.parametrize("name", ["func", "invoke", "name", "full_name", "set_defaults", "to_dict", "__dict__"])
     def test_a_raw_tool_object_shows_nothing(self, name: str) -> None:
-        refused(f"def {name}(): pass\n__result__ = add.{name}", tools={"add": Tool(add, name="add")})
+        refused(f"def f({name}): pass\n__result__ = add.{name}", tools={"add": Tool(add, name="add")})
 
     def test_a_tool_cannot_be_assigned_to(self) -> None:
         refused("add.x = 1", tools={"add": Tool(add, name="add")})
@@ -362,11 +362,11 @@ class TestAttackReview:
     def test_loops_in_script_hooks_and_handlers_are_stopped(self, source: str) -> None:
         assert isinstance(Run(source, timeout=0.3).error, ScriptTimeoutError)
 
-    def test_a_name_that_resembles_a_builtin_is_just_a_variable(self) -> None:
-        # Python normalizes identifiers (NFKC) before the vet sees them
+    def test_a_name_that_resembles_a_builtin_is_the_builtin(self) -> None:
+        # Python normalizes identifiers (NFKC) before the vet sees them, so the bind is refused as a builtin's
         run = Run("\uff45val = 1\n__result__ = eval")
 
-        assert run.result == 1
+        assert "cannot assign to 'eval': it is a builtin" in str(run.error)
 
 
 class Ledger:

@@ -23,7 +23,9 @@ from typing import TYPE_CHECKING, Any
 from ..constants.agents import DUNDER_ATTRIBUTE_PATTERN, SCRIPT_RESULT_NAME, TASK_RESULT_PREFIX
 from ..constants.prompts import SANDBOX_REFUSAL
 from ..constants.sandbox import STATEMENT_NODES
-from .codeact import _FILENAME, _FLAGS, _FRAMEWORK_NAMES, _TOO_DEEP, _importable_kind, _registered_import
+from .codeact import (
+    _FILENAME, _FLAGS, _FRAMEWORK_NAMES, _TOO_DEEP, _importable_kind, _registered_import, bound_name_reason,
+)
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
@@ -187,19 +189,10 @@ def _check(
         """The rules for the name an assignment binds."""
         if name == SCRIPT_RESULT_NAME:
             return
-        if name in _FRAMEWORK_NAMES:
-            reason = "reserved by the framework"
-        elif name in tools:
-            reason = "a registered tool"
-        elif name in sandbox.defined:
-            reason = "a defined class"
-        elif name in imported:
-            reason = "an imported name"
-        elif name in sandbox.builtins or hasattr(builtins, name):
-            reason = "a builtin"
-        elif _TASK_RESULT.fullmatch(name) or name in readonly:
+        reason = bound_name_reason(name, sandbox, tools)
+        if reason is None and (_TASK_RESULT.fullmatch(name) or name in readonly):
             reason = "a readonly variable"
-        else:
+        if reason is None:
             return
         problems.add((line, f"cannot assign to {name!r}: it is {reason}."))
 

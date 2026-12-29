@@ -349,16 +349,25 @@ class TestContext:
         assert agent.invoke({"prompt": "go"}).result == ["coffee"]
 
     def test_sandbox_names_and_non_data_are_not_written(self) -> None:
-        names = ("len", "price_of", "gen", "helper", "kept")  # len shadows a builtin: plain data, so it is kept
-        script = "len = 1\nprice_of = 2\ngen = (i for i in [1])\ndef helper():\n    pass\nx: int = 1\nkept = 3"
+        names = ("gen", "helper", "kept")
+        script = "gen = (i for i in [1])\ndef helper():\n    pass\nx: int = 1\nkept = 3"
         agent = make(script)
         task = agent.create_task({"prompt": "go"})
         task = agent.pre_process(agent.summarize(task))
 
         agent.act(agent.think(task))
 
-        assert [n for n in names if n in task.context] == ["len", "kept"]
+        assert [n for n in names if n in task.context] == ["kept"]
         assert "x" in task.context
+
+    def test_a_script_that_binds_a_sandbox_name_is_refused_at_vet_and_nothing_is_written(self) -> None:
+        agent = make("len = 1\nprice_of = 2\nkept = 3", "kept = 3\n__result__ = kept", rewrite_limit=1)
+
+        assert agent.invoke({"prompt": "go"}).result == 3
+
+        first = agent.get_conversation().records[-1].attempts[0]
+        assert "cannot assign to 'len': it is a builtin" in str(first.error)
+        assert "cannot assign to 'price_of': it is a registered tool" in str(first.error)
 
     def test_script_functions_classes_and_imports_are_not_written(self) -> None:
         box = Sandbox([price_of], is_codeact=True)

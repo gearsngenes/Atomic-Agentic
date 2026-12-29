@@ -24,7 +24,7 @@ import builtins
 import importlib
 import textwrap
 import traceback
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from itertools import groupby
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from ..models.agents.script_models import ScriptAttempt
 
 __all__ = [
+    "bound_name_reason",
     "check_script",
     "check_script_tool_name",
     "class_attribute_names",
@@ -106,6 +107,50 @@ def script_context_clashes(names: Iterable[str], sandbox: Sandbox) -> list[str]:
     variable could not be used unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
     bound = {*sandbox, *sandbox.defined, *(name for clause in sandbox.imports for name in clause.bound_names)}
     return sorted(n for n in names if n in bound)
+
+
+def bound_name_reason(name: str, sandbox: Sandbox, tool_names: Collection[str]) -> str | None:
+    """Why a script may not bind ``name`` itself: "reserved by the framework", "a registered tool",
+    "a defined class", "an imported name" or "a builtin"; ``None`` when the bind is free.
+    ``__result__`` is free. A bind of any of these would leave the script's value in the
+    returned namespace under a name the sandbox owns."""
+    if name == SCRIPT_RESULT_NAME:
+        return None
+    if name in _FRAMEWORK_NAMES:
+        return "reserved by the framework"
+    if name in tool_names:
+        return "a registered tool"
+    if name in sandbox.defined:
+        return "a defined class"
+    if any(name in clause.bound_names for clause in sandbox.imports):
+        return "an imported name"
+    if name in sandbox.builtins or hasattr(builtins, name):
+        return "a builtin"
+    return None
+
+
+def _module_binds(tree: ast.Module) -> Iterator[tuple[str, int]]:
+    """Every ``(name, line)`` the script binds at module scope, in any module-level compound statement.
+    Function, lambda and class bodies are not entered (their names never persist); a comprehension
+    is entered only for its walrus targets, which bind in the enclosing scope."""
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield node.name, node.lineno
+            stack.extend(node.decorator_list)
+        elif isinstance(node, ast.Lambda):
+            continue
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            stack.extend(n for n in ast.walk(node) if isinstance(n, ast.NamedExpr))
+        else:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                yield node.id, node.lineno
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                yield node.name, node.lineno
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                yield node.rest, node.lineno
+            stack.extend(ast.iter_child_nodes(node))
 
 
 def _identifier(node: ast.AST) -> str | None:
@@ -412,6 +457,7 @@ def _find_problems(
         return None, ["no code found in the reply; reply with one ```python block."]
 
     # 2. What the script defines, anywhere: a definition may sit below its use
+    tool_names = set(tool_names)
     nodes = list(ast.walk(tree))
     defined = {name for node in nodes if not _is_read(node) and (name := _identifier(node))}
     assigned_attrs = {
@@ -468,6 +514,10 @@ def _find_problems(
     for node, name in _class_body_bindings(tree):
         if DUNDER_ATTRIBUTE_PATTERN.fullmatch(name) and name not in CLASS_DUNDERS:
             problems.add((node.lineno, f"defining {name!r} in a class is {SANDBOX_REFUSAL}."))
+    for name, line in _module_binds(tree):  # a framework name is already reported above
+        reason = None if name in _FRAMEWORK_NAMES else bound_name_reason(name, sandbox, tool_names)
+        if reason:
+            problems.add((line, f"cannot assign to {name!r}: it is {reason}."))
     for node in nodes:
         if isinstance(node, ast.ClassDef):
             for base in node.bases:
