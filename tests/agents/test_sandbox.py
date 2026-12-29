@@ -919,13 +919,12 @@ class TestInstanceLevel:
         assert isinstance(attempt.error, ScriptContainmentError) and "top-level class statement" in str(attempt.error)
         assert box.defined == {}
 
-    def test_a_name_that_is_taken_by_another_class_cannot_be_retained(self) -> None:
+    def test_a_script_cannot_redefine_a_defined_class(self) -> None:
         box = Sandbox([add], is_codeact=True, instance_level="retain")
         box.define(_Shelf)
 
-        _, attempt = box.run("def make():\n    class _Shelf:\n        pass\n    return _Shelf()\nitem = make()")
-
-        assert isinstance(attempt.error, ScriptContainmentError) and "Use another class name" in str(attempt.error)
+        with pytest.raises(ValueError, match="cannot assign to '_Shelf': it is a defined class"):
+            box.run("class _Shelf:\n    pass\nitem = _Shelf()")
         assert list(box.defined) == ["_Shelf"] and box.defined["_Shelf"].cls is _Shelf
 
     def test_leaving_retain_keeps_the_classes_it_defined(self) -> None:

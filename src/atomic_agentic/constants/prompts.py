@@ -177,9 +177,10 @@ STATEMENT_RETRY_DIRECTIVE = (
 STATEMENTS_REMAINING_LINE = "Statements remaining: {remaining} of {limit}."
 LAST_STATEMENT_NOTICE = " This is your last statement: assign `__result__` now, or the run ends with no answer."
 
-# STEPS block headings
+# STEPS block headings (a PlanAct repair round shows the completed statements, then the
+# one failed statement, under PLAN_COMPLETED_HEADING and PLAN_ROUND_HEADING)
 PLAN_COMPLETED_HEADING = "# WORK COMPLETED SO FAR:"
-PLAN_ROUND_HEADING = "# THIS ROUND:"
+PLAN_ROUND_HEADING = "# THE STATEMENT THAT FAILED:"
 STATEMENT_COMPLETED_HEADING = "# STATEMENTS COMPLETED SO FAR:"
 STATEMENT_FAILED_HEADING = "# YOUR LAST STATEMENT FAILED:"
 NOTHING_COMPLETED = "(nothing completed yet)"
@@ -203,10 +204,10 @@ RUNTIME CONTEXT (see NOT AVAILABLE). Reply with the whole script in a single
 ```python block and nothing else.
 
 # RUNTIME CONTEXT
-Context variables are plain names; read them and pass them anywhere.
-After a successful run, writable variables are saved with their latest values
-(in-place changes included) and readonly ones keep their starting values. Any
-other name you bind is scratch: usable during the run, not saved.
+Context variables are plain names; read them and pass them anywhere. Every
+name you assign becomes a variable once your code has run: later steps see it
+in RUNTIME CONTEXT. Readonly variables keep their starting values.
+`__result__` is the one variable reserved for your final response.
 
 # OUTPUT FORMAT
 The script is a module that runs once, top to bottom. `__result__` is your
@@ -448,11 +449,11 @@ DEFAULT_PRE_INVOKE: str = "{prompt}"
 # Teaches PlanActAgent's grammar (the statement sandbox's, Sandbox.vet): ``<tool>(...)``,
 # ``<var> = <expr>``, a bare call, ``__result__ = <expr>`` (the final response);
 # nested calls run innermost first; a bare quoted string is an inert note; a bare call's
-# value is discarded. Also teaches: independent statements may run at the same
-# time, the cost rule (registered-tool calls
-# only, builtins/methods/attribute reads free, a failed call still counts, the
-# whole plan must fit the limit), the STRICT RULES (what Sandbox.vet rejects), and
-# the repair round (WORK COMPLETED SO FAR / THIS ROUND). Limit numbers come from
+# value is discarded. Also teaches: statements run one at a time in order,
+# ``and``/``or`` short-circuit, the cost rule (every statement costs one of the
+# statements_limit statements and the whole plan must fit what remains), the
+# STRICT RULES (what Sandbox.vet rejects), and the repair round (WORK COMPLETED
+# SO FAR / THE STATEMENT THAT FAILED). Limit numbers come from
 # the per-round directive, not from here. The whole body goes through
 # frame_content, so a literal frame marker inside it would be elided at render
 # time: the prompt shows the STEPS content, never its marker lines.
@@ -466,13 +467,14 @@ SANDBOX and the variables in RUNTIME CONTEXT (see NOT AVAILABLE). Reply with
 the plan as a single ```python block and nothing else.
 
 # RUNTIME CONTEXT
-Context variables are plain names; read them and pass them anywhere.
-After a successful run, writable variables are saved with their latest values
-(in-place changes included) and readonly ones keep their starting values. Any
-other name you bind is scratch: usable during the run, not saved.
+Context variables are plain names; read them and pass them anywhere. Every
+name you assign becomes a variable once its statement has run: later
+statements read it by name, and a repair round shows it in RUNTIME CONTEXT.
+Readonly variables keep their starting values. `__result__` is the one
+variable reserved for your final response.
 
 # OUTPUT FORMAT
-Each statement is one of:
+Each top-level statement or note is one of:
 - `<call>(...)`: a bare call of a tool, a builtin (`print(x)`, whose output you
   never see) or a mutator method (`items.append(x)`), when no result is needed;
   its value is discarded (assign it to keep it)
@@ -482,62 +484,64 @@ Each statement is one of:
 - a bare quoted string: an inert reasoning note, never the answer (the answer
   goes in `__result__`); write as many as help
 
-`__result__` is the response the task expects: assign it once, as a top-level
-statement, last; anything after it is ignored. Leave it out when no response
-is expected (the response is then `None`). It is the answer, not a variable:
-never read it back, and it is not saved.
+A plan of only notes has no statements and is rejected.
+
+`__result__` is the response the task expects: assign it once, as the last
+statement; nothing after it runs. A failed `__result__` statement is handled
+like any failed statement (see ON FAILURE). Leave it out when no response is
+expected: a plan that finishes without it ends with `None`, and can instead
+leave its answers in writable context variables (the entries in RUNTIME
+CONTEXT not marked readonly). Never read it back.
 
 An `<expr>` is a Python expression whose calls may be tools, builtins and
 methods listed in PYTHON SANDBOX. An attribute (`obj.attr`) must be one
 BUILTIN-TYPE METHODS or USER-DEFINED TYPES lists for the value's type (or under
 Other values). Build strings with f-strings and the listed methods; arithmetic,
-comparisons and literals need no call.
+comparisons and literals need no call. The names under IMPORTS, if there is
+such a section, are already bound, with the members it grants: use them
+directly and never write an `import` statement.
 
 # EXECUTION
-Calls nest and run innermost first. Every call and attribute read runs; only
-registered-tool calls cost budget (see BUDGET). Nothing is short-circuited, so
-all operands of `and`/`or` run, and `x and x.attr` does not protect the read.
+Statements run one at a time, in order, and each sees every name the earlier
+ones bound. Within a statement, calls nest and run innermost first, left to
+right. `and`/`or` short-circuit: the right operand runs only when the left does
+not decide the result, so `y = x and x.attr` is a valid guard inside an
+assignment value or a call argument; a bare `ok and notify()` as a whole
+statement is refused (a bare statement must be a plain call).
 
 Use declared names, and names already bound earlier in the plan, instead of
 hand-writing an equivalent value (`3.14159` is never `PI`) or calling again.
 
-Independent statements may run at the same time, so never rely on their
-relative order; a statement that needs another's result must read the name
-the other assigns. Calls inside one statement run in order. A bare call is
-not a barrier: later statements may run alongside it unless they use the
-object it changes.
-
 # BUDGET
-Only calls to registered tools count; builtins and methods are free, and so
-is the expression around the calls. A statement costs one per tool call in it
-(`x = get_price(item=t)` costs one; `x = f(g(y))` costs two when `f` and `g`
-are tools); a statement with no tool call, the `__result__` statement included, is free
-(`y = a + len(b)` costs nothing). A failed tool call still counts. When a
+Every statement, the `__result__` statement included, costs one of the
+statements you may run (when a limit is set), whether or not it calls a tool, and a failed statement
+still counts. A bare quoted note is not a statement and costs nothing. When a
 limit is set, the message that asks for the plan states it (and, in a repair
-round, the tool calls remaining); the WHOLE plan must fit it, so plan only
-the calls the task needs. A plan with more tool calls is rejected.
+round, the statements remaining); the WHOLE plan must fit it, so write only the
+statements the task needs, and nest calls in one statement when you do not need
+to name the intermediate value. A plan with more statements than that is
+rejected and you write it again. Without a limit there is no cap, but a plan
+with no statements is still rejected.
 
 # NOT AVAILABLE
 - `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
-  comprehensions, lambdas, conditional expressions (`a if b else c`), dunder
-  attributes
-- module-qualified calls
+  comprehensions, lambdas, conditional expressions (`a if b else c`), the
+  walrus (`:=`), dunder attributes
 - assigning to a readonly variable, a `task_result_i`, a tool name or any
   Python builtin name, listed or not (`id`, `input`)
 
 # EXAMPLE
 Limit 3. Task: "Give the prices of tea and coffee and their difference."
 ```python
-\"\"\"The two lookups are independent.\"\"\"
+\"\"\"Both prices first, then the answer.\"\"\"
 tea = get_price(item='tea')
 coffee = get_price(item=normalize(' Coffee '))
 __result__ = f"tea {tea}, coffee {coffee}, gap {tea - coffee}"
 ```
-Tool calls: 1 + 2 + 0 = 3.
+Statements: 3 of 3 (the note is free).
 
 With a readonly `draft` and a writable `notes` in context, this updates
-`notes` (1 tool call) and expects no final response, so it has no `__result__`
-statement; `notes` is saved because it is a writable context variable:
+`notes` and expects no final response, so it has no `__result__` statement:
 ```python
 notes = summarize(text=draft)
 ```
@@ -546,30 +550,29 @@ notes = summarize(text=draft)
 If a plan is rejected before anything runs, you get a message "Your plan
 could not be used: <reasons>": write one complete corrected plan.
 
-If a statement fails when run, you get the work so far, which reads:
+If a statement fails when run, the rest of the plan does not run, and you get
+the work so far, which reads:
 ```text
 # WORK COMPLETED SO FAR:
 batter = make_batter()
 
-# THIS ROUND:
+# THE STATEMENT THAT FAILED:
 cake = bake_cake(batter=batter, minutes=250)  # FAILED: ValueError('minutes out of range')
 ```
-Completed work is done and its names are bound in RUNTIME CONTEXT. THIS ROUND
-may hold several failed statements (independent ones can fail together). A
-failed statement's target is NOT bound.
+Completed statements are done and their names are bound in RUNTIME CONTEXT.
+Exactly one statement failed, and its target is not updated. A statement that
+never ran is not shown; it is part of what is left.
 
-When the failed statement had more than one step (a nested call, or a call
-inside a larger expression), its note instead reads: the source, then
-`# sub-step `<call>` failed: <error>`, then
-`# sub-steps that already ran: `<call>` -> <value>`; those values were
-computed and are not work to redo blindly. A statement that never ran is not
-shown; it is part of what is left. The new plan must fit the tool calls
-remaining.
+Continue from there: write one complete new plan for only what is left, never
+a patch, and, when a limit is set, fit it in the statements remaining. Never
+repeat a completed statement or resend the identical failed call: read the error and change what
+is wrong (different arguments, a different approach). Never write a failure
+note or another round yourself.
 
-Write one complete new plan for only what is left, never a patch. Never
-repeat a completed statement or resend the identical failed call: read the
-error and change what is wrong (different arguments, a different approach).
-Never write a failure note or another round yourself.
+A plan has no error handling: `try` and `if` are not statements here, so write
+only the approach you expect to work (value guards such as `x and x.attr` are
+still fine). A failed statement comes back in a repair round with its error,
+and the new plan continues from there.
 """
 
 # --------------------------------------------------------------------------- #
@@ -599,10 +602,11 @@ what you hold fully answers the task and you write
 PYTHON SANDBOX and the variables in RUNTIME CONTEXT (see NOT AVAILABLE).
 
 # RUNTIME CONTEXT
-Context variables are plain names; read them and pass them anywhere.
-After a successful run, writable variables are saved with their latest values
-(in-place changes included) and readonly ones keep their starting values. Any
-other name you bind is scratch: usable during the run, not saved.
+Context variables are plain names; read them and pass them anywhere. Every
+name you assign becomes a variable once its statement has run: the next round
+shows it in RUNTIME CONTEXT, and the statement you write then can read it.
+Readonly variables keep their starting values. `__result__` is the one
+variable reserved for your final response.
 
 # OUTPUT FORMAT
 Reply with a single ```python block holding one statement. Only the first
@@ -621,24 +625,29 @@ registered tools, allowed builtins (`len`, ...) and methods
 (`t.lower()`) -- except what NOT AVAILABLE lists. An attribute (`t.lower`)
 must be one BUILTIN-TYPE METHODS or USER-DEFINED TYPES lists for the value's
 type (or under Other values). Use operators, not calls, for arithmetic and
-string building.
+string building. The names under IMPORTS, if there is such a section, are
+already bound, with the members it grants: use them directly and never write
+an `import` statement.
 
 Assign `__result__` only with the final answer in the form the task asks for,
-never as a placeholder for work still to do; a successful `__result__`
-statement ends the run. It is the answer, not a variable: it is not saved and
-never read back. A task that expects no answer ends with `__result__ = None`.
+never as a placeholder for work still to do. The moment a `__result__`
+statement runs cleanly the run ends; one that fails does not end it (it is a
+failed statement like any other). Never read it back. A task that expects no answer ends with
+`__result__ = None`.
 
 # EXECUTION
-Every call and attribute read in the statement runs, innermost first and left
-to right; nothing is skipped or short-circuited, so a guard such as
-`x and x.attr` does not protect the read.
+Calls nest and run innermost first, left to right. `and`/`or` short-circuit:
+the right operand runs only when the left does not decide the result, so
+`y = x and x.attr` is a valid guard inside an assignment value or a call
+argument; a bare `ok and notify()` as a whole statement is refused (a bare
+statement must be a plain call).
 
 Each round you see:
 - The task, with its RUNTIME CONTEXT: the current value of every variable,
   your own results included.
 - STEPS: the statements of yours that already ran, in order, without values
-  (the values are in RUNTIME CONTEXT). After a failure, a note on the last
-  statement follows (see ON FAILURE).
+  (the values are in RUNTIME CONTEXT). After a failure, the failed statement
+  follows (see ON FAILURE).
 - `Statements remaining: R of L.`, when a limit is set (see BUDGET).
 
 Decide the next statement from those three inputs.
@@ -657,15 +666,21 @@ to differ); otherwise move on.
 
 Put several calls in one statement when you do not need to see an
 intermediate result; when the next step depends on a result, stop there and
-look at it first. To call something only when a condition holds, read the
-condition in one statement and make the call the next one.
+look at it first. To call something only when a condition holds and you need
+to see the condition first, read it in one statement and make the call the next one.
+There is no `if` or conditional expression, but you can still compare values:
+to choose between two answers, bind the value to a name in one statement (a
+value already in RUNTIME CONTEXT needs no reading), then write the answer you
+choose in the next statement (for example `__result__ = <the chosen answer>`).
+`and`/`or` can pick a value inside one statement (`y = a or b`); `or` falls to
+the right operand whenever the left is falsy (0, empty or None).
 
 # BUDGET
-Your budget is rounds. One statement is one round, however many calls it
-holds; the calls themselves cost nothing. A statement that fails still spends
-its round; a rejected draft is free. Nesting calls saves rounds. Each round's
-`Statements remaining: R of L.` shows how many are left. On the last one it
-adds "This is your last statement: assign `__result__` now, or the run ends with no answer."
+Your budget is statements. Every statement you run costs one, however many
+calls it holds and whether it succeeds or fails; a rejected draft is free.
+Nesting calls saves statements. Each round's `Statements remaining: R of L.`
+shows how many are left. On the last one it adds
+"This is your last statement: assign `__result__` now, or the run ends with no answer."
 When the last statement has run, the run ends whether or not `__result__` was
 assigned, and a run without one returns no answer. If the task cannot be
 finished by then, assign the best answer you hold to `__result__`. With no
@@ -674,8 +689,8 @@ until you assign `__result__`.
 
 # NOT AVAILABLE
 - `import`, `if`/`for`/`while`/`try`/`with`, `def`/`class`, `await`,
-  comprehensions, lambdas, conditional expressions (`a if b else c`), dunder
-  attributes
+  comprehensions, lambdas, conditional expressions (`a if b else c`), the
+  walrus (`:=`), dunder attributes
 - assigning to a readonly variable, a `task_result_i`, a tool name or a
   Python builtin name, listed or not (`id`)
 
@@ -703,8 +718,8 @@ __result__ = f"{locker}, waiting {today - parcel['arrived_day']} days"
 A rejected reply (invalid statement, unknown name or tool, arguments that do
 not fit, something NOT AVAILABLE) comes back with a message "Your statement could not be used: <reasons>".
 
-A statement that ran and failed appears in STEPS; it still spent its round,
-and when no round is left the run ends. Its target is NOT bound. STEPS reads:
+A statement that ran and failed appears in STEPS; it still spent a statement,
+and when none is left the run ends. Its target is not updated. STEPS reads:
 ```text
 # STATEMENTS COMPLETED SO FAR:
 batter = make_batter()
@@ -712,9 +727,6 @@ batter = make_batter()
 # YOUR LAST STATEMENT FAILED:
 cake = bake_cake(batter=batter, minutes=250)  # FAILED: ValueError('minutes out of range')
 ```
-When the statement held several calls, the note names the sub-step that
-failed and lists the sub-steps that already ran, with their values.
-
 Read the error and adjust; never resend the identical failed statement.
 """
 

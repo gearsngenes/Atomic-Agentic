@@ -34,6 +34,10 @@ __all__ = ["check_statement_script"]
 
 _TASK_RESULT = re.compile(re.escape(TASK_RESULT_PREFIX) + r"\d+")
 _ONE_PER_STATEMENT = "one assignment or one call per statement"
+_CONDITIONAL_MESSAGE = (
+    "conditional expressions are not available: use `and`/`or`, or choose the branch yourself "
+    "once you can see the value."
+)
 
 # The statement kinds a model reaches for, by node type name: how each is named in the message.
 _STATEMENT_KINDS = {
@@ -151,7 +155,8 @@ def _check(
             kind = type(node).__name__
             where = getattr(node, "lineno", line)
             if kind not in STATEMENT_NODES:
-                problems.add((where, f"{_EXPRESSION_KINDS.get(kind, kind)} expressions are not available."))
+                text = _CONDITIONAL_MESSAGE if kind == "IfExp" else f"{_EXPRESSION_KINDS.get(kind, kind)} expressions are not available."
+                problems.add((where, text))
                 continue
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 name = node.id
@@ -233,6 +238,8 @@ def _check(
                 )
             else:
                 text = f"{_STATEMENT_KINDS.get(kind, kind)} statements are not available: {_ONE_PER_STATEMENT}."
+                if _STATEMENT_KINDS.get(kind) == "try":
+                    text += " A failed statement is returned to you with its error, so write no handler."
             problems.add((line, text))
 
     # 6. Report in line order

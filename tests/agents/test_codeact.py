@@ -365,9 +365,9 @@ class TestContext:
 
         assert agent.invoke({"prompt": "go"}).result == 3
 
-        first = agent.get_conversation().records[-1].attempts[0]
-        assert "cannot assign to 'len': it is a builtin" in str(first.error)
-        assert "cannot assign to 'price_of': it is a registered tool" in str(first.error)
+        refusal = agent.llm_engine.sent[1][-1]["content"]
+        assert "line 1: cannot assign to 'len': it is a builtin." in refusal
+        assert "line 2: cannot assign to 'price_of': it is a registered tool." in refusal
 
     def test_script_functions_classes_and_imports_are_not_written(self) -> None:
         box = Sandbox([price_of], is_codeact=True)

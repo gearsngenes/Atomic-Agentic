@@ -171,7 +171,21 @@ class TestExpressions:
     def test_the_refused_expressions_are_one_issue_each(self, value: str, label: str) -> None:
         issues = vet(f"x = {value}")
 
+        if label == "conditional":
+            assert issues == [
+                "line 1: conditional expressions are not available: use `and`/`or`, "
+                "or choose the branch yourself once you can see the value."
+            ]
+            return
         assert len(issues) == 1 and issues[0] == f"line 1: {label if label != 'walrus' else 'walrus (:=)'} expressions are not available."
+
+    def test_a_try_statement_is_told_to_write_no_handler(self) -> None:
+        issues = vet("try:\n    x = 1\nexcept Exception:\n    x = 2")
+
+        assert issues == [
+            "line 1: try statements are not available: one assignment or one call per statement. "
+            "A failed statement is returned to you with its error, so write no handler."
+        ]
 
     def test_a_refused_expression_is_not_looked_into(self) -> None:
         assert len(vet("x = [nope for i in [1]]")) == 1

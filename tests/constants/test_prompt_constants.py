@@ -10,6 +10,7 @@ import atomic_agentic.constants.agents as agent_constants
 import atomic_agentic.constants.prompts as prompt_constants
 from atomic_agentic.constants.agents import FRAME_SUBJECTS
 from atomic_agentic.constants.prompts import (
+    CODEACT_PROMPT,
     DEFAULT_INSTRUCTIONS,
     SANDBOX_BUILTINS,
     SANDBOX_EXCEPTIONS,
@@ -246,10 +247,52 @@ class TestFamilyPromptContent:
         assert LAST_STATEMENT_NOTICE.strip() in REACTOR_PROMPT
         assert "round" in REACTOR_PROMPT
 
-    def test_planner_teaches_result_rule_and_tool_call_budget(self) -> None:
-        assert "__result__" in ONESHOT_PLANNER_PROMPT
-        assert "tool call" in ONESHOT_PLANNER_PROMPT
-        assert "not a barrier" in ONESHOT_PLANNER_PROMPT
+    def test_planner_teaches_statements_budget_result_rule_and_guard(self) -> None:
+        flat = " ".join(ONESHOT_PLANNER_PROMPT.split())
+        assert "costs one of the statements you may run" in flat
+        assert "whether or not it calls a tool" in flat
+        assert "the WHOLE plan must fit it" in flat
+        assert "`__result__` is the response the task expects" in flat
+        assert "nothing after it runs" in flat
+        assert "`and`/`or` short-circuit" in flat
+        assert "`y = x and x.attr` is a valid guard" in flat
+
+    def test_planner_says_a_plan_has_no_error_handling_and_failures_are_repaired(self) -> None:
+        flat = " ".join(ONESHOT_PLANNER_PROMPT.split())
+        assert "A plan has no error handling" in flat
+        assert "`try` and `if` are not statements here" in flat
+        assert "A failed statement comes back in a repair round with its error" in flat
+
+    def test_reactor_says_no_conditional_and_or_falls_to_the_right_operand(self) -> None:
+        flat = " ".join(REACTOR_PROMPT.split())
+        assert "There is no `if` or conditional expression" in flat
+        assert "`or` falls to the right operand whenever the left is falsy" in flat
+
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_names_the_walrus_as_refused(self, prompt: str) -> None:
+        assert "walrus (`:=`)" in " ".join(prompt.split())
+
+    @pytest.mark.parametrize("prompt", [ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT], ids=["planner", "reactor"])
+    def test_carries_no_retired_claims(self, prompt: str) -> None:
+        flat = " ".join(prompt.split()).lower()
+        for retired in ("tool call", "at the same time", "sub-step", "concurrency", "fail_fast"):
+            assert retired not in flat
+
+    def test_plan_round_heading_is_the_failed_statement_heading(self) -> None:
+        assert PLAN_ROUND_HEADING == "# THE STATEMENT THAT FAILED:"
+        assert PLAN_ROUND_HEADING in ONESHOT_PLANNER_PROMPT
+
+    def test_the_three_prompts_share_the_runtime_context_sentences(self) -> None:
+        def runtime_context(prompt: str) -> str:
+            body = prompt.split("# RUNTIME CONTEXT\n", 1)[1].split("\n\n", 1)[0]
+            return " ".join(body.split())
+
+        for prompt in (CODEACT_PROMPT, ONESHOT_PLANNER_PROMPT, REACTOR_PROMPT):
+            paragraph = runtime_context(prompt)
+            assert paragraph.startswith("Context variables are plain names; read them and pass them anywhere.")
+            assert "Readonly variables keep their starting values." in paragraph
+            assert "`__result__` is the one variable reserved for your final response." in paragraph
+            assert "saved" not in paragraph and "scratch" not in paragraph
 
     def test_prompts_quote_their_steps_headings_exactly(self) -> None:
         for heading in (PLAN_COMPLETED_HEADING, PLAN_ROUND_HEADING):

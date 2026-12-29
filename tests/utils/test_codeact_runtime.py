@@ -364,9 +364,8 @@ class TestAttackReview:
 
     def test_a_name_that_resembles_a_builtin_is_the_builtin(self) -> None:
         # Python normalizes identifiers (NFKC) before the vet sees them, so the bind is refused as a builtin's
-        run = Run("\uff45val = 1\n__result__ = eval")
-
-        assert "cannot assign to 'eval': it is a builtin" in str(run.error)
+        with pytest.raises(ValueError, match="cannot assign to 'eval': it is a builtin"):
+            Run("\uff45val = 1\n__result__ = eval")
 
 
 class Ledger:

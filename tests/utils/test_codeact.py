@@ -292,6 +292,53 @@ class TestVetAccepts:
         assert vet("__result__ = add(basket, 1)", tools=["add"], context=["basket"])
 
 
+class TestModuleScopeBinds:
+    def check(self, source: str) -> list[str]:
+        box = Sandbox(is_codeact=True)
+        box.define(Stock)
+        box.add_import("import math")
+        return check_script(source, box, tool_names=["add"], context_names=())[1]
+
+    @pytest.mark.parametrize(
+        ("source", "name", "reason"),
+        [
+            ("len = 1", "len", "a builtin"),
+            ("add = 1", "add", "a registered tool"),
+            ("Stock = 1", "Stock", "a defined class"),
+            ("math = 1", "math", "an imported name"),
+            ("def add():\n    pass", "add", "a registered tool"),
+            ("async def len():\n    pass", "len", "a builtin"),
+            ("class len:\n    pass", "len", "a builtin"),
+            ("for len in [1]:\n    pass", "len", "a builtin"),
+            ("if 1:\n    with open as len:\n        pass", "len", "a builtin"),
+            ("x = (len := 1)", "len", "a builtin"),
+            ("x = [(len := i) for i in [1]]", "len", "a builtin"),
+            ("try:\n    pass\nexcept Exception as len:\n    pass", "len", "a builtin"),
+            ("match 1:\n    case len:\n        pass", "len", "a builtin"),
+            ("match [1]:\n    case [*len]:\n        pass", "len", "a builtin"),
+        ],
+    )
+    def test_a_module_level_bind_of_a_sandbox_owned_name_is_refused(self, source: str, name: str, reason: str) -> None:
+        assert any(f"cannot assign to {name!r}: it is {reason}." in issue for issue in self.check(source))
+
+    def test_the_message_carries_the_line(self) -> None:
+        assert self.check("x = 1\nlen = 2") == ["line 2: cannot assign to 'len': it is a builtin."]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def f(len, add):\n    return len\n__result__ = f(1, 2)",
+            "def f():\n    len = 1\n    return len\n__result__ = f()",
+            "__result__ = [id for id in [1, 2]]",
+            "class A:\n    def max(self):\n        return 1\n__result__ = A().max()",
+            "f = lambda len: len\n__result__ = f(1)",
+            "__result__ = 1",
+        ],
+    )
+    def test_local_shadows_and_the_result_name_are_allowed(self, source: str) -> None:
+        assert self.check(source) == []
+
+
 class TestRewrite:
     def test_every_attribute_goes_through_the_gate(self) -> None:
         source = "class A:\n    pass\na = A()\na.x = 1\na.x += 1\ny = a.x\ndel a.x"
