@@ -29,7 +29,7 @@ from atomic_agentic.utils.core import normalize_name_key
 from ..agents.test_base_agent import make_agent
 from ..mcp.test_client_hub import FakeHub, FakeSession
 from ..tools.test_a2a_proxy_tool import _FakeHub as FakeA2AHub, _skill
-from ..tools.test_mcp_tool import FakeMCPClientHub, search_metadata
+from ..mcp.test_mcp_tool import FakeMCPClientHub, search_metadata
 
 DEC = "కై"
 COMP = unicodedata.normalize("NFKC", DEC)
@@ -227,12 +227,12 @@ class TestToolNameStrip:
 
 class TestProxyErrorWording:
     def test_mcp_proxy_names_the_remote_tool_and_suggests_exclude(self) -> None:
-        from atomic_agentic.tools.mcp import MCPProxyTool
+        from atomic_agentic.mcp import MCPTool
 
         hub = FakeMCPClientHub(tools={"get-weather": search_metadata()})
 
         with pytest.raises(ValueError, match="'get-weather'") as info:
-            MCPProxyTool(hub, "get-weather")
+            MCPTool(hub, "get-weather")
         assert "exclude_names" in str(info.value)
 
     def test_a2a_proxy_names_the_remote_skill_and_suggests_exclude(self) -> None:

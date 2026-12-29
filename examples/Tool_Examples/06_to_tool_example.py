@@ -5,6 +5,7 @@ from typing import Any, Mapping
 
 from dotenv import load_dotenv
 
+from atomic_agentic import AtomicInvokable
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
@@ -72,7 +73,7 @@ def _jsonable(value: Any) -> Any:
         return repr(value)
 
 
-def _jsonable_params(t: Tool) -> list[dict[str, Any]]:
+def _jsonable_params(t: AtomicInvokable) -> list[dict[str, Any]]:
     params: list[dict[str, Any]] = []
     for spec in t.parameters:
         item = spec.to_dict() if hasattr(spec, "to_dict") else dict(spec)
@@ -82,7 +83,7 @@ def _jsonable_params(t: Tool) -> list[dict[str, Any]]:
     return params
 
 
-def show_plan(t: Tool) -> None:
+def show_plan(t: AtomicInvokable) -> None:
     print("\n" + "=" * 72)
     print(f"Tool       : {t.full_name}")
     print(f"Description: {t.description}")
@@ -92,7 +93,7 @@ def show_plan(t: Tool) -> None:
     print(json.dumps(_jsonable_params(t), indent=2))
 
 
-def invoke_with_inputs(t: Tool, inputs: Mapping[str, Any] | None = None) -> None:
+def invoke_with_inputs(t: AtomicInvokable, inputs: Mapping[str, Any] | None = None) -> None:
     payload = dict(inputs or {})
 
     print("\nInputs:")
@@ -143,7 +144,7 @@ def main() -> None:
         },
     )
 
-    print("\n[4] MCPClientHub + name -> MCPProxyTool")
+    print("\n[4] MCPClientHub + name -> MCPTool")
     print("[MCP] Connecting to:", MCP_URL)
     try:
         mcp_hub = MCPClientHub(

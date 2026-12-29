@@ -9,11 +9,11 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import OptionalParam, Param
+from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
 from atomic_agentic.tools.a2a_sdk import A2AProxyTool
 from atomic_agentic.tools.base import Tool
-from atomic_agentic.tools.mcp import MCPProxyTool
 
 from ..agents.conftest import make_stub_tool_agent
 
@@ -393,19 +393,26 @@ class TestToToolPositionalOverrides:
 
 class TestToToolExistingProxyTool:
     """`to_tool()`'s route 1 ("already a Tool") must work uniformly across
-    plain `Tool` and every proxy-tool subtype (`MCPProxyTool`,
-    `A2AProxyTool` in both skill and generic mode) --
+    `Tool`, `MCPTool` and `A2AProxyTool` (in both skill and generic
+    mode) --
     an explicit Pass 4 checklist item that was previously unverified."""
 
     def test_mcp_proxy_tool_without_overrides_returned_unchanged(self) -> None:
-        original = MCPProxyTool(FakeMCPClientHub(), "search")
+        original = MCPTool(FakeMCPClientHub(), "search")
 
         result = to_tool(original)
 
         assert result is original
 
+    def test_to_tools_does_not_wrap_an_mcp_tool(self) -> None:
+        original = MCPTool(FakeMCPClientHub(), "search")
+
+        result = to_tools([original])
+
+        assert result[0] is original
+
     def test_mcp_proxy_tool_with_overrides_wraps_by_reference(self) -> None:
-        original = MCPProxyTool(FakeMCPClientHub(), "search")
+        original = MCPTool(FakeMCPClientHub(), "search")
 
         result = to_tool(original, name="local_search")
 
@@ -474,21 +481,21 @@ class TestToToolMCPClientHub:
 
         tool = to_tool(hub, "search")
 
-        assert isinstance(tool, MCPProxyTool)
+        assert isinstance(tool, MCPTool)
         assert tool.remote_name == "search"
         assert tool.name == "search"
 
     def test_named_hub_prefixes_proxy_name(self) -> None:
         tool = to_tool(FakeMCPClientHub(hub_name="files"), name="search")
 
-        assert type(tool) is MCPProxyTool
+        assert type(tool) is MCPTool
         assert tool.name == "files_search"
         assert tool.remote_name == "search"
 
     def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
         tool = to_tool(FakeMCPClientHub(), name="search", description="Local search.")
 
-        assert type(tool) is MCPProxyTool
+        assert type(tool) is MCPTool
         assert tool.name == "search"
         assert tool.description == "Local search."
 
@@ -709,7 +716,7 @@ class TestToToolsRemoteExpansion:
         tools = to_tools([hub])
 
         assert len(tools) == 2
-        assert all(isinstance(tool, MCPProxyTool) for tool in tools)
+        assert all(isinstance(tool, MCPTool) for tool in tools)
         assert [tool.remote_name for tool in tools] == ["search", "summarize"]
 
     def test_to_tools_keeps_names_and_prefixes_for_mcp_hub(self) -> None:
@@ -762,8 +769,8 @@ class TestToToolsRemoteExpansion:
 
         assert [type(tool) for tool in tools] == [
             Tool,
-            MCPProxyTool,
-            MCPProxyTool,
+            MCPTool,
+            MCPTool,
             Tool,
         ]
         assert [tool.name for tool in tools] == [

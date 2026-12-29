@@ -1,44 +1,37 @@
+"""One remote MCP tool as an ``AtomicInvokable``. Still a tool by name and use,
+but not a ``Tool``: there is no local function, only a route through the hub."""
 from __future__ import annotations
 
-import functools
-from typing import (
-    Any,
-    Callable,
-    ClassVar,
-    Dict,
-    Mapping,
-    Optional,
-)
+from typing import Any, ClassVar, Dict, Mapping
 
-from ..models.parameters import Param
-from ..mcp.mcp_client_hub import MCPClientHub
+from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.results.tools import MCPToolResult
 from ..utils.core import validate_name
 from ..utils.mcp import _plain_mcp_value
-from .base import Tool
+from .mcp_client_hub import MCPClientHub
 
-__all__ = ["MCPProxyTool"]
+__all__ = ["MCPTool"]
 
-class MCPProxyTool(Tool):
+
+class MCPTool(AtomicInvokable):
     """
-    Proxy a single remote MCP tool as a normal AA Tool.
+    One remote MCP tool, invoked like any other AA invokable.
 
     Built from an `MCPClientHub` and the remote tool's name; the tool's
     metadata is read from the hub's stored catalog (`hub.get_tool(name)`, which
     raises `KeyError` for an unknown name) with no checks of its own and no
-    network call. The Tool's own
-    name is `<hub.name>_<name>` (the raw name when the hub is unnamed); the raw
+    network call. Its own name is
+    `<hub.name>_<name>` (the raw name when the hub is unnamed); the raw
     remote name is kept as `remote_name` and is what calls use. The description
     comes from the remote tool and may be replaced through the `description`
     setter. Only hub-based construction is supported; a different identity
-    comes from wrapping the proxy with `to_tool(proxy, name=..., description=...)`.
+    comes from wrapping it with `to_tool(mcp_tool, name=..., description=...)`.
     """
 
     result_cls: ClassVar[type[MCPToolResult]] = MCPToolResult
 
     def __init__(self, client_hub: MCPClientHub, name: str) -> None:
-        # State is set before Tool.__init__ runs (it reads _mcpdata). The
-        # remote metadata comes from the hub's stored catalog; an unknown
+        # The remote metadata comes from the hub's stored catalog; an unknown
         # name fails in get_tool.
         self._client_hub = client_hub
         self._remote_name = name
@@ -57,9 +50,10 @@ class MCPProxyTool(Tool):
             or f"MCP proxy tool '{tool_name}'"
         )
         super().__init__(
-            function=functools.partial(client_hub.call_tool, name),
             name=tool_name,
             description=description,
+            parameters=list(self._mcpdata.get("parameters")),
+            return_type=self._mcpdata.get("return_type"),
         )
 
     @property
@@ -79,39 +73,28 @@ class MCPProxyTool(Tool):
         raw = self._mcpdata.get("raw_metadata")
         return dict(raw) if isinstance(raw, Mapping) else {}
 
-    def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
-        parameters = self._mcpdata.get("parameters")
-        return_type = self._mcpdata.get("return_type")
-
-        return list(parameters), return_type
-
-    def _get_mod_qual(
-        self,
-        function: Callable[..., Any],
-    ) -> tuple[Optional[str], Optional[str]]:
-        # MCP-backed tools do not point at a stable remote import path.
-        return MCPClientHub.call_tool.__module__, MCPClientHub.call_tool.__qualname__
-
-    def to_arg_kwarg(
-        self,
-        inputs: Mapping[str, Any],
-    ) -> tuple[tuple[Any, ...], Dict[str, Any]]:
-        # MCP calls are always dict-first. An optional argument left unset
-        # arrives as its injected None filler; the remote must not see it.
+    def _arguments(self, inputs: Mapping[str, Any]) -> Dict[str, Any]:
+        """The filtered inputs to send: an unset optional's ``None`` filler is dropped."""
+        # MCP calls are always dict-first; the remote must not see the filler.
         params = {param.name: param for param in self.parameters}
-        return tuple(), {
+        return {
             key: value
             for key, value in inputs.items()
             if not (value is None and key in params and params[key].has_default and params[key].default is None)
         }
 
-    def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        raw_result = self._function(inputs=kwargs)
+    def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Call the remote tool through the hub and package its envelope."""
+        return self._package(self.client_hub.call_tool(self.remote_name, self._arguments(inputs)))
+
+    async def _async_invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Async twin of ``_invoke_impl``."""
+        raw_result = await self.client_hub.async_call_tool(self.remote_name, self._arguments(inputs))
         return self._package(raw_result)
 
     def _package(self, raw_result: Any) -> Dict[str, Any]:
         """Raise on an ``isError`` envelope, else build the proxy payload;
-        shared by execute and async_execute."""
+        shared by both invoke hooks."""
         if bool(raw_result.get("isError")):
             self._raise_remote_error(raw_result)
 
@@ -121,14 +104,6 @@ class MCPProxyTool(Tool):
             "location": self.client_hub.location,
             "result": self._extract_proxy_result(raw_result),
         }
-
-    async def async_execute(
-        self,
-        args: tuple[Any, ...],
-        kwargs: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        raw_result = await self.client_hub.async_call_tool(self.remote_name, kwargs)
-        return self._package(raw_result)
 
     def _extract_proxy_result(self, raw_result: Mapping[str, Any]) -> Any:
         mode = self._mcpdata.get("extraction_mode")

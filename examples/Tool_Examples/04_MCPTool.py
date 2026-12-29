@@ -1,6 +1,6 @@
-# examples/Tool_Examples/04_MCPProxyTool.py
+# examples/Tool_Examples/04_MCPTool.py
 """
-Iterate all tools on an MCP server, wrap each with MCPProxyTool, and invoke
+Iterate all tools on an MCP server, wrap each with MCPTool, and invoke
 them with example or synthesized inputs.
 
 Supports all three MCPClientHub transports via TRANSPORT_MODE below:
@@ -15,8 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, Mapping
 import json
 import sys
-from atomic_agentic.tools import MCPProxyTool
-from atomic_agentic.mcp import MCPClientHub
+from atomic_agentic.mcp import MCPClientHub, MCPTool
 
 
 TRANSPORT_MODE: Literal["stdio", "sse", "streamable_http"] = "streamable_http"
@@ -62,22 +61,22 @@ EXAMPLE_INPUTS: dict[str, dict[str, Any]] = {
     "derivative": {"func": "x**2 + 2*x + 1", "x": 3.0},
 }
 
-def _show_plan(proxy: MCPProxyTool) -> None:
-    print(f"\n-- {proxy.full_name} --")
-    print("description:", proxy.description)
-    print("signature:", proxy.signature)
+def _show_plan(tool: MCPTool) -> None:
+    print(f"\n-- {tool.full_name} --")
+    print("description:", tool.description)
+    print("signature:", tool.signature)
     print("parameters:")
-    for param in proxy.parameters:
+    for param in tool.parameters:
         default_str = f"default={param.default}" if param.has_default else "(no default)"
         desc_str = f"  # {param.description}" if param.description else ""
         print(f"  {param.name}: {param.kind}, type={param.type}, {default_str}{desc_str}")
     print("structured (to_dict):")
-    print(json.dumps(proxy.to_dict(), indent=2, default=str))
+    print(json.dumps(tool.to_dict(), indent=2, default=str))
 
-def _invoke(proxy: MCPProxyTool, inputs: Mapping[str, Any]) -> None:
+def _invoke(tool: MCPTool, inputs: Mapping[str, Any]) -> None:
     print("inputs:", inputs)
     try:
-        result = proxy.invoke(dict(inputs))
+        result = tool.invoke(dict(inputs))
         print("result:", result.result, type(result))
     except Exception as e:
         print("invoke error:", e)
@@ -89,14 +88,14 @@ def main() -> None:
         print("Discovered tools:", tool_names)
 
         for name in tool_names:
-            proxy = MCPProxyTool(client, name)
-            _show_plan(proxy)
+            tool = MCPTool(client, name)
+            _show_plan(tool)
 
             inputs = EXAMPLE_INPUTS.get(name)
             if inputs is None:
                 print(f"(no example inputs for {name!r}; skipping invocation)")
                 continue
-            _invoke(proxy, inputs)
+            _invoke(tool, inputs)
 
 if __name__ == "__main__":
     main()
