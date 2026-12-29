@@ -27,7 +27,7 @@ from .llm import (
     RemoteLLMModelData,
     TokenUsage,
 )
-from .tools import ToolResult, MCPToolResult, A2AProxyToolResult
+from .tools import ToolResult, MCPToolResult, A2AToolResult
 
 __all__ = [
     "AtomicResult",
@@ -35,7 +35,7 @@ __all__ = [
     "LiteLLMTokenUsage",
     "ToolResult",
     "MCPToolResult",
-    "A2AProxyToolResult",
+    "A2AToolResult",
     "TokenUsage",
     "OpenAITokenUsage",
     "GeminiTokenUsage",

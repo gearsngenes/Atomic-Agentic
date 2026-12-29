@@ -1,8 +1,3 @@
-from .base import (
-    Tool,
-)
-from .a2a_sdk import A2AProxyTool
+from .base import Tool
 
-__all__ = ["Tool",
-           "A2AProxyTool",
-           ]
+__all__ = ["Tool"]

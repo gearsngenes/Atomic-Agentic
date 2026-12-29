@@ -5,7 +5,7 @@ from typing import Any
 
 from .atomic import AtomicResult
 
-__all__ = ["ToolResult", "MCPToolResult", "A2AProxyToolResult"]
+__all__ = ["ToolResult", "MCPToolResult", "A2AToolResult"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +64,7 @@ class MCPToolResult(ToolResult):
 
 
 @dataclass(frozen=True, slots=True)
-class A2AProxyToolResult(ToolResult):
+class A2AToolResult(ToolResult):
     """
     ToolResult carrying a2a-sdk transport/identity metadata.
 

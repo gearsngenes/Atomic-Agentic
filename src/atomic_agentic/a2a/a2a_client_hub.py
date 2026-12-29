@@ -51,7 +51,7 @@ class A2AClientHub:
     connection lifetime via a `persistent` knob (default False).
 
     Purely mechanical: accepts and returns literal a2a-sdk Part objects with
-    zero Python-native type dispatch (A2AProxyTool owns that).
+    zero Python-native type dispatch (A2ATool owns that).
 
     persistent=True: one connection is opened at construction and held for
     the instance's whole lifetime. Owns one background (loop, thread) pair
@@ -96,7 +96,7 @@ class A2AClientHub:
     include_names/exclude_names filter list_skills()'s output only --
     discovery-only, not enforced on call_atomic_skill()/
     async_call_atomic_skill() or the always-available generic-mode
-    A2AProxyTool path, both of which remain reachable by any skill id
+    A2ATool path, both of which remain reachable by any skill id
     regardless of this filter.
 
     Lifecycle: a persistent hub holds a background thread, an event loop and

@@ -1,11 +1,11 @@
-# examples/Tool_Examples/05_A2AProxyTool.py
+# examples/Tool_Examples/05_A2ATool.py
 """
-A2AProxyTool over the a2a-sdk-backed A2AClientHub -- skill (invokable) mode
+A2ATool over the a2a-sdk-backed A2AClientHub -- skill (invokable) mode
 vs. generic (send-parts) mode, against two separately-run servers:
 
 - a2a_sdk_atomic_host_server.py (port 9000): an A2AtomicExecutor host that
   publishes Atomic-Agentic's param-schema extension. Reachable through
-  A2AProxyTool's skill mode (name=<skill name>) with a fully typed,
+  A2ATool's skill mode (name=<skill name>) with a fully typed,
   auto-derived signature -- no re-derivation needed on the client side.
 - a2a_sdk_foreign_host_server.py (port 9001): a plain a2a-sdk agent with no
   Atomic-Agentic extension at all. Not invokable -- there is no skill to
@@ -23,9 +23,8 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping
 
-from atomic_agentic.a2a import A2AClientHub
+from atomic_agentic.a2a import A2AClientHub, A2ATool
 from atomic_agentic.constants.a2a_sdk import ATOMIC_RESULT_KEY, SKILL_ROUTING_KEY, TRANSPORT_JSON_RPC
-from atomic_agentic.tools import A2AProxyTool
 
 ATOMIC_URL = "http://127.0.0.1:9000"
 FOREIGN_URL = "http://127.0.0.1:9001"
@@ -39,7 +38,7 @@ def _jsonable(value: Any) -> Any:
         return repr(value)
 
 
-def show_plan(tool: A2AProxyTool) -> None:
+def show_plan(tool: A2ATool) -> None:
     print(f"\n-- {tool.full_name} --")
     print("remote_name   :", tool.remote_name)
     print("transport_mode:", tool.client_hub.transport_mode)
@@ -53,7 +52,7 @@ def show_plan(tool: A2AProxyTool) -> None:
         print(f"  - {param.name}: kind={param.kind}, type={param.type}, {default_text}")
 
 
-def invoke(tool: A2AProxyTool, inputs: Mapping[str, Any]) -> None:
+def invoke(tool: A2ATool, inputs: Mapping[str, Any]) -> None:
     print("inputs:", json.dumps(dict(inputs), indent=2, default=str))
     try:
         result = tool.invoke(dict(inputs))
@@ -73,17 +72,17 @@ def main() -> None:
     discovered = atomic_hub.list_skills()
     print(f"discovered {len(discovered)} Atomic skill(s): {sorted(discovered.keys())}")
 
-    add_tool = A2AProxyTool(atomic_hub, "add")
+    add_tool = A2ATool(atomic_hub, "add")
     show_plan(add_tool)
     invoke(add_tool, {"a": 12, "b": 5})
 
-    mean_tool = A2AProxyTool(atomic_hub, "mean")
+    mean_tool = A2ATool(atomic_hub, "mean")
     show_plan(mean_tool)
     invoke(mean_tool, {"nums": [4, 9, 16, 25]})
 
     print("\n[1b] Unknown skill -- caught at construction, not invocation")
     try:
-        A2AProxyTool(atomic_hub, "does_not_exist")
+        A2ATool(atomic_hub, "does_not_exist")
     except Exception as exc:
         print(f"{type(exc).__name__}:", exc)
 
@@ -96,7 +95,7 @@ def main() -> None:
 
     print(f"foreign host publishes {len(foreign_hub.list_skills())} Atomic skill(s) -- not invokable")
 
-    send_parts_tool = A2AProxyTool(foreign_hub)
+    send_parts_tool = A2ATool(foreign_hub)
     show_plan(send_parts_tool)
     invoke(
         send_parts_tool,
@@ -117,7 +116,7 @@ def main() -> None:
     # ------------------------------------------------------------------ #
     print("\n" + "=" * 72)
     print("[3] Generic mode against the Atomic host -- manual skill routing")
-    manual_tool = A2AProxyTool(atomic_hub)
+    manual_tool = A2ATool(atomic_hub)
 
     print("\n[3a] Missing routing metadata -- the executor has no skill to dispatch to")
     invoke(

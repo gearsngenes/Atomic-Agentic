@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..a2a import A2AClientHub
+from ..a2a import A2AClientHub, A2ATool
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub, MCPTool
-from ..tools.a2a_sdk import A2AProxyTool
 from ..tools.base import Tool
 
 __all__ = ["to_tool", "to_tools"]
@@ -18,20 +17,19 @@ def to_tool(
     component: AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub | None = None,
     name: str | None = None,
     description: str | None = None,
-) -> Tool | MCPTool | Callable[[Callable[..., Any]], Tool]:
+) -> Tool | MCPTool | A2ATool | Callable[[Callable[..., Any]], Tool]:
     """
-    Normalize a single component into a single tool (a ``Tool`` or ``MCPTool``).
+    Normalize a single component into a single tool (a ``Tool``, ``MCPTool`` or ``A2ATool``).
 
     Routing rules
     -------------
-    1) If ``component`` is already a tool (a ``Tool`` or an ``MCPTool``):
+    1) If ``component`` is already a tool (a ``Tool``, ``MCPTool`` or ``A2ATool``):
        - return it unchanged when no local wrapper overrides are provided;
        - if ``name`` or ``description`` is provided, return
          a new ``Tool`` that delegates to ``component`` by reference (calls
          its real ``invoke``/``async_invoke`` under the hood) under the
          requested identity — the original is never mutated. Works
-         uniformly for ``Tool``, its subclass ``A2AProxyTool`` and
-         ``MCPTool``.
+         uniformly for ``Tool``, ``MCPTool`` and ``A2ATool``.
 
     2) If ``component`` is a non-tool ``AtomicInvokable``:
        - wrap it the same way — a new ``Tool`` delegating to ``component``
@@ -94,10 +92,10 @@ def to_tool(
 
     # 1) Existing tool.
     #
-    # A Tool or MCPTool is already normalized. With no local wrapper overrides, return it
+    # A Tool, MCPTool or A2ATool is already normalized. With no local wrapper overrides, return it
     # unchanged. With local wrapper overrides, create a new Tool wrapping the
     # existing one so the original identity is not mutated.
-    if isinstance(component, (Tool, MCPTool)):
+    if isinstance(component, (Tool, MCPTool, A2ATool)):
         if not local_tool_override_requested:
             return component
 
@@ -114,7 +112,7 @@ def to_tool(
     # None means generic mode (A2A); any other bad name fails in the hub's
     # get_tool/get_skill showing what was typed.
     if isinstance(component, (MCPClientHub, A2AClientHub)):
-        proxy_cls = MCPTool if isinstance(component, MCPClientHub) else A2AProxyTool
+        proxy_cls = MCPTool if isinstance(component, MCPClientHub) else A2ATool
         proxy = proxy_cls(component, name)
         if description is not None:
             proxy.description = description  # setter validates
@@ -144,7 +142,7 @@ def to_tool(
 
 def to_tools(
     sources: list[AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub] | None = None,
-) -> list[Tool | MCPTool]:
+) -> list[Tool | MCPTool | A2ATool]:
     """
     Convert every provided source into tool objects.
 
@@ -152,14 +150,14 @@ def to_tools(
     --------
     - Callables and AtomicInvokables are each converted into one Tool
       (AtomicInvokable-backed Tools delegate to the original by reference).
-    - Existing Tool and MCPTool instances are returned unchanged.
+    - Existing Tool, MCPTool and A2ATool instances are returned unchanged.
     - Each MCPClientHub is expanded from its stored catalog (no network)
       into one MCPTool per remote tool.
     - No collision check is made here; duplicate names across hubs are caught
       at registration.
-    - Each A2AClientHub is expanded into one skill-mode A2AProxyTool per
+    - Each A2AClientHub is expanded into one skill-mode A2ATool per
       discovered Atomic skill, plus exactly one trailing generic-mode
-      A2AProxyTool -- skills first, generic last, unconditionally (a
+      A2ATool -- skills first, generic last, unconditionally (a
       zero-skill hub still contributes its one generic tool).
 
     Parameters
@@ -170,13 +168,13 @@ def to_tools(
 
     Returns
     -------
-    list[Tool | MCPTool]
+    list[Tool | MCPTool | A2ATool]
         Flat list of all produced tools, in source order, with MCP hubs expanded
         in the order returned by each hub's list_tools(), and A2A client hubs
         expanded in list_skills() order followed by the
         one generic tool.
     """
-    tools: list[Tool | MCPTool] = []
+    tools: list[Tool | MCPTool | A2ATool] = []
 
     for source in sources or []:
         if isinstance(source, MCPClientHub):
@@ -184,8 +182,8 @@ def to_tools(
             continue
 
         if isinstance(source, A2AClientHub):
-            tools.extend(A2AProxyTool(source, s) for s in source.list_skills())
-            tools.append(A2AProxyTool(source))
+            tools.extend(A2ATool(source, s) for s in source.list_skills())
+            tools.append(A2ATool(source))
             continue
 
         tools.append(

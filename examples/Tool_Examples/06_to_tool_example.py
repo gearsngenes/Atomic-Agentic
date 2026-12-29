@@ -177,7 +177,7 @@ def main() -> None:
     except Exception as exc:
         print("[MCP] Skipping MCP demo due to error:", exc)
 
-    print("\n[5] A2AClientHub + name -> A2AProxyTool (skill mode) via to_tool(hub, name=...)")
+    print("\n[5] A2AClientHub + name -> A2ATool (skill mode) via to_tool(hub, name=...)")
     print("[A2A-sdk] Connecting to:", A2A_SDK_ATOMIC_URL)
     try:
         atomic_hub = A2AClientHub(A2A_SDK_ATOMIC_URL, TRANSPORT_JSON_RPC, persistent=False)
@@ -193,7 +193,7 @@ def main() -> None:
     except Exception as exc:
         print("[A2A-sdk] Skipping skill-mode demo due to error:", exc)
 
-    print("\n[6] A2AClientHub, name omitted -> A2AProxyTool (generic mode) via to_tool(hub)")
+    print("\n[6] A2AClientHub, name omitted -> A2ATool (generic mode) via to_tool(hub)")
     print("[A2A-sdk] Connecting to:", A2A_SDK_FOREIGN_URL)
     try:
         foreign_hub = A2AClientHub(A2A_SDK_FOREIGN_URL, TRANSPORT_JSON_RPC, persistent=False)

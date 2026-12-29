@@ -72,7 +72,7 @@ def _a2a_sdk_skill_metadata(*, remote_name: str) -> A2AtomicSkillMetadata:
 class FakeA2AClientHub(A2AClientHub):
     """Minimal A2AClientHub subclass that skips real network construction --
     same precedent as FakeMCPClientHub elsewhere in this
-    test suite. Re-verified against the current A2AClientHub/A2AProxyTool
+    test suite. Re-verified against the current A2AClientHub/A2ATool
     interface (agent_card/transport_mode/list_skills/call_atomic_skill)
     before reuse -- A2AClientHub is a plain class (not ABC), so overriding
     __init__ wholesale and never calling super().__init__() is safe."""
@@ -570,7 +570,7 @@ class TestA2AHubRegistration:
     Atomic skill, plus exactly one trailing generic-mode tool -- each under
     its own intrinsic bare name (never the dotted full_name), and never
     aliasable. Verified directly against the current register_tools/
-    A2AProxyTool/to_tool bodies, not assumed from the old (dotted-full_name)
+    A2ATool/to_tool bodies, not assumed from the old (dotted-full_name)
     behavior."""
 
     def test_register_tools_with_a2a_hub_registers_skills_plus_generic(self) -> None:

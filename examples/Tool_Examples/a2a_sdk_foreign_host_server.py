@@ -25,7 +25,7 @@ class ShoutBackExecutor(AgentExecutor):
     """
     A plain, non-Atomic a2a-sdk agent -- its AgentCard carries no
     Atomic-Agentic param-schema extension, so it is only reachable through
-    A2AProxyTool's generic mode (name=None), never skill mode.
+    A2ATool's generic mode (name=None), never skill mode.
 
     Transforms whatever Parts it receives instead of a pure echo, so a
     generic-mode caller can see its input actually got processed remotely:
@@ -64,7 +64,7 @@ def main() -> None:
         name="a2a_sdk_foreign_host",
         description=(
             "A plain a2a-sdk agent with no Atomic-Agentic extension -- "
-            "reachable only through A2AProxyTool's generic mode. Upper-cases "
+            "reachable only through A2ATool's generic mode. Upper-cases "
             "text Parts and annotates data Parts with their key list."
         ),
         version="1.0.0",

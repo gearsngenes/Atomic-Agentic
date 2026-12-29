@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import functools
 from typing import Any, ClassVar, Dict, Mapping, Optional
 
-from ..a2a.a2a_client_hub import A2AClientHub
 from ..constants.a2a_sdk import (
     GENERIC_CONTEXT_ID_DESCRIPTION,
     GENERIC_METADATA_DESCRIPTION,
@@ -11,55 +9,60 @@ from ..constants.a2a_sdk import (
     GENERIC_SHAPE_GUIDANCE,
     GENERIC_TASK_ID_DESCRIPTION,
 )
+from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.a2a_sdk import A2ASendResult
 from ..models.parameters import OptionalParam, Param
-from ..models.results.tools import A2AProxyToolResult
+from ..models.results.tools import A2AToolResult
 from ..utils.a2a import _dict_to_part, _part_to_dict
 from ..utils.core import validate_name
-from .base import Tool
+from .a2a_client_hub import A2AClientHub
 
-__all__ = ["A2AProxyTool"]
+__all__ = ["A2ATool"]
 
 
-class A2AProxyTool(Tool):
+class A2ATool(AtomicInvokable):
     """
-    Proxy an A2AClientHub as a normal AA Tool.
+    An A2A remote, through an ``A2AClientHub``, invoked like any other AA invokable.
+
+    A tool by name and use, but not a ``Tool``: there is no local function,
+    only a route through the hub.
 
     Two mutually exclusive modes, selected at construction by ``name``:
 
     - **Skill mode** (``name`` given): bound to one already-discovered
-      Atomic skill; the Tool's typed signature is sourced directly from that
-      skill's ``A2AtomicSkillMetadata`` (no re-derivation); ``execute``
+      Atomic skill; its typed signature is sourced directly from that
+      skill's ``A2AtomicSkillMetadata`` (no re-derivation); invoking it
       delegates straight to ``client_hub.call_atomic_skill``.
     - **Generic mode** (``name=None``): a fixed four-parameter signature
       (``parts``, ``metadata``, ``context_id``, ``task_id``) for talking to
       arbitrary/foreign A2A agents. Each ``parts`` item is a bare string or a
       plain JSON-safe dict normalized to/from an a2a-sdk ``Part`` via
       ``utils/a2a.py`` -- no a2a-sdk types or heuristic type-sniffing ever
-      appear on this Tool's own schema. The result is a dict ``{parts,
+      appear on its schema. The result is a dict ``{parts,
       task_id, context_id, state}``; its shape guidance rides in the extra
       description so a remote card's own description cannot hide it.
 
-    The Tool name is ``<hub.name>_<name>`` or ``<hub.name>_send_parts``, the
+    Its name is ``<hub.name>_<name>`` or ``<hub.name>_send_parts``, the
     raw name when the hub is unnamed; ``remote_name`` is the raw skill name
-    (``None`` in generic mode). Only hub-based construction is supported. Has
+    (``None`` in generic mode). Only hub-based construction is supported; a
+    different identity comes from
+    ``to_tool(a2a_tool, name=..., description=...)``. Has
     no ``refresh()`` of its own: ``client_hub.refresh(...)`` updates the hub's
-    catalog, but an existing proxy keeps the signature it was built with, so
-    rebuild proxies (via ``to_tool``/``to_tools``) after a refresh. Skill
+    catalog, but an existing tool keeps the signature it was built with, so
+    rebuild tools (via ``to_tool``/``to_tools``) after a refresh. Skill
     metadata is read from the hub's cached skills
     via ``client_hub.get_skill(name)``, which raises ``KeyError`` for an
-    unknown name; the proxy adds no checks of its own.
+    unknown name; no checks of its own are added.
     """
 
-    result_cls: ClassVar[type[A2AProxyToolResult]] = A2AProxyToolResult
+    result_cls: ClassVar[type[A2AToolResult]] = A2AToolResult
 
     def __init__(self, client_hub: A2AClientHub, name: Optional[str] = None) -> None:
         # An unknown skill name fails in the hub's get_skill.
         skill_metadata = client_hub.get_skill(name) if name is not None else None
         remote: Optional[str] = name
 
-        # Set before super().__init__() -- _build_tool_signature/_get_mod_qual
-        # (called from within it) read these attributes.
+        # Set before _signature(), which reads them.
         self._client_hub: A2AClientHub = client_hub
         self._remote_name: Optional[str] = remote
         self._skill_metadata = skill_metadata
@@ -83,23 +86,23 @@ class A2AProxyTool(Tool):
                 or card_description
                 or f"A2A atomic skill proxy tool {tool_name!r}"
             )
-            function = functools.partial(client_hub.call_atomic_skill, remote)
         else:
             resolved_description = card_description or (
                 f"A2A generic send-parts proxy tool {tool_name!r} via "
                 f"{client_hub.transport_mode}. Sends one or more Parts to the "
                 "remote agent and returns its reply."
             )
-            function = client_hub.send_parts
 
+        parameters, return_type = self._signature()
         super().__init__(
-            function=function,
             name=tool_name,
             description=resolved_description,
+            parameters=parameters,
+            return_type=return_type,
         )
 
     # ------------------------------------------------------------------ #
-    # Proxy properties
+    # Properties
     # ------------------------------------------------------------------ #
     @property
     def client_hub(self) -> A2AClientHub:
@@ -110,9 +113,10 @@ class A2AProxyTool(Tool):
         return self._remote_name
 
     # ------------------------------------------------------------------ #
-    # Signature Building (Template Method)
+    # Signature
     # ------------------------------------------------------------------ #
-    def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
+    def _signature(self) -> tuple[list[Param], str | tuple[str, ...]]:
+        """The skill's parameters and return type, or the fixed generic four."""
         if self._remote_name is not None:
             return list(self._skill_metadata.params), self._skill_metadata.return_type
 
@@ -154,13 +158,8 @@ class A2AProxyTool(Tool):
         )
 
     # ------------------------------------------------------------------ #
-    # Tool helpers
+    # Helpers
     # ------------------------------------------------------------------ #
-    def _get_mod_qual(self, function: Any) -> tuple[Optional[str], Optional[str]]:
-        if self._remote_name is not None:
-            return A2AClientHub.call_atomic_skill.__module__, A2AClientHub.call_atomic_skill.__qualname__
-        return A2AClientHub.send_parts.__module__, A2AClientHub.send_parts.__qualname__
-
     def _extra_description(self) -> str:
         """Skill mode surfaces the remote invokable's own extra description
         (carried in the skill metadata); generic mode carries the part and
@@ -168,13 +167,6 @@ class A2AProxyTool(Tool):
         if self._remote_name is not None:
             return self._skill_metadata.extra_description
         return GENERIC_SHAPE_GUIDANCE
-
-    def to_arg_kwarg(
-        self,
-        inputs: Mapping[str, Any],
-    ) -> tuple[tuple[Any, ...], Dict[str, Any]]:
-        # A2A calls are always dict-first.
-        return tuple(), dict(inputs)
 
     def _normalize_parts_input(self, kwargs: Dict[str, Any]) -> list:
         parts_input = kwargs.get("parts")
@@ -190,21 +182,6 @@ class A2AProxyTool(Tool):
         except (ValueError, TypeError) as e:
             raise ValueError(f"{self.full_name}: malformed parts item: {e}") from e
 
-    def execute(self, args: tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        if self._remote_name is not None:
-            result = self._function(inputs=kwargs)
-        else:
-            parts = self._normalize_parts_input(kwargs)
-            sent = self._function(
-                parts,
-                metadata=kwargs.get("metadata"),
-                task_id=kwargs.get("task_id"),
-                context_id=kwargs.get("context_id"),
-            )
-            result = self._send_result_dict(sent)
-
-        return self._payload(result)
-
     @staticmethod
     def _send_result_dict(sent: A2ASendResult) -> Dict[str, Any]:
         """The generic-mode result: reply parts as dicts plus the task identity."""
@@ -216,7 +193,7 @@ class A2AProxyTool(Tool):
         }
 
     def _payload(self, result: Any) -> Dict[str, Any]:
-        """The proxy result payload shared by execute and async_execute."""
+        """The result payload shared by both invoke hooks."""
         return {
             "transport_mode": self.client_hub.transport_mode,
             "location": self.client_hub.location,
@@ -224,20 +201,36 @@ class A2AProxyTool(Tool):
             "result": result,
         }
 
-    async def async_execute(
-        self,
-        args: tuple[Any, ...],
-        kwargs: Dict[str, Any],
-    ) -> Dict[str, Any]:
+    # ------------------------------------------------------------------ #
+    # Invoke hooks
+    # ------------------------------------------------------------------ #
+    def _invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Route to the bound skill, or send parts in generic mode."""
         if self._remote_name is not None:
-            result = await self.client_hub.async_call_atomic_skill(self._remote_name, kwargs)
+            result = self.client_hub.call_atomic_skill(self._remote_name, dict(inputs))
         else:
-            parts = self._normalize_parts_input(kwargs)
+            parts = self._normalize_parts_input(inputs)
+            sent = self.client_hub.send_parts(
+                parts,
+                metadata=inputs.get("metadata"),
+                task_id=inputs.get("task_id"),
+                context_id=inputs.get("context_id"),
+            )
+            result = self._send_result_dict(sent)
+
+        return self._payload(result)
+
+    async def _async_invoke_impl(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Async twin of ``_invoke_impl``."""
+        if self._remote_name is not None:
+            result = await self.client_hub.async_call_atomic_skill(self._remote_name, dict(inputs))
+        else:
+            parts = self._normalize_parts_input(inputs)
             sent = await self.client_hub.async_send_parts(
                 parts,
-                metadata=kwargs.get("metadata"),
-                task_id=kwargs.get("task_id"),
-                context_id=kwargs.get("context_id"),
+                metadata=inputs.get("metadata"),
+                task_id=inputs.get("task_id"),
+                context_id=inputs.get("context_id"),
             )
             result = self._send_result_dict(sent)
 

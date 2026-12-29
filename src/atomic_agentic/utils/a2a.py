@@ -1,7 +1,7 @@
 """Pure Part<->dict conversion helpers for the a2a-sdk-backed A2A track.
 
 Mirrors ``utils/mcp.py``'s role: protocol value-conversion helpers live here,
-not inlined on the Tool class (``tools/a2a_sdk.py :: A2AProxyTool``). Both
+not inlined on the tool class (``a2a/a2a_tool.py :: A2ATool``). Both
 functions raise plain ``ValueError``/``TypeError`` on malformed input --
 matching how ``A2AClientHub.send_parts`` itself already raises plain
 ``ValueError``/``TypeError`` for malformed input -- and the Tool layer lets

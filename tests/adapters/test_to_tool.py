@@ -12,7 +12,7 @@ from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
-from atomic_agentic.tools.a2a_sdk import A2AProxyTool
+from atomic_agentic.a2a import A2ATool
 from atomic_agentic.tools.base import Tool
 
 from ..agents.conftest import make_stub_tool_agent
@@ -393,7 +393,7 @@ class TestToToolPositionalOverrides:
 
 class TestToToolExistingProxyTool:
     """`to_tool()`'s route 1 ("already a Tool") must work uniformly across
-    `Tool`, `MCPTool` and `A2AProxyTool` (in both skill and generic
+    `Tool`, `MCPTool` and `A2ATool` (in both skill and generic
     mode) --
     an explicit Pass 4 checklist item that was previously unverified."""
 
@@ -422,15 +422,22 @@ class TestToToolExistingProxyTool:
         assert result.name == "local_search"
         assert result.invoke({"query": "hello"}).result == "mcp result"
 
+    def test_to_tools_does_not_wrap_an_a2a_tool(self) -> None:
+        original = A2ATool(FakeA2AClientHub(), "add")
+
+        result = to_tools([original])
+
+        assert result[0] is original
+
     def test_a2a_proxy_tool_skill_mode_without_overrides_returned_unchanged(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub(), "add")
+        original = A2ATool(FakeA2AClientHub(), "add")
 
         result = to_tool(original)
 
         assert result is original
 
     def test_a2a_proxy_tool_skill_mode_with_overrides_wraps_by_reference(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub(), "add")
+        original = A2ATool(FakeA2AClientHub(), "add")
 
         result = to_tool(original, name="local_add")
 
@@ -441,14 +448,14 @@ class TestToToolExistingProxyTool:
         assert result.invoke({"a": 1, "b": 2}).result == 42
 
     def test_a2a_proxy_tool_generic_mode_without_overrides_returned_unchanged(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub())
+        original = A2ATool(FakeA2AClientHub())
 
         result = to_tool(original)
 
         assert result is original
 
     def test_a2a_proxy_tool_generic_mode_with_overrides_wraps_by_reference(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub())
+        original = A2ATool(FakeA2AClientHub())
 
         result = to_tool(original, name="local_send")
 
@@ -525,7 +532,7 @@ class TestToToolA2AClientHub:
 
         tool = to_tool(hub, name="add")
 
-        assert isinstance(tool, A2AProxyTool)
+        assert isinstance(tool, A2ATool)
         assert tool.remote_name == "add"
         assert tool.name == "add"
 
@@ -540,7 +547,7 @@ class TestToToolA2AClientHub:
 
         tool = to_tool(hub)
 
-        assert isinstance(tool, A2AProxyTool)
+        assert isinstance(tool, A2ATool)
         assert tool.remote_name is None
         assert tool.name == "send_parts"
 
@@ -562,7 +569,7 @@ class TestToToolA2AClientHub:
     def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
         tool = to_tool(FakeA2AClientHub(), name="add", description="Local add.")
 
-        assert type(tool) is A2AProxyTool
+        assert type(tool) is A2ATool
         assert tool.name == "add"
         assert tool.description == "Local add."
 
@@ -825,7 +832,7 @@ class TestToToolsA2AClientHub:
         tools = to_tools([hub])
 
         assert len(tools) == 3
-        assert all(isinstance(tool, A2AProxyTool) for tool in tools)
+        assert all(isinstance(tool, A2ATool) for tool in tools)
         assert [tool.remote_name for tool in tools] == ["add", "multiply", None]
         assert tools[-1].name == "send_parts"
 
@@ -845,5 +852,5 @@ class TestToToolsA2AClientHub:
 
         tools = to_tools([add, hub])
 
-        assert [type(tool) for tool in tools] == [Tool, A2AProxyTool, A2AProxyTool]
+        assert [type(tool) for tool in tools] == [Tool, A2ATool, A2ATool]
         assert [tool.name for tool in tools] == ["add", "add", "send_parts"]

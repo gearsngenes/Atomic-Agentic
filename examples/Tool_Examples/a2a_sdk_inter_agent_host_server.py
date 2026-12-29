@@ -44,7 +44,7 @@ def main() -> None:
 
     planner = PlanActAgent(
         name="InterAgentPlanner",
-        description="A planner that orchestrates remote trivia and math agents through A2AProxyTool proxies.",
+        description="A planner that orchestrates remote trivia and math agents through A2ATool instances.",
         llm_engine=llm,
         record_enabled=False,
     )

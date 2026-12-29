@@ -4,14 +4,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from atomic_agentic.models.results.tools import A2AProxyToolResult, MCPToolResult
+from atomic_agentic.models.results.tools import A2AToolResult, MCPToolResult
 
 
 def _envelope() -> dict:
     started_at = datetime.now(timezone.utc)
     return dict(
         result="payload",
-        invoker_id="MCPProxyTool.search",
+        invoker_id="MCPTool.search",
         started_at=started_at,
         ended_at=started_at + timedelta(seconds=1),
     )
@@ -23,10 +23,10 @@ def make_mcp(**overrides) -> MCPToolResult:
     return MCPToolResult(**kwargs)
 
 
-def make_a2a(**overrides) -> A2AProxyToolResult:
+def make_a2a(**overrides) -> A2AToolResult:
     kwargs = dict(_envelope(), transport_mode="JSONRPC", location="http://example.test")
     kwargs.update(overrides)
-    return A2AProxyToolResult(**kwargs)
+    return A2AToolResult(**kwargs)
 
 
 class TestMCPToolResult:
@@ -66,7 +66,7 @@ class TestMCPToolResult:
         assert "command" not in data
 
 
-class TestA2AProxyToolResult:
+class TestA2AToolResult:
     def test_remote_name_optional(self) -> None:
         assert make_a2a().remote_name is None
         assert make_a2a(remote_name="add").remote_name == "add"
@@ -79,7 +79,7 @@ class TestA2AProxyToolResult:
         kwargs = dict(_envelope(), transport_mode="JSONRPC")
 
         with pytest.raises(TypeError):
-            A2AProxyToolResult(**kwargs)
+            A2AToolResult(**kwargs)
 
     @pytest.mark.parametrize("field", ["transport_mode", "location"])
     @pytest.mark.parametrize("value", ["   ", "", 5, None])
