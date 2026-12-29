@@ -257,13 +257,13 @@ print(result.result)
 Atomic-Agentic's tool-calling agents write their work as restricted Python
 statements: a call to a registered tool (`total = add(a=6, b=7)`), a call to an
 approved Python builtin or method (`len(items)`, `names.append(x)`), plain
-arithmetic around the results, and a `return`. A name is the value itself, and
+arithmetic around the results, and `__result__ = ...` for the answer. A name is the value itself, and
 the grammar rejects loops, comprehensions, lambdas and `if` statements outright --
 it is not a general code-execution sandbox.
 
 `PlanActAgent` writes one whole plan up front. The plan is vetted as a whole and its
-statements run one at a time, and the plan ends with a `return` of the answer
-(or `return None` when the task expects none).
+statements run one at a time. The plan ends with `__result__ = ...` (assigning it ends the run
+and drops the rest of the plan); a plan without one ends with `None`.
 
 ```python
 from atomic_agentic.agents import PlanActAgent

@@ -432,7 +432,7 @@ class AtomicInvokable(ABC):
             logger.log(self._log_level, "[%s started]", self.full_name)
         filtered = self.filter_inputs(inputs)
         payload = self._invoke_impl(filtered)
-        ended_at = datetime.now(timezone.utc)
+        ended_at = max(datetime.now(timezone.utc), started_at)  # a wall clock stepped back never ends a run before it began
         if self._log_level is not None:
             logger.log(self._log_level, "[%s finished]", self.full_name)
         return self.result_cls(
@@ -449,7 +449,7 @@ class AtomicInvokable(ABC):
             logger.log(self._log_level, "[Async %s started]", self.full_name)
         filtered = self.filter_inputs(inputs)
         payload = await self._async_invoke_impl(filtered)
-        ended_at = datetime.now(timezone.utc)
+        ended_at = max(datetime.now(timezone.utc), started_at)  # a wall clock stepped back never ends a run before it began
         if self._log_level is not None:
             logger.log(self._log_level, "[Async %s finished]", self.full_name)
         return self.result_cls(
