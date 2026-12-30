@@ -448,37 +448,32 @@ class TestLLMEngineRuntimeParameters:
 
         assert engine.runtime_parameters == {"thinking": {"type": "adaptive"}}
 
-    def test_to_dict_redacts_secret_named_keys(self) -> None:
+    def test_to_dict_withholds_secret_and_non_json_parameters(self) -> None:
         engine = FakeLLMEngine()
         engine.update_runtime_parameters(
             temperature=0.2,
             max_tokens=64,
             api_key="sk-1",
-            Access_Token="t",
-            client_secret="s",
-            authorization="Bearer x",
-            password="p",
-            credentials="c",
-            base_url="http://localhost:1234",
             extra_headers={"X-Id": "abc"},
-            extra_body={"nested": {"api_key": "k2", "plain": 1}, "items": [{"token": "t2", "n": 1}]},
+            extra_body={"nested": {"api_key": "k2"}},
+            stop=object(),
         )
 
-        rp = engine.to_dict()["runtime_parameters"]
+        data = engine.to_dict()
 
-        assert rp["temperature"] == 0.2
-        assert rp["max_tokens"] == 64
-        assert rp["base_url"] == "http://localhost:1234"
-        for key in ("api_key", "Access_Token", "client_secret", "authorization",
-                    "password", "credentials", "extra_headers"):
-            assert rp[key] == "***"
-        assert rp["extra_body"] == {
-            "nested": {"api_key": "***", "plain": 1},
-            "items": [{"token": "***", "n": 1}],
-        }
+        assert data["runtime_parameters"] == {"temperature": 0.2, "max_tokens": 64}
+        assert data["needs"] == [
+            "runtime_parameters.api_key",
+            "runtime_parameters.extra_headers",
+            "runtime_parameters.extra_body",
+            "runtime_parameters.stop",
+        ]
+        assert "sk-1" not in str(data) and "k2" not in str(data)
         # the store itself is untouched
-        assert engine.runtime_parameters["api_key"] == "sk-1"
-        assert engine.runtime_parameters["extra_headers"] == {"X-Id": "abc"}
+        assert engine.runtime_parameters["extra_body"] == {"nested": {"api_key": "k2"}}
+
+    def test_nothing_withheld_gives_no_needs(self) -> None:
+        assert "needs" not in FakeLLMEngine().to_dict()
 
 
 class TestLLMEngineModelData:

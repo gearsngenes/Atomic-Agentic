@@ -81,5 +81,4 @@ LLM_CLIENT_ROUTES: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
     ("mistralai.client", ("Mistral",), "MistralEngine", "mistralai", "mistral"),
     ("google.genai", ("Client",), "GeminiEngine", "google-genai", "gemini"),
     ("llama_cpp", ("Llama",), "LlamaCppEngine", "llama-cpp-python", "llama"),
-    ("litellm", ("Router",), "LiteLLMEngine", "litellm", "litellm"),
 )

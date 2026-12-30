@@ -18,6 +18,8 @@ class FakeMistralClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
+        url = kwargs.get("server_url") or "https://api.mistral.ai"
+        self.sdk_configuration = SimpleNamespace(get_server_details=lambda: (url, {}))
         self.chat = SimpleNamespace(
             complete=self._complete,
             complete_async=self._complete_async,
@@ -418,6 +420,7 @@ class TestMistralEngine:
         for removed in ("inline_cutoff_chars", "max_retries", "attachments",
                         "timeout_seconds", "temperature"):
             assert removed not in data
+        assert data["needs"] == ["client"]
 
     def test_get_model_data(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)

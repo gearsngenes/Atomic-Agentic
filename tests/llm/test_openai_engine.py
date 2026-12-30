@@ -21,6 +21,7 @@ class FakeOpenAIClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
+        self.base_url = kwargs.get("base_url") or "https://api.openai.com/v1/"
         self.responses = SimpleNamespace(create=self._create_response)
         self.files = SimpleNamespace(
             create=self._create_file,
@@ -46,6 +47,7 @@ class FakeAsyncOpenAIClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
+        self.base_url = kwargs.get("base_url") or "https://api.openai.com/v1/"
         self.responses = SimpleNamespace(create=self._create_response)
         self.files = SimpleNamespace(
             create=self._create_file_async,
@@ -372,6 +374,8 @@ class TestOpenAIEngine:
                         "timeout_seconds", "temperature"):
             assert removed not in data
         assert "secret" not in str(data)
+        assert data["needs"] == ["client"]
+        assert data["base_url"] == "https://api.openai.com/v1/"
 
     def test_call_provider_async_with_async_client(
         self, monkeypatch: pytest.MonkeyPatch
@@ -865,3 +869,33 @@ class TestOpenAIAttachments:
         img_parts = [p for p in user_block["content"] if p.get("type") == "input_image"]
 
         assert img_parts == [{"type": "input_image", "file_id": "file_img"}]
+
+
+class TestOpenAIRecipe:
+    def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(openai_module, "OpenAI", FakeOpenAIClient)
+        monkeypatch.setattr(openai_module, "AsyncOpenAI", FakeAsyncOpenAIClient)
+
+    def test_the_endpoint_is_read_from_the_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch(monkeypatch)
+        client = FakeOpenAIClient(base_url="http://localhost:8000/v1/", api_key="secret")
+
+        data = OpenAIEngine("qwen", client=client).to_dict()
+
+        assert data["base_url"] == "http://localhost:8000/v1/"
+        assert data["needs"] == ["client"]
+        assert "secret" not in str(data)
+
+    def test_its_own_entry_plus_a_client_builds_an_equal_engine(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch(monkeypatch)
+        engine = OpenAIEngine("qwen", name="local", base_url="http://localhost:8000/v1", api_key="a")
+        engine.strict = False
+        engine.update_runtime_parameters(temperature=0.2)
+        data = engine.to_dict()
+        skip = ("type", "needs", "runtime_parameters", "strict")
+
+        rebuilt = OpenAIEngine(**{k: v for k, v in data.items() if k not in skip}, api_key="b")
+        rebuilt.strict = data["strict"]
+        rebuilt.update_runtime_parameters(**data["runtime_parameters"])
+
+        assert rebuilt.to_dict() == data

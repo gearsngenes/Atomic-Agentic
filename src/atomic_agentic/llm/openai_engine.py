@@ -12,6 +12,7 @@ except ImportError as _exc:
     _SDK_IMPORT_ERROR = _exc
 import os
 from typing import (
+    Callable,
     Any,
     Dict,
     List,
@@ -484,17 +485,11 @@ class OpenAIEngine(LLMEngine):
     # Introspection
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Diagnostic snapshot for OpenAIEngine, without secrets.
-
-        Includes model and the strict flag in addition to
-        base engine info (which carries the runtime parameters). Does not expose ``client_kwargs`` contents (which may
-        include API keys).
-        """
-        base = super().to_dict()
-        base.update({
-            "model": self.model,
-            "strict": self.strict,
-        })
-        return base
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``model``, ``strict`` and the client's ``base_url``; ``needs`` leads with ``client``."""
+        d = super()._to_entry(ref)
+        d["model"] = self.model
+        d["strict"] = self.strict
+        d["base_url"] = str(self._client.base_url)
+        d["needs"] = ["client", *d.get("needs", [])]
+        return d

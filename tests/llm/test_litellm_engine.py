@@ -63,27 +63,10 @@ def _fake_response(text: str = "hello", **usage_kwargs: Any) -> Any:
 
 
 
-class FakeRouter:
-    """Stand-in for ``litellm.Router``: records completion/acompletion calls."""
-
-    def __init__(self) -> None:
-        self.completion_calls: list[dict[str, Any]] = []
-        self.acompletion_calls: list[dict[str, Any]] = []
-
-    def completion(self, **kwargs: Any) -> Any:
-        self.completion_calls.append(kwargs)
-        return _fake_response(text="router hello")
-
-    async def acompletion(self, **kwargs: Any) -> Any:
-        self.acompletion_calls.append(kwargs)
-        return _fake_response(text="router async hello")
-
-
 class FakeLiteLLM:
     """Stand-in for the `litellm` module: `completion`/`acompletion`, a
-    `Router` class, `get_llm_provider` and the `suppress_debug_info` flag."""
+    `get_llm_provider` and the `suppress_debug_info` flag."""
 
-    Router = FakeRouter
 
     def __init__(self, bad_models: tuple[str, ...] = ()) -> None:
         self.completion_calls: list[dict[str, Any]] = []
@@ -137,17 +120,12 @@ class TestLiteLLMEngine:
         engine = LiteLLMEngine(model="gpt-4o-mini", name="my_engine")
         assert engine.name == "my_engine"
 
-    def test_wrong_client_type_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        with pytest.raises(TypeError, match="must be a litellm.Router"):
-            LiteLLMEngine(model="grp", client=object())
-
-    def test_router_with_kwargs_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        with pytest.raises(ValueError, match="either 'client' or call kwargs"):
-            LiteLLMEngine(model="grp", client=FakeRouter(), api_key="k")
-
     # ── Call routing ────────────────────────────────────────────────────────
+
+    def test_a_client_kwarg_is_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
+        with pytest.raises(ValueError, match="'client' is not supported"):
+            LiteLLMEngine(model="grp", client=object())
 
     def test_no_client_calls_litellm_completion(
         self, monkeypatch: pytest.MonkeyPatch
@@ -174,36 +152,6 @@ class TestLiteLLMEngine:
 
         assert fake.acompletion_calls == [payload]
         assert response.choices[0].message.content == "async hello"
-
-    def test_router_client_calls_router_completion(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake = FakeLiteLLM()
-        router = FakeRouter()
-        monkeypatch.setattr(engine_module, "litellm", fake)
-        engine = LiteLLMEngine(model="group", client=router)
-        payload = {"model": "group", "messages": []}
-
-        response = engine._call_provider(payload)
-
-        assert router.completion_calls == [payload]
-        assert fake.completion_calls == []
-        assert response.choices[0].message.content == "router hello"
-
-    def test_router_client_calls_router_acompletion(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fake = FakeLiteLLM()
-        router = FakeRouter()
-        monkeypatch.setattr(engine_module, "litellm", fake)
-        engine = LiteLLMEngine(model="group", client=router)
-        payload = {"model": "group", "messages": []}
-
-        response = run_coro_sync(engine._call_provider_async(payload))
-
-        assert router.acompletion_calls == [payload]
-        assert fake.acompletion_calls == []
-        assert response.choices[0].message.content == "router async hello"
 
     # ── _build_provider_payload ─────────────────────────────────────────────
 
@@ -548,13 +496,21 @@ class TestLiteLLMEngine:
 
     def test_to_dict(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        engine = LiteLLMEngine(model="openai/gpt-4o-mini", api_key="secret", timeout=60)
+        engine = LiteLLMEngine(
+            model="openai/gpt-4o-mini", api_base="http://h/v1", api_key="secret", timeout=60, seed=None
+        )
         engine.update_runtime_parameters(temperature=0.3)
         d = engine.to_dict()
         assert d["type"] == "LiteLLMEngine"
         assert d["runtime_parameters"] == {"temperature": 0.3}
         assert d["model"] == "openai/gpt-4o-mini"
+        assert d["api_base"] == "http://h/v1"
+        assert d["needs"] == ["api_key", "timeout"]
         assert "secret" not in str(d)
+
+    def test_no_kwargs_needs_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
+        assert "needs" not in LiteLLMEngine(model="ollama/llama3").to_dict()
 
     # ── Retry pass-through ────────────────────────────────────────────────────
 

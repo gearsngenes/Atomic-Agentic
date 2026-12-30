@@ -5,6 +5,7 @@ import asyncio
 import copy
 from abc import ABC, abstractmethod
 from typing import (
+    Callable,
     Any,
     ClassVar,
     Dict,
@@ -17,6 +18,7 @@ from typing import (
 # ~~~Local Imports~~~
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import OptionalParam, Param
+from ..utils.core import is_json_value
 from ..models.results import (
     LLMModelData,
     LLMResult,
@@ -31,6 +33,8 @@ _SECRET_KEY_FRAGMENTS = ("key", "token", "secret", "auth", "password", "credenti
 
 def _redact_secrets(value: Any) -> Any:
     """Return ``value`` with every secret-named dict entry replaced by ``"***"``.
+
+    ``to_dict`` uses it only to detect such entries.
 
     A key is secret when its lowercased name contains one of
     ``_SECRET_KEY_FRAGMENTS``; the plural ``tokens`` is ignored so token-count
@@ -125,7 +129,7 @@ class LLMEngine(AtomicInvokable, ABC):
     ``_call_provider_async`` for a native async client), ``_extract_result``,
     ``_extract_token_usage`` and ``_get_model_data``; optionally
     ``_RESERVED_RUNTIME_KEYS``, ``_validate_runtime_keys``,
-    and ``to_dict``.
+    and ``_to_entry``.
     Retry and timeout are each SDK client's own settings, and attachments are
     an API of the individual engines that support them.
 
@@ -153,8 +157,7 @@ class LLMEngine(AtomicInvokable, ABC):
     set.
 
     Credentials belong in the client or client kwargs, not runtime
-    parameters; ``to_dict`` redacts runtime parameters by key name as a
-    safety net (see ``_redact_secrets``).
+    parameters; ``to_dict`` leaves out a secret-named runtime parameter.
     """
 
     result_cls: ClassVar[type[LLMResult]] = LLMResult
@@ -445,15 +448,24 @@ class LLMEngine(AtomicInvokable, ABC):
     # --------------------------------------------------------------------- #
     # Serialization
     # --------------------------------------------------------------------- #
-    def to_dict(self) -> Dict[str, Any]:
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
         """
-        Non-secret configuration snapshot for debugging / logging.
+        The base entry plus ``runtime_parameters``; engines add their model,
+        flags, endpoint and connection ``needs``.
 
-        ``runtime_parameters`` is deep-copied and redacted by key name
-        (see ``_redact_secrets``).
+        A runtime parameter that looks secret (see ``_redact_secrets``) or is
+        not JSON is left out and named in ``needs`` as
+        ``runtime_parameters.<key>``.
         """
-        d = super().to_dict()
-        d.update({
-            "runtime_parameters": _redact_secrets(copy.deepcopy(self._runtime_parameters)),
-        })
+        d = super()._to_entry(ref)
+        runtime: Dict[str, Any] = {}
+        needs: list[str] = []
+        for key, value in self._runtime_parameters.items():
+            if is_json_value(value) and _redact_secrets(copy.deepcopy({key: value})) == {key: value}:
+                runtime[key] = copy.deepcopy(value)
+            else:
+                needs.append(f"runtime_parameters.{key}")
+        d["runtime_parameters"] = runtime
+        if needs:
+            d["needs"] = needs
         return d

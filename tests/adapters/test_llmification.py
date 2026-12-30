@@ -11,7 +11,6 @@ from atomic_agentic.constants.llm import LLM_CLIENT_ROUTES
 from atomic_agentic.llm import (
     AnthropicEngine,
     GeminiEngine,
-    LiteLLMEngine,
     LlamaCppEngine,
     MistralEngine,
     OpenAIEngine,
@@ -41,13 +40,6 @@ def _mistral() -> Any:
     return importlib.import_module("mistralai.client").Mistral(api_key="dummy")
 
 
-def _router() -> Any:
-    litellm = importlib.import_module("litellm")
-    return litellm.Router(
-        model_list=[{"model_name": "m", "litellm_params": {"model": "openai/gpt-4o", "api_key": "dummy"}}]
-    )
-
-
 # (SDK module to require, client factory, expected engine)
 CLIENT_CASES = {
     "openai": ("openai", _openai, OpenAIEngine),
@@ -56,7 +48,6 @@ CLIENT_CASES = {
     "async_anthropic": ("anthropic", _async_anthropic, AnthropicEngine),
     "gemini": ("google.genai", _gemini, GeminiEngine),
     "mistral": ("mistralai.client", _mistral, MistralEngine),
-    "router": ("litellm", _router, LiteLLMEngine),
 }
 
 

@@ -11,6 +11,7 @@ except ImportError as _exc:
     Llama = None
     _LLAMA_IMPORT_ERROR = _exc
 from typing import (
+    Callable,
     Any,
     Dict,
     Iterable,
@@ -188,8 +189,7 @@ class LlamaCppEngine(LLMEngine):
         1. SDK presence check (before any download).
         2. Load defaults (``n_ctx=2048``, ``verbose=False``) under the caller's kwargs.
         3. ``Llama.from_pretrained``; a missing ``huggingface-hub`` raises ``ImportError`` with the install hint.
-        4. Wrap the result through ``llm=``.
-        5. Record the client kwargs and return.
+        4. Wrap the result through ``llm=`` and return.
         """
         # 1. SDK presence check
         cls._require_sdk()
@@ -364,11 +364,11 @@ class LlamaCppEngine(LLMEngine):
     # Introspection
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Diagnostic snapshot: the base fields plus ``model`` (the loaded path).
-        No client kwargs (live objects, credentials).
-        """
-        base = super().to_dict()
-        base.update({"model": self._model_path})
-        return base
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``model``, ``n_ctx`` and ``chat_format``, read
+        from the loaded ``Llama``. Hardware load settings are not written."""
+        d = super()._to_entry(ref)
+        d["model"] = self._model_path
+        d["n_ctx"] = self._llm.n_ctx()
+        d["chat_format"] = self._llm.chat_format
+        return d

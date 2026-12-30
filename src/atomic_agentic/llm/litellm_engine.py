@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 try:
     import litellm
@@ -27,24 +27,21 @@ class LiteLLMEngine(LLMEngine):
 
     No SDK client
     -------------
-    litellm has no client object: ``litellm.completion``/``acompletion`` are
-    module functions. The optional ``client`` is a ``litellm.Router`` (a load
-    balancer over a ``model_list``); with one, ``router.completion`` /
-    ``router.acompletion`` are called, without one the module functions are.
-    A Router owns its connection settings, so combining it with ``kwargs``
-    raises. ``kwargs`` are per-call litellm settings (``api_key``,
-    ``base_url``, ``api_version``, ``timeout``, ``num_retries``, ...) merged
-    into every call; they are kept private and never dumped (credentials).
+    ``litellm.completion``/``acompletion`` are module functions, so there is no
+    client to hold; a ``litellm.Router`` is not supported (to balance across
+    deployments, run a LiteLLM proxy and use ``"litellm_proxy/alias"``).
+    ``kwargs`` are per-call litellm settings (``api_key``, ``base_url``,
+    ``api_version``, ``timeout``, ``num_retries``, ...) merged into every call
+    and kept private.
 
     Model identity
     --------------
     ``model`` is litellm's own model string (``"openai/gpt-4o-mini"``,
-    ``"ollama/llama3"``, ``"litellm_proxy/alias"``) or, with a Router, a
-    group name from its ``model_list``. It is a plain mutable attribute, sent
+    ``"ollama/llama3"``, ``"litellm_proxy/alias"``). It is a plain mutable attribute, sent
     as ``model=`` on every call, so reassigning it takes effect on the next
     call. The provider reported in model data is derived from it through
     ``litellm.get_llm_provider`` (``"unknown"`` when litellm cannot resolve
-    it, as for a Router group name).
+    it).
 
     Runtime parameters
     ------------------
@@ -71,36 +68,29 @@ class LiteLLMEngine(LLMEngine):
         model: str,
         name: str | None = None,
         description: str | None = None,
-        client: "litellm.Router | None" = None,
         **kwargs: Any,
     ) -> None:
         """
         model:
             litellm's own model string (``"openai/gpt-4o-mini"``,
-            ``"ollama/llama3"``, ``"litellm_proxy/alias"``) or, with a Router,
-            a group name from its ``model_list``.
+            ``"ollama/llama3"``, ``"litellm_proxy/alias"``).
         name:
             Defaults to the class name.
         description:
             Defaults to ``"LiteLLM provider-agnostic language model engine."``.
-        client:
-            ``None`` (call ``litellm.completion``) or a ``litellm.Router``
-            (call ``router.completion``). Anything else raises; a Router
-            together with ``kwargs`` raises (the Router owns the connection).
         **kwargs:
             Per-call litellm settings merged into every call: ``api_key``,
             ``base_url``, ``api_version``, ``timeout``, ``num_retries``, ...
-            Kept private and never dumped (credentials). The
+            Kept private (credentials); ``to_dict`` writes only ``api_base``,
+            ``base_url`` and ``api_version``. The
             engine-owned keys (``model``, ``messages``, ``response_format``,
-            ``stream``) are rejected. Credentials belong here (or
-            on a Router), not in runtime parameters, which ``to_dict``
-            redacts by key name (key, token, secret, auth, password,
-            credential, header) as a safety net.
+            ``stream``) are rejected. Credentials belong here,
+            not in runtime parameters; ``to_dict`` leaves out
+            a secret-named runtime parameter.
 
         1. SDK presence check.
-        2. ``client`` must be ``None`` or a ``litellm.Router``.
-        3. A Router together with ``kwargs`` raises.
-        4. Base init, then store the client, kwargs and model.
+        2. ``client`` in ``kwargs`` raises, as do the engine-owned keys.
+        3. Base init, then store the kwargs and model.
         """
         # 1. SDK presence check
         if litellm is None:
@@ -109,17 +99,9 @@ class LiteLLMEngine(LLMEngine):
                 + format_missing_dependency("litellm", "litellm", _SDK_IMPORT_ERROR)
             ) from _SDK_IMPORT_ERROR
 
-        # 2. Client type
-        if client is not None and not isinstance(client, litellm.Router):
-            raise TypeError(
-                f"LiteLLMEngine: 'client' must be a litellm.Router, got {type(client).__name__}."
-            )
-
-        # 3. One connection source
-        if client is not None and kwargs:
-            raise ValueError(
-                "LiteLLMEngine: pass either 'client' or call kwargs, not both."
-            )
+        # 2. A Router (or any client object) is not supported
+        if "client" in kwargs:
+            raise ValueError("LiteLLMEngine: 'client' is not supported; pass call kwargs.")
 
         # Engine-owned keys (and unsupported streaming) cannot be call kwargs
         reserved = sorted(set(kwargs) & self._RESERVED_RUNTIME_KEYS)
@@ -134,7 +116,6 @@ class LiteLLMEngine(LLMEngine):
             name=name,
             description=description or "LiteLLM provider-agnostic language model engine.",
         )
-        self._client = client
         self._kwargs = dict(kwargs)
         self._provider_cache: tuple[str, str] | None = None
         self.model = model
@@ -144,14 +125,12 @@ class LiteLLMEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _call_provider(self, payload: Any) -> Any:
-        """Synchronous ``completion`` on the Router when given, else on litellm."""
-        target = self._client if self._client is not None else litellm
-        return target.completion(**payload)
+        """Synchronous ``litellm.completion``."""
+        return litellm.completion(**payload)
 
     async def _call_provider_async(self, payload: Any) -> Any:
-        """Native async ``acompletion`` on the Router when given, else on litellm."""
-        target = self._client if self._client is not None else litellm
-        return await target.acompletion(**payload)
+        """Native async ``litellm.acompletion``."""
+        return await litellm.acompletion(**payload)
 
     # ------------------------------------------------------------------ #
     # Payload construction
@@ -284,8 +263,19 @@ class LiteLLMEngine(LLMEngine):
     # Serialization
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> dict[str, Any]:
-        """Base fields plus ``model``. No kwargs (credentials), no client."""
-        d = super().to_dict()
-        d.update({"model": self.model})
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``model`` and the endpoint kwargs; ``needs``
+        leads with the names of the other call kwargs."""
+        d = super()._to_entry(ref)
+        d["model"] = self.model
+        withheld: list[str] = []
+        for key, value in self._kwargs.items():
+            if value is None:
+                continue
+            if key in ("api_base", "base_url", "api_version") and isinstance(value, str):
+                d[key] = value
+            else:
+                withheld.append(key)
+        if withheld:
+            d["needs"] = [*withheld, *d.get("needs", [])]
         return d

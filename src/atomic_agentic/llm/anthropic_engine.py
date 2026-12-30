@@ -5,7 +5,7 @@ import base64
 import json
 import mimetypes
 import os
-from typing import Any, ClassVar, Dict, List, Mapping, Optional
+from typing import Any, Callable, ClassVar, Dict, List, Mapping, Optional
 
 try:
     from anthropic import Anthropic, AsyncAnthropic
@@ -398,10 +398,11 @@ class AnthropicEngine(LLMEngine):
     # Serialization
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> dict[str, Any]:
-        d = super().to_dict()
-        d.update({
-            "model": self.model,
-            "block_separator": self.block_separator,
-        })
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``model``, ``block_separator`` and the client's ``base_url``; ``needs`` leads with ``client``."""
+        d = super()._to_entry(ref)
+        d["model"] = self.model
+        d["block_separator"] = self.block_separator
+        d["base_url"] = str(self._client.base_url)
+        d["needs"] = ["client", *d.get("needs", [])]
         return d

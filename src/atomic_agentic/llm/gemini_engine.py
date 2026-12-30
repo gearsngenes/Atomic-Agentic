@@ -10,6 +10,7 @@ except ImportError as _exc:
     _SDK_IMPORT_ERROR = _exc
 import os
 from typing import (
+    Callable,
     Any,
     Dict,
     Iterable,
@@ -470,15 +471,10 @@ class GeminiEngine(LLMEngine):
     # Introspection
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Diagnostic snapshot for GeminiEngine: provider + model (the base adds the
-        runtime parameters).
-
-        Keeps output minimal to avoid leaking client or API keys.
-        """
-        base = super().to_dict()
-        base.update({
-            "model": self.model,
-        })
-        return base
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``model`` and the client's ``vertexai``; ``needs`` leads with ``client``."""
+        d = super()._to_entry(ref)
+        d["model"] = self.model
+        d["vertexai"] = self._client.vertexai
+        d["needs"] = ["client", *d.get("needs", [])]
+        return d
