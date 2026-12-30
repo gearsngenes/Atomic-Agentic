@@ -212,11 +212,11 @@ class TestAgentBasicPipeline:
         agent_snapshot = data["steps"][0]
         assert agent_snapshot["type"] == "BasicAgent"
         assert agent_snapshot["name"] == agent.name
-        assert agent_snapshot["instructions"]["template"] == ROLE_PROMPT
+        assert agent_snapshot["components"][agent_snapshot["instructions"]["ref"]]["template"] == ROLE_PROMPT
         assert agent_snapshot["record_enabled"] is True
         assert agent_snapshot["records_window"] == 1
-        assert agent_snapshot["pre_invoke"]["name"] == f"{agent.name}_pre_invoke"
-        assert agent_snapshot["post_invoke"]["name"] == f"{agent.name}_post_invoke"
-        assert agent_snapshot["llm"]["type"] == "FakeLLMEngine"
+        assert agent_snapshot["components"][agent_snapshot["pre_invoke"]["ref"]]["name"] == f"{agent.name}_pre_invoke"
+        assert agent_snapshot["components"][agent_snapshot["post_invoke"]["ref"]]["name"] == f"{agent.name}_post_invoke"
+        assert agent_snapshot["components"][agent_snapshot["llm_engine"]["ref"]]["type"] == "FakeLLMEngine"
         assert "secret" not in str(data).lower()
         assert "api_key" not in str(data).lower()

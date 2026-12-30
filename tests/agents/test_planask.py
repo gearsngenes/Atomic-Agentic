@@ -43,16 +43,18 @@ RESPONSES = ["a1", "a2", "REPLY"]
 
 
 class TestConstruction:
-    def test_a_list_or_tuple_becomes_a_fixed_supplier(self) -> None:
-        agent = make_planask_agent(questions=["Q1?", "Q2?"])
-        supplier = agent.questions_supplier
+    def test_a_list_or_tuple_is_kept_as_a_tuple(self) -> None:
+        agent = make_planask_agent(questions=["Q1?", " Q2? "])
 
-        assert supplier.name == "tests_questions_supplier"
-        assert supplier.parameters == []
-        first = supplier.invoke({}).result
-        first.append("mutated")
-        assert supplier.invoke({}).result == ["Q1?", "Q2?"]
-        assert make_planask_agent(questions=("A?",)).questions_supplier.invoke({}).result == ["A?"]
+        assert agent.questions_supplier == ("Q1?", "Q2?")
+        assert make_planask_agent(questions=("A?",)).questions_supplier == ("A?",)
+        assert [p.name for p in agent.parameters] == ["prompt"]
+
+    def test_a_written_list_builds_an_equal_agent(self) -> None:
+        written = make_planask_agent(questions=["Q1?", "Q2?"]).to_dict()["questions_supplier"]
+
+        assert written == ["Q1?", "Q2?"]
+        assert make_planask_agent(questions=written).questions_supplier == ("Q1?", "Q2?")
 
     def test_the_list_is_snapshotted_at_construction(self) -> None:
         questions = ["Q1?", "Q2?"]
@@ -108,8 +110,14 @@ class TestConstruction:
     def test_parameter_sources_are_instructions_then_thinking_then_supplier(self) -> None:
         agent = make_planask_agent()
 
-        assert agent._extra_parameter_sources() == [
-            agent.instructions, agent.thinking_instructions, agent.questions_supplier,
+        assert agent._extra_parameter_sources() == [agent.instructions, agent.thinking_instructions]
+
+        def gen() -> list[str]:
+            return ["Q?"]
+
+        supplied = make_planask_agent(questions=gen)
+        assert supplied._extra_parameter_sources() == [
+            supplied.instructions, supplied.thinking_instructions, supplied.questions_supplier,
         ]
 
     def test_there_is_no_questions_limit(self) -> None:
@@ -117,10 +125,14 @@ class TestConstruction:
             make_planask_agent(questions_limit=3)
 
     def test_to_dict_carries_both_slots(self) -> None:
-        data = make_planask_agent().to_dict()
+        def gen() -> list[str]:
+            return ["Q?"]
 
-        assert data["thinking_instructions"]["name"] == "tests_thinking_instructions"
-        assert data["questions_supplier"]["name"] == "tests_questions_supplier"
+        data = make_planask_agent(questions=gen).to_dict()
+
+        assert data["thinking_instructions"] == {"ref": "tests_thinking_instructions"}
+        assert data["questions_supplier"] == {"ref": "tests_questions_supplier"}
+        assert data["components"]["tests_questions_supplier"]["type"] == "Tool"
 
 
 class TestLifecycle:

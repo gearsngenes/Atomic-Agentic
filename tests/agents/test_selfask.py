@@ -154,8 +154,8 @@ class TestConstruction:
     def test_to_dict_carries_the_slots_and_knobs(self) -> None:
         data = make_selfask_agent(thinking_rounds=4, stop_early=True).to_dict()
 
-        assert data["opening_question"]["name"] == "tests_opening_question"
-        assert data["thinking_instructions"]["name"] == "tests_thinking_instructions"
+        assert data["opening_question"] == {"ref": "tests_opening_question"}
+        assert data["thinking_instructions"] == {"ref": "tests_thinking_instructions"}
         assert data["thinking_rounds"] == 4
         assert data["stop_early"] is True
 

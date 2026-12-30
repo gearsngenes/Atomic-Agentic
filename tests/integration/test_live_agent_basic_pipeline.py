@@ -146,6 +146,6 @@ class TestLiveAgentBasicPipeline:
         agent_snapshot = data["steps"][0]
         assert agent_snapshot["type"] == "BasicAgent"
         assert agent_snapshot["name"] == agent.name
-        assert agent_snapshot["llm"]["type"] == "OpenAIEngine"
+        assert agent_snapshot["components"][agent_snapshot["llm_engine"]["ref"]]["type"] == "OpenAIEngine"
         assert "api_key" not in str(data).lower()
         assert "secret" not in str(data).lower()

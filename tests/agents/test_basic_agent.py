@@ -628,8 +628,9 @@ class TestBasicAgentSerialization:
 
         data = agent.to_dict()
 
-        assert data["instructions"] == agent.instructions.to_dict()
-        assert data["instructions"]["template"] == "Custom."
+        entry = data["components"][data["instructions"]["ref"]]
+        assert entry == agent.instructions.to_dict()
+        assert entry["template"] == "Custom."
         assert "role_prompt" not in data
 
     def test_to_dict_type_is_basic_agent(self) -> None:
@@ -642,7 +643,7 @@ class TestBasicAgentSerialization:
 
         data = agent.to_dict()
 
-        assert data["instructions"]["template"] == "My role."
+        assert data["components"][data["instructions"]["ref"]]["template"] == "My role."
         assert "system_prompts" not in data
 
     def test_to_dict_omits_extra_context_properties_key(self) -> None:
@@ -908,3 +909,16 @@ class TestBasicAgentDefaultRenderMode:
         assert replayed["role"] == "assistant"
         assert '"ok": true' in replayed["content"]
         assert "True" not in replayed["content"]
+
+
+class TestResponseSchemaEntry:
+    def test_the_schema_is_written(self) -> None:
+        assert make_basic_agent().to_dict()["response_schema"] is None
+        schema = {"type": "object"}
+        assert make_basic_agent(response_schema=schema).to_dict()["response_schema"] == schema
+
+    def test_a_schema_that_is_not_json_raises(self) -> None:
+        agent = make_basic_agent(response_schema={"type": str})
+
+        with pytest.raises(ValueError, match="response_schema cannot be written"):
+            agent.to_dict()
