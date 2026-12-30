@@ -619,10 +619,9 @@ class TestToDict:
             assert data["location"] == fixture_server.http_url
             assert "base_url" not in data
             assert data["persistent"] is persistent
-            assert data["has_headers"] is True
-            assert data["header_keys"] == ["Authorization"]
+            assert data["needs"] == ["headers"]
             assert "secret" not in str(data)
-            assert data["agent_name"] == "EchoFixtureAgent"
+            assert "agent_name" not in data
         finally:
             hub.close()
 
@@ -1006,18 +1005,62 @@ class TestToDictExtended:
             assert "base_url" not in data
             assert data["timeout_seconds"] == 7.0
             assert "timeout" not in data
-            assert data["has_client_kwargs"] is True
-            assert data["client_kwargs_keys"] == ["follow_redirects", "verify"]
+            assert data["needs"] == ["client_kwargs"]
         finally:
             hub.close()
 
-    def test_no_client_kwargs_reports_empty(self, fixture_server: FixtureServer) -> None:
-        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
+    def test_full_shape_without_withheld_settings(self, fixture_server: FixtureServer) -> None:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, headers={})
         try:
-            data = hub.to_dict()
-            assert data["name"] is None
-            assert data["has_client_kwargs"] is False
-            assert data["client_kwargs_keys"] == []
+            assert hub.to_dict() == {
+                "type": "A2AClientHub",
+                "name": None,
+                "location": fixture_server.http_url,
+                "transport_mode": TRANSPORT_JSON_RPC,
+                "persistent": False,
+                "timeout_seconds": 600.0,
+                "relative_card_path": None,
+                "include_names": None,
+                "exclude_names": None,
+            }
+        finally:
+            hub.close()
+
+    def test_its_own_entry_plus_the_needed_values_builds_an_equal_hub(
+        self, fixture_server: FixtureServer
+    ) -> None:
+        hub = A2AClientHub(
+            fixture_server.http_url,
+            TRANSPORT_JSON_RPC,
+            name="echo",
+            headers={"Authorization": "secret"},
+            timeout_seconds=7,
+            relative_card_path="/.well-known/agent-card.json",
+            include_names=["add"],
+        )
+        data = hub.to_dict()
+        settings = {key: value for key, value in data.items() if key not in ("type", "needs")}
+
+        rebuilt = A2AClientHub(**settings, headers={"Authorization": "other"})
+        try:
+            assert data["relative_card_path"] == "/.well-known/agent-card.json"
+            assert rebuilt.to_dict() == data
+        finally:
+            rebuilt.close()
+            hub.close()
+
+    def test_dumping_opens_no_connection(
+        self, fixture_server: FixtureServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
+
+        def _refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError("to_dict must not connect")
+
+        monkeypatch.setattr(A2AClientHub, "_connect", _refuse)
+        monkeypatch.setattr(A2AClientHub, "_resolve_card", _refuse)
+        try:
+            assert hub.to_dict()["location"] == fixture_server.http_url
         finally:
             hub.close()
 

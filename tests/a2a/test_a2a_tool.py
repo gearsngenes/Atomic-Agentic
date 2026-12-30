@@ -15,6 +15,7 @@ from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results.tools import A2AToolResult
 from atomic_agentic.a2a import A2ATool
+from atomic_agentic.utils.serialization import Serializable
 from atomic_agentic import Tool
 
 
@@ -54,6 +55,9 @@ class _FakeHub(A2AClientHub):
 
     def list_skills(self) -> Mapping[str, A2AtomicSkillMetadata]:
         return dict(self._skills)
+
+    def _to_entry(self, ref: Any) -> dict[str, Any]:
+        return {"type": type(self).__name__, "name": self.name}
 
 
 def _skill(
@@ -208,3 +212,34 @@ class TestPayload:
 
         assert payload["remote_name"] is None
         assert set(payload) == {"transport_mode", "location", "remote_name", "result"}
+
+
+class TestToDict:
+    def test_skill_mode_refers_to_the_hub(self) -> None:
+        tool = A2ATool(_FakeHub(hub_name="calc"), "add")
+
+        assert tool.to_dict() == {
+            "type": "A2ATool",
+            "name": "calc_add",
+            "description": tool.description,
+            "remote_name": "add",
+            "client_hub": {"ref": "calc"},
+            "components": {"calc": {"type": "_FakeHub", "name": "calc"}},
+        }
+
+    def test_generic_mode_writes_a_null_remote_name(self) -> None:
+        assert A2ATool(_FakeHub()).to_dict()["remote_name"] is None
+
+    def test_both_modes_on_one_hub_share_its_entry(self) -> None:
+        hub = _FakeHub(hub_name="calc")
+        tools = [A2ATool(hub, "add"), A2ATool(hub)]
+
+        class Holder(Serializable):
+            name = "holder"
+
+            def _to_entry(self, ref: Any) -> dict[str, Any]:
+                return {"tools": [ref(tool) for tool in tools]}
+
+        data = Holder().to_dict()
+
+        assert list(data["components"]) == ["calc", "calc_add", "calc_send_parts"]

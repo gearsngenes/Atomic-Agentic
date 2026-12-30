@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, Mapping, Optional
+from typing import Any, Callable, ClassVar, Dict, Mapping, Optional
 
 from ..constants.a2a_sdk import (
     GENERIC_CONTEXT_ID_DESCRIPTION,
@@ -27,13 +27,13 @@ class A2ATool(AtomicInvokable):
     A tool by name and use, but not a ``Tool``: there is no local function,
     only a route through the hub.
 
-    Two mutually exclusive modes, selected at construction by ``name``:
+    Two mutually exclusive modes, selected at construction by ``remote_name``:
 
-    - **Skill mode** (``name`` given): bound to one already-discovered
+    - **Skill mode** (``remote_name`` given): bound to one already-discovered
       Atomic skill; its typed signature is sourced directly from that
       skill's ``A2AtomicSkillMetadata`` (no re-derivation); invoking it
       delegates straight to ``client_hub.call_atomic_skill``.
-    - **Generic mode** (``name=None``): a fixed four-parameter signature
+    - **Generic mode** (``remote_name=None``): a fixed four-parameter signature
       (``parts``, ``metadata``, ``context_id``, ``task_id``) for talking to
       arbitrary/foreign A2A agents. Each ``parts`` item is a bare string or a
       plain JSON-safe dict normalized to/from an a2a-sdk ``Part`` via
@@ -43,7 +43,7 @@ class A2ATool(AtomicInvokable):
       default description, after the card's text, so replacing the
       description replaces the guidance too.
 
-    Its name is ``<hub.name>_<name>`` or ``<hub.name>_send_parts``, the
+    Its name is ``<hub.name>_<remote_name>`` or ``<hub.name>_send_parts``, the
     raw name when the hub is unnamed; ``remote_name`` is the raw skill name
     (``None`` in generic mode). Only hub-based construction is supported; a
     different local name comes from the hub's ``name``, and ``description``
@@ -52,16 +52,16 @@ class A2ATool(AtomicInvokable):
     catalog, but an existing tool keeps the signature it was built with, so
     rebuild tools (via ``to_tool``/``to_tools``) after a refresh. Skill
     metadata is read from the hub's cached skills
-    via ``client_hub.get_skill(name)``, which raises ``KeyError`` for an
+    via ``client_hub.get_skill``, which raises ``KeyError`` for an
     unknown name; no checks of its own are added.
     """
 
     result_cls: ClassVar[type[A2AToolResult]] = A2AToolResult
 
-    def __init__(self, client_hub: A2AClientHub, name: Optional[str] = None) -> None:
+    def __init__(self, client_hub: A2AClientHub, remote_name: Optional[str] = None) -> None:
         # An unknown skill name fails in the hub's get_skill.
-        skill_metadata = client_hub.get_skill(name) if name is not None else None
-        remote: Optional[str] = name
+        skill_metadata = client_hub.get_skill(remote_name) if remote_name is not None else None
+        remote: Optional[str] = remote_name
 
         # Set before _signature(), which reads them.
         self._client_hub: A2AClientHub = client_hub
@@ -233,12 +233,9 @@ class A2ATool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> Dict[str, Any]:
-        data = super().to_dict()
-        data.update(
-            {
-                "remote_name": self.remote_name,
-                "client_hub": self.client_hub.to_dict(),
-            }
-        )
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base fields, the remote name and a ref to the hub."""
+        data = super()._to_entry(ref)
+        data["remote_name"] = self.remote_name
+        data["client_hub"] = ref(self.client_hub)
         return data
