@@ -630,40 +630,14 @@ class TestGeminiTokenUsage:
 
         assert result.response_tokens == result.generated_tokens == 15
 
-    def test_extract_token_usage_none_raises(
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        engine = _make_engine(monkeypatch)
+        assert engine._extract_token_usage(SimpleNamespace(usage_metadata=None)) is None
+
+    def test_partial_usage_still_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        response = SimpleNamespace(usage_metadata=None)
-
-        with pytest.raises(ValueError, match="usage_metadata"):
-            engine._extract_token_usage(response)
-
-    def test_extract_token_usage_none_returns_zeros_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-        engine.require_usage = False
-
-        result = engine._extract_token_usage(SimpleNamespace(usage_metadata=None))
-
-        assert isinstance(result, GeminiTokenUsage)
-        assert (result.input_tokens, result.generated_tokens,
-                result.total_tokens, result.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = 0  # type: ignore[assignment]
-
-    def test_partial_usage_still_raises_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-        engine.require_usage = False
         usage = SimpleNamespace(
             prompt_token_count=None, total_token_count=5, candidates_token_count=None,
             thoughts_token_count=None, tool_use_prompt_token_count=None,

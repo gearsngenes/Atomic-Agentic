@@ -62,8 +62,6 @@ class LiteLLMEngine(LLMEngine):
     unmodified; litellm does any per-provider schema transformation and the
     destination provider rejects what it does not accept natively. There is
     no capability gate.
-
-    ``require_usage`` (base) controls a response with no ``usage``.
     """
 
     _RESERVED_RUNTIME_KEYS = frozenset({"model", "messages", "response_format", "stream"})
@@ -212,24 +210,16 @@ class LiteLLMEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> LiteLLMTokenUsage:
+    def _extract_token_usage(self, response: Any) -> LiteLLMTokenUsage | None:
         """
         Map ``response.usage`` (litellm's normalized ``Usage``) to
         ``LiteLLMTokenUsage``. ``total_tokens`` is derived as
         ``input_tokens + generated_tokens``; the prompt and completion detail
-        objects are optional. A response with no ``usage`` raises unless
-        ``require_usage`` is ``False``, which yields an all-zero record.
+        objects are optional. A response with no ``usage`` gives ``None``.
         """
         u = getattr(response, "usage", None)
         if u is None:
-            if not self.require_usage:
-                return LiteLLMTokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError(
-                "LiteLLMEngine._extract_token_usage: provider response did "
-                "not include usage data"
-            )
+            return None
         inp = u.prompt_tokens
         gen = u.completion_tokens
 

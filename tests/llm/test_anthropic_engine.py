@@ -570,6 +570,10 @@ class TestAnthropicEngine:
 
     # -- _extract_token_usage --------------------------------------------------
 
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        engine = AnthropicEngine(model="claude-opus-4-8")
+        assert engine._extract_token_usage(SimpleNamespace(usage=None)) is None
+
     def test_extract_token_usage_basic_mapping(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

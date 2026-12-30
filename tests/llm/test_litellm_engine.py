@@ -411,37 +411,10 @@ class TestLiteLLMEngine:
         assert usage.cache_creation_tokens is None
         assert usage.reasoning_tokens is None
 
-    def test_extract_token_usage_missing_usage_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
         engine = LiteLLMEngine(model="gpt-4o-mini")
-        response = SimpleNamespace(choices=[])  # no usage attribute at all
-
-        with pytest.raises(ValueError, match="usage"):
-            engine._extract_token_usage(response)
-
-    def test_extract_token_usage_missing_usage_returns_zeros_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        engine = LiteLLMEngine(model="gpt-4o-mini")
-        engine.require_usage = False
-
-        usage = engine._extract_token_usage(SimpleNamespace(choices=[]))
-
-        assert isinstance(usage, LiteLLMTokenUsage)
-        assert (usage.input_tokens, usage.generated_tokens,
-                usage.total_tokens, usage.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        engine = LiteLLMEngine(model="gpt-4o-mini")
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = None  # type: ignore[assignment]
+        assert engine._extract_token_usage(SimpleNamespace(choices=[])) is None
 
     def test_extract_token_usage_cache_creation_tokens_deleted_attribute(
         self, monkeypatch: pytest.MonkeyPatch

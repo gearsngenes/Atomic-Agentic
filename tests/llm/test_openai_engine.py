@@ -554,36 +554,14 @@ class TestOpenAIExtractTokenUsage:
         assert result.cached_tokens is None
         assert result.cache_write_tokens is None
 
-    def test_usage_none_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = self._engine(monkeypatch)
-        response = SimpleNamespace(usage=None)
+        assert engine._extract_token_usage(SimpleNamespace(usage=None)) is None
 
-        with pytest.raises(ValueError, match="did not include usage"):
-            engine._extract_token_usage(response)
-
-    def test_usage_none_returns_zeros_when_not_required(
+    def test_partially_malformed_usage_still_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = self._engine(monkeypatch)
-        engine.require_usage = False
-
-        result = engine._extract_token_usage(SimpleNamespace(usage=None))
-
-        assert isinstance(result, OpenAITokenUsage)
-        assert (result.input_tokens, result.generated_tokens,
-                result.total_tokens, result.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        engine = self._engine(monkeypatch)
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = "no"  # type: ignore[assignment]
-
-    def test_partially_malformed_usage_still_raises_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = self._engine(monkeypatch)
-        engine.require_usage = False
         response = SimpleNamespace(usage=self._usage(
             output_tokens=2,
             output_tokens_details=SimpleNamespace(reasoning_tokens=5),

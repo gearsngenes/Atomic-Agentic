@@ -320,7 +320,7 @@ class LLMResult(AtomicResult):
     responses.
     """
 
-    token_usage: TokenUsage
+    token_usage: TokenUsage | None
     model_data: LLMModelData
 
     def __post_init__(self) -> None:
@@ -330,9 +330,9 @@ class LLMResult(AtomicResult):
                 f"None, got {type(self.result).__name__}."
             )
 
-        if not isinstance(self.token_usage, TokenUsage):
+        if not isinstance(self.token_usage, (TokenUsage, type(None))):
             raise TypeError(
-                "token_usage must be a TokenUsage instance, "
+                "token_usage must be a TokenUsage instance or None, "
                 f"got {type(self.token_usage).__name__}."
             )
 
@@ -349,7 +349,7 @@ class LLMResult(AtomicResult):
         data = AtomicResult.to_dict(self)
         data.update(
             {
-                "token_usage": self.token_usage.to_dict(),
+                "token_usage": None if self.token_usage is None else self.token_usage.to_dict(),
                 "model_data": self.model_data.to_dict(),
             }
         )

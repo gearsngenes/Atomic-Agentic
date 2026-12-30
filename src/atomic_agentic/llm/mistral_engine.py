@@ -82,8 +82,7 @@ class MistralEngine(LLMEngine):
     attribute: a validating, settable bool re-read on every structured-output
     call, mirroring `OpenAIEngine.strict`. Timeout and retry are the SDK
     client's own settings (`timeout_ms`, `retry_config`) through
-    `client_kwargs`. `require_usage` (base) controls a response with no usage
-    object.
+    `client_kwargs`.
     """
 
     _RESERVED_RUNTIME_KEYS = frozenset({"model", "messages", "response_format", "stream"})
@@ -391,7 +390,7 @@ class MistralEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract Mistral chat-completion token usage into a MistralTokenUsage record.
 
@@ -402,16 +401,12 @@ class MistralEngine(LLMEngine):
         - total_tokens: total prompt + completion tokens
         - prompt_tokens_details.cached_tokens: cached prompt-token subset, when present
 
-        A response with no usage object raises unless ``require_usage`` is
-        ``False``, which yields an all-zero record.
+        A response with no usage object
+        gives ``None``.
         """
         usage = response.usage
         if usage is None:
-            if not self.require_usage:
-                return MistralTokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError("Mistral response did not include usage.")
+            return None
 
         if usage.prompt_tokens is None:
             raise ValueError("Mistral usage missing prompt_tokens.")

@@ -150,6 +150,21 @@ class TestAgentResult:
                 llm_model_data=make_model_data(),
             )
 
+    def test_an_unknown_call_keeps_its_place_as_none(self) -> None:
+        started_at = datetime.now(timezone.utc)
+        result = AgentResult(
+            result="out",
+            invoker_id="agent-1",
+            run_id="run-1",
+            started_at=started_at,
+            ended_at=started_at + timedelta(seconds=1),
+            llm_token_usage=(None,),
+            llm_model_data=make_model_data(),
+        )
+
+        assert result.llm_token_usage == (None,)
+        assert result.to_dict()["llm_token_usage"] == [None]
+
     def test_rejects_non_token_usage_item(self) -> None:
         started_at = datetime.now(timezone.utc)
         with pytest.raises(TypeError, match="llm_token_usage"):

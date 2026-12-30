@@ -89,8 +89,7 @@ class AnthropicEngine(LLMEngine):
     them. Timeout and retry are the SDK client's own settings through
     ``client_kwargs``. ``block_separator`` (default ``""``) is the string
     inserted between multiple response ``text`` blocks (e.g. with citations);
-    it is a validated, settable attribute, not a runtime parameter. Anthropic
-    always reports usage, so ``require_usage`` has no effect here.
+    it is a validated, settable attribute, not a runtime parameter.
 
     Result extraction
     -----------------
@@ -316,7 +315,7 @@ class AnthropicEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> AnthropicTokenUsage:
+    def _extract_token_usage(self, response: Any) -> AnthropicTokenUsage | None:
         """
         Map ``response.usage`` to ``AnthropicTokenUsage``.
 
@@ -327,6 +326,8 @@ class AnthropicEngine(LLMEngine):
         ``None``.
         """
         u = response.usage
+        if u is None:
+            return None
         inp = u.input_tokens
         gen = u.output_tokens
 

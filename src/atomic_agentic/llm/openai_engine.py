@@ -110,8 +110,7 @@ class OpenAIEngine(LLMEngine):
     valid). ``strict`` is the one AA behavior attribute: a validated, settable
     bool that only shapes the structured-output envelope. Timeout and retry are
     the SDK client's own settings (``timeout``, ``max_retries``), passed through
-    ``client_kwargs``. ``require_usage`` (base) controls a response with no
-    usage object.
+    ``client_kwargs``.
     """
 
     _RESERVED_RUNTIME_KEYS = frozenset({"model", "input", "instructions", "stream"})
@@ -348,7 +347,7 @@ class OpenAIEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract OpenAI Responses API token usage into an OpenAITokenUsage record.
 
@@ -371,16 +370,12 @@ class OpenAIEngine(LLMEngine):
         ``cache_write_tokens`` both default to ``None`` (not reported).
 
         ``response_tokens`` is derived as ``output_tokens - reasoning_tokens``.
-        A response with no usage object raises unless ``require_usage`` is
-        ``False``, which yields an all-zero record.
+        A response with no usage object
+        gives ``None``.
         """
         usage = response.usage
         if usage is None:
-            if not self.require_usage:
-                return OpenAITokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError("OpenAI response did not include usage.")
+            return None
 
         output_details = usage.output_tokens_details
         reasoning_tokens = output_details.reasoning_tokens if output_details is not None else 0

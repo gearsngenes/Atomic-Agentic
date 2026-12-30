@@ -76,8 +76,7 @@ class LlamaCppEngine(LLMEngine):
     as ``""``) and, on a structured call, parses it with ``json.loads`` (raw
     text on a parse failure, e.g. ``max_tokens`` truncation mid-structure).
     ``_extract_token_usage`` maps ``response["usage"]`` into
-    ``LlamaCppTokenUsage``; with no ``usage`` key it raises unless
-    ``require_usage`` is ``False``, which yields an all-zero record.
+    ``LlamaCppTokenUsage``; with no ``usage`` it is ``None``.
     ``_get_model_data`` returns the loaded model path.
 
     Structured-output schema policy
@@ -313,31 +312,26 @@ class LlamaCppEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract llama-cpp-python chat-completion usage into a LlamaCppTokenUsage
         record.
 
         The response is an OpenAI-compatible dict whose ``usage`` mapping holds
-        prompt, completion and total counts. A response with no ``usage`` key
-        raises unless ``require_usage`` is ``False``, which yields an all-zero
-        record; a present but malformed ``usage`` always raises.
+        prompt, completion and total counts. A response with no ``usage``
+        gives ``None``; a present but malformed one raises.
         """
         try:
             usage = response["usage"]
-        except KeyError as exc:
-            if not self.require_usage:
-                return LlamaCppTokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError(
-                "LlamaCppEngine._extract_token_usage: response missing usage."
-            ) from exc
+        except KeyError:
+            return None
         except (TypeError, AttributeError) as exc:
             raise ValueError(
                 "LlamaCppEngine._extract_token_usage: response missing usage."
             ) from exc
 
+        if usage is None:
+            return None
         if not isinstance(usage, Mapping):
             raise ValueError(
                 "LlamaCppEngine._extract_token_usage: usage must be a mapping."

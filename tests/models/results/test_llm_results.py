@@ -228,6 +228,12 @@ class TestLLMResult:
         with pytest.raises(TypeError, match="token_usage"):
             self._make(token_usage="not-a-token-usage")
 
+    def test_accepts_none_token_usage(self) -> None:
+        result = self._make(token_usage=None)
+
+        assert result.token_usage is None
+        assert result.to_dict()["token_usage"] is None
+
     def test_rejects_wrong_model_data_type(self) -> None:
         with pytest.raises(TypeError, match="model_data"):
             self._make(model_data="not-a-model-data")

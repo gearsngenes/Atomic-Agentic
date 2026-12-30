@@ -481,31 +481,6 @@ class TestLLMEngineRuntimeParameters:
         assert engine.runtime_parameters["extra_headers"] == {"X-Id": "abc"}
 
 
-class TestLLMEngineRequireUsage:
-    def test_defaults_to_true_and_is_dumped(self) -> None:
-        engine = FakeLLMEngine()
-
-        assert engine.require_usage is True
-        assert engine.to_dict()["require_usage"] is True
-
-    def test_settable_bool(self) -> None:
-        engine = FakeLLMEngine()
-
-        engine.require_usage = False
-
-        assert engine.require_usage is False
-        assert engine.to_dict()["require_usage"] is False
-
-    @pytest.mark.parametrize("bad", [1, "yes", None])
-    def test_bad_type_raises(self, bad: Any) -> None:
-        engine = FakeLLMEngine()
-
-        with pytest.raises(TypeError, match="require_usage must be a bool"):
-            engine.require_usage = bad
-
-        assert engine.require_usage is True
-
-
 class TestLLMEngineModelData:
     def test_model_data_returns_engine_model_data(self) -> None:
         data = FakeLLMEngine().model_data

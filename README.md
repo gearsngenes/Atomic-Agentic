@@ -189,10 +189,9 @@ print(engine.runtime_parameters)                      # a deep copy
   uses strict schema conformance; default `True`.
 - `block_separator` (`AnthropicEngine`): the string inserted between
   multiple response text blocks; default `""`.
-- `require_usage` (every engine except `AnthropicEngine`, which always
-  reports usage): default `True`. A response that carries no usage object
-  raises; with `require_usage = False` the result carries all-zero token
-  usage instead.
+
+A response with no usage object leaves `token_usage` as `None`, so skip
+`None` entries when totalling an agent's `llm_token_usage`.
 
 **From an SDK client.** `to_llm(client, model)` builds the matching engine
 from a pre-built SDK client, for example `to_llm(OpenAI(...), "gpt-4o")`

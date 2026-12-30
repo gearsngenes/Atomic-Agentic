@@ -113,7 +113,8 @@ class LLMEngine(AtomicInvokable, ABC):
          text. Structured call: ``json.loads`` of the text, falling back to the
          raw text on a parse failure (so ``""`` stays ``""``).
        - ``_extract_token_usage(response)``: returns the engine's
-         ``TokenUsage`` subclass record.
+         ``TokenUsage`` subclass record, or ``None`` when the response reports
+         no usage.
        - ``_get_model_data()``: returns ``LLMModelData`` from configuration
          (also exposed as the ``model_data`` property).
     7. Result: ``LLMResult`` carrying the result, token usage and model data.
@@ -154,14 +155,6 @@ class LLMEngine(AtomicInvokable, ABC):
     Credentials belong in the client or client kwargs, not runtime
     parameters; ``to_dict`` redacts runtime parameters by key name as a
     safety net (see ``_redact_secrets``).
-
-    ``require_usage``
-    -----------------
-    A validated, settable ``bool`` (default ``True``). When a provider
-    response carries no usage object at all, the engine raises
-    ``ValueError``; with ``require_usage = False`` it returns an all-zero
-    token-usage record instead. A partially malformed usage object still
-    raises. ``AnthropicEngine`` always reports usage and ignores the flag.
     """
 
     result_cls: ClassVar[type[LLMResult]] = LLMResult
@@ -219,7 +212,6 @@ class LLMEngine(AtomicInvokable, ABC):
         )
 
         self._runtime_parameters: Dict[str, Any] = {}
-        self.require_usage = True
 
     # ------------------------------------------------------------------ #
     # Properties
@@ -230,20 +222,6 @@ class LLMEngine(AtomicInvokable, ABC):
         (nested values included) changes nothing. Use
         ``update_runtime_parameters`` to change them."""
         return copy.deepcopy(self._runtime_parameters)
-
-    @property
-    def require_usage(self) -> bool:
-        """Whether a response with no usage object raises (``True``) or yields zero counts."""
-        return self._require_usage
-
-    @require_usage.setter
-    def require_usage(self, value: bool) -> None:
-        if not isinstance(value, bool):
-            raise TypeError(
-                f"{type(self).__name__}.require_usage must be a bool, "
-                f"got {type(value).__name__}."
-            )
-        self._require_usage = value
 
     @property
     def model_data(self) -> LLMModelData:
@@ -327,14 +305,14 @@ class LLMEngine(AtomicInvokable, ABC):
     # ------------------------------------------------------------------ #
     def extract(
         self, response: Any, requested_structured: bool
-    ) -> tuple[str | int | float | bool | list[Any] | dict[str, Any] | None, TokenUsage, LLMModelData]:
+    ) -> tuple[str | int | float | bool | list[Any] | dict[str, Any] | None, TokenUsage | None, LLMModelData]:
         """
         Extract the result, token usage and model data from one provider
         response.
 
         1. ``_extract_result(response, requested_structured)``: a JSON-shaped
            value.
-        2. ``_extract_token_usage(response)``: a ``TokenUsage``.
+        2. ``_extract_token_usage(response)``: a ``TokenUsage``, or ``None``.
         3. ``_get_model_data()``: an ``LLMModelData``.
         4. Return the three; a plain-call string result is stripped (a
            structured result is returned as parsed). The hooks' return types
@@ -448,12 +426,11 @@ class LLMEngine(AtomicInvokable, ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Receive a provider response; return a ``TokenUsage``-family record
-        (never a raw provider usage object). When the response has no usage
-        object at all, raise ``ValueError`` unless ``require_usage`` is
-        ``False``, in which case return an all-zero record.
+        (never a raw provider usage object), or ``None`` when the response has
+        no usage object at all. A present but malformed one raises.
         """
         raise NotImplementedError
 
@@ -473,11 +450,10 @@ class LLMEngine(AtomicInvokable, ABC):
         Non-secret configuration snapshot for debugging / logging.
 
         ``runtime_parameters`` is deep-copied and redacted by key name
-        (see ``_redact_secrets``); ``require_usage`` is included.
+        (see ``_redact_secrets``).
         """
         d = super().to_dict()
         d.update({
-            "require_usage": self.require_usage,
             "runtime_parameters": _redact_secrets(copy.deepcopy(self._runtime_parameters)),
         })
         return d

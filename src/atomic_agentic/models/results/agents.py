@@ -158,7 +158,7 @@ class AgentResult(AtomicResult):
         the engine's configuration when the result is built.
     """
 
-    llm_token_usage: tuple[TokenUsage, ...]
+    llm_token_usage: tuple[TokenUsage | None, ...]
     llm_model_data: LLMModelData
     run_id: str | None = field(kw_only=True)
 
@@ -175,7 +175,7 @@ class AgentResult(AtomicResult):
         AtomicResult.__post_init__(self)
 
     @staticmethod
-    def _normalize_llm_token_usage(value: Any) -> tuple[TokenUsage, ...]:
+    def _normalize_llm_token_usage(value: Any) -> tuple[TokenUsage | None, ...]:
         """Validate and normalize the invocation's per-call token usage records."""
         if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
             raise TypeError(
@@ -184,9 +184,9 @@ class AgentResult(AtomicResult):
             )
         normalized = tuple(value)
         for index, entry in enumerate(normalized):
-            if not isinstance(entry, TokenUsage):
+            if not isinstance(entry, (TokenUsage, type(None))):
                 raise TypeError(
-                    "AgentResult.llm_token_usage must contain only TokenUsage instances; "
+                    "AgentResult.llm_token_usage must contain only TokenUsage instances or None; "
                     f"item {index} is {type(entry).__name__}."
                 )
         return normalized
@@ -197,7 +197,7 @@ class AgentResult(AtomicResult):
         data.update(
             {
                 "run_id": self.run_id,
-                "llm_token_usage": [u.to_dict() for u in self.llm_token_usage],
+                "llm_token_usage": [None if u is None else u.to_dict() for u in self.llm_token_usage],
                 "llm_model_data": self.llm_model_data.to_dict(),
             }
         )

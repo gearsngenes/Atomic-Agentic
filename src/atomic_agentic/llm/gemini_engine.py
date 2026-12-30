@@ -88,7 +88,7 @@ class GeminiEngine(LLMEngine):
     maps ``usage_metadata`` into ``GeminiTokenUsage``;
     ``generated_tokens = total_token_count - prompt_token_count`` so it covers
     every non-prompt token Gemini counts (candidates, thoughts, tool use).
-    With no ``usage_metadata`` it raises unless ``require_usage`` is ``False``.
+    With no ``usage_metadata`` the usage is ``None``.
 
     Structured-output schema policy
     -------------------------------
@@ -391,7 +391,7 @@ class GeminiEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract Gemini GenerateContent token usage into a GeminiTokenUsage record.
 
@@ -406,16 +406,11 @@ class GeminiEngine(LLMEngine):
 
         ``generated_tokens`` is derived as
         ``total_token_count - prompt_token_count``. Missing ``usage_metadata``
-        raises unless ``require_usage`` is ``False``, which yields an all-zero
-        record.
+        gives ``None``.
         """
         usage = response.usage_metadata
         if usage is None:
-            if not self.require_usage:
-                return GeminiTokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError("Gemini response did not include usage_metadata.")
+            return None
 
         input_tokens = usage.prompt_token_count
         total_tokens = usage.total_token_count
