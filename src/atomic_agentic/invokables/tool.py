@@ -13,7 +13,7 @@ from typing import (
 
 from .atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
-from ..utils.core import run_coro_sync
+from ..utils.core import find_callable, run_coro_sync
 from ..utils.parameters import extract_io
 from ..models.results.tools import ToolResult
 
@@ -103,9 +103,8 @@ class Tool(AtomicInvokable):
         if not callable(function):
             raise TypeError(f"Tool function must be callable, got {type(function)!r}")
 
-        # Underlying callable and its identity.
+        # Underlying callable.
         self._function: Callable[..., Any] = function
-        self._module, self._qualname = self._get_mod_qual(function)
 
         inferred_name = name if isinstance(name, str) and name.strip() else None
         inferred_description = (
@@ -152,16 +151,6 @@ class Tool(AtomicInvokable):
         """Underlying plain callable."""
         return self._function
 
-    @property
-    def module(self) -> Optional[str]:
-        """Best-effort module identity for the wrapped callable."""
-        return self._module
-
-    @property
-    def qualname(self) -> Optional[str]:
-        """Best-effort qualified-name identity for the wrapped callable."""
-        return self._qualname
-
     # ------------------------------------------------------------------ #
     # Signature Building (Template Method)
     # ------------------------------------------------------------------ #
@@ -183,19 +172,6 @@ class Tool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     # Tool Helpers
     # ------------------------------------------------------------------ #
-    def _get_mod_qual(
-        self,
-        function: Callable[..., Any],
-    ) -> tuple[Optional[str], Optional[str]]:
-        """Determine ``(module, qualname)`` for a callable-backed tool.
-
-        Subclasses that do not use Python import identity should override
-        this method.
-        """
-        module = getattr(function, "__module__", None)
-        qualname = getattr(function, "__qualname__", None)
-        return module, qualname
-
     def to_arg_kwarg(self, inputs: Mapping[str, Any]) -> tuple[tuple[Any, ...], Dict[str, Any]]:
         """Map filtered dict-first inputs into execution arguments.
 
@@ -271,14 +247,22 @@ class Tool(AtomicInvokable):
     # Serialization
     # ------------------------------------------------------------------ #
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize this tool's metadata and argument schema.
+        """The base settings plus ``function``.
 
-        The base metadata includes identity, schema, and import-path hints.
-        This method does not guarantee that the Tool is reconstructable; reconstruction is left to future factory logic.
+        ``function`` is a ``"module:qualname"`` path that leads back to this
+        function (or to a ``Tool`` of it), else ``None``. The schema comes from
+        the function, so a ``set_defaults`` or ``remove_defaults`` made after
+        construction is not written.
         """
         d = super().to_dict()
-        d.update({
-            "module": self.module,
-            "qualname": self.qualname,
-        })
+
+        path = None
+        found = find_callable(self._function)
+        if found is not None:
+            path_name, target = found
+            if isinstance(target, Tool):
+                target = target.function
+            if target == self._function:
+                path = path_name
+        d["function"] = path
         return d

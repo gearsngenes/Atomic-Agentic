@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..models.parameters import Param
-from ..utils.core import normalize_name_key
+from ..utils.core import is_json_value, normalize_name_key
 from ..utils.parameters import _normalize_prompt_template
 from .atomic_invokable import AtomicInvokable
 
@@ -135,7 +135,17 @@ class PromptTemplate(AtomicInvokable):
         return self._invoke_impl(inputs)
 
     def to_dict(self) -> dict[str, Any]:
-        """Standard invokable metadata plus the normalized ``template``."""
+        """The base settings plus the normalized ``template`` and its ``parameters``.
+
+        A parameter default that is not JSON raises ``ValueError``.
+        """
         d = super().to_dict()
         d["template"] = self._template
+        for spec in self.parameters:
+            if spec.has_default and not is_json_value(spec.default):
+                raise ValueError(
+                    f"{self.full_name}: the default of parameter {spec.name!r} "
+                    "cannot be written as JSON."
+                )
+        d["parameters"] = [spec.to_dict() for spec in self.parameters]
         return d
