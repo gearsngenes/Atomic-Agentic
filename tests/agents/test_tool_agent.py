@@ -393,16 +393,15 @@ class TestToolRegistration:
         with pytest.raises(TypeError, match="unsupported"):
             agent.sandbox.register_tool(42)  # type: ignore[arg-type]
 
-    def test_register_tool_name_and_description_rename_through_a_wrapper(self) -> None:
+    def test_register_tool_name_and_description_with_an_invokable_raises(self) -> None:
         agent = make_stub_tool_agent()
         original = Tool(function=add, name="add", description="Adds.")
 
-        assert agent.sandbox.register_tool(original, name="plus", description="Plus.") is True
+        with pytest.raises(TypeError, match="already invokable"):
+            agent.sandbox.register_tool(original, name="plus", description="Plus.")
 
-        wrapper = agent.sandbox["plus"]
-        assert wrapper is not original
-        assert wrapper.description == "Plus."
-        assert original.name == "add"
+        assert "plus" not in agent.sandbox
+        assert "add" not in agent.sandbox
 
     def test_register_tool_keeps_an_invokable_as_is_without_overrides(self) -> None:
         agent = make_stub_tool_agent()

@@ -24,8 +24,8 @@ class MCPTool(AtomicInvokable):
     `<hub.name>_<name>` (the raw name when the hub is unnamed); the raw
     remote name is kept as `remote_name` and is what calls use. The description
     comes from the remote tool and may be replaced through the `description`
-    setter. Only hub-based construction is supported; a different identity
-    comes from wrapping it with `to_tool(mcp_tool, name=..., description=...)`.
+    setter. Only hub-based construction is supported; a different local name
+    comes from the hub's `name`.
     """
 
     result_cls: ClassVar[type[MCPToolResult]] = MCPToolResult

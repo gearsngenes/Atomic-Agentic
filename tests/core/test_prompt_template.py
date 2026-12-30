@@ -308,13 +308,11 @@ class TestToDict:
         assert d["name"] == "t"
         assert d["description"] == "my label"
         assert d["template"] == "You are a {role}."
-        assert d["parameters"] == [p.to_dict() for p in tpl.parameters]
-        assert d["return_type"] == ["str"]
 
     def test_default_included_only_for_optional_params(self) -> None:
         spec = OptionalParam(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
-        assert tpl.to_dict()["parameters"][0]["default"] == "English"
+        assert [p.to_dict() for p in tpl.parameters][0]["default"] == "English"
 
         required = make("You are a {role} expert in {domain}.")
-        assert all("default" not in p for p in required.to_dict()["parameters"])
+        assert all("default" not in p.to_dict() for p in required.parameters)

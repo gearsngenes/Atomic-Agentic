@@ -626,18 +626,40 @@ class TestAtomicInvokableSerialization:
 
         data = invokable.to_dict()
 
-        assert data["type"] == "EchoInvokable"
-        assert data["name"] == "echo"
-        assert data["description"] == "Echo test invokable."
-        assert data["return_type"] == ["dict[str, Any]"]
-        assert data["parameters"] == [
-            {
-                "name": "x",
-                "index": 0,
-                "kind": Param.POSITIONAL_OR_KEYWORD,
-                "type": ["int"],
-            }
-        ]
+        assert data == {
+            "type": "EchoInvokable",
+            "name": "echo",
+            "description": "Echo test invokable.",
+        }
+
+    def test_to_dict_writes_raw_description(self) -> None:
+        invokable = make_invokable(parameters=[
+            make_param("x", 0, type_="int", description="The value."),
+        ])
+
+        assert "The value." in invokable.description
+        assert invokable.to_dict()["description"] == "Echo test invokable."
+
+    def test_to_dict_keys_are_constructor_arguments(self) -> None:
+        class NamedInvokable(AtomicInvokable):
+            def __init__(self, name: str, description: str) -> None:
+                super().__init__(
+                    name=name,
+                    description=description,
+                    parameters=[],
+                    return_type="str",
+                )
+
+            def _invoke_impl(self, inputs):
+                return {"result": ""}
+
+            async def _async_invoke_impl(self, inputs):
+                return self._invoke_impl(inputs)
+
+        data = NamedInvokable("named", "A named invokable.").to_dict()
+        settings = {key: value for key, value in data.items() if key != "type"}
+
+        assert NamedInvokable(**settings).to_dict() == data
 
     def test_to_dict_does_not_include_signature(self) -> None:
         invokable = make_invokable()
@@ -806,13 +828,13 @@ class TestAtomicInvokableDefaultMutators:
 
         assert invokable.parameters == snapshot
 
-    def test_set_defaults_reflected_in_signature_and_to_dict(self) -> None:
+    def test_set_defaults_reflected_in_signature_and_parameters(self) -> None:
         invokable = _two_required()
 
         invokable.set_defaults({"a": 1, "b": 2})
 
         assert "a: Any = 1, b: Any = 2" in invokable.signature
-        assert [p["default"] for p in invokable.to_dict()["parameters"]] == [1, 2]
+        assert [p.default for p in invokable.parameters] == [1, 2]
 
     # removing
     def test_remove_defaults_makes_param_required(self) -> None:

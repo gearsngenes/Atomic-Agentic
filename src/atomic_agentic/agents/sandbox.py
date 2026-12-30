@@ -181,10 +181,11 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     ) -> bool:
         """
         Register exactly one tool, stored under its own ``name``. An
-        ``AtomicInvokable`` given no ``name`` or ``description`` is stored as-is
-        (an agent is not wrapped); otherwise ``to_tool(tool, name, description)``
-        builds the tool. This is how a single MCP/A2A tool is registered: pass
-        the hub and ``name`` selects the remote tool or skill. The result goes
+        ``AtomicInvokable`` is stored as is, and ``name`` or ``description``
+        with one raises ``TypeError``. Those two apply to a callable or a hub,
+        built through ``to_tool(tool, name, description)``. This is how a
+        single MCP/A2A tool is registered: pass the hub and ``name`` selects
+        the remote tool or skill. The result goes
         through ``register_tools``, which owns validation and the collision
         policy.
 

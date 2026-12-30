@@ -90,8 +90,8 @@ def check_script_tool_name(name: str) -> None:
         raise ValueError(
             f"tool name {name!r} collides with a real Python builtin "
             "of the same name, approved or not -- a script could never "
-            "reach a tool with this name. Build the tool with a different "
-            "name via to_tool."
+            "reach a tool with this name. Give the tool another name where it "
+            "is built (its constructor or its hub's name)."
         )
 
 

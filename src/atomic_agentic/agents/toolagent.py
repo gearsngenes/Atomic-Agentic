@@ -524,7 +524,8 @@ class ToolAgent(Agent, ABC):
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
                 f"unusable in a script: {clashes!r} are also a tool id, a defined class or an import in the sandbox. "
-                "Rename or forget the variable, or rename the tool with to_tool."
+                "Rename or forget the variable, or give the tool another name where it is "
+                "built (its constructor, its hub's name, or Tool(t.function, name=...))."
             )
         reserved = script_reserved_context_names(task.context)
         if reserved:

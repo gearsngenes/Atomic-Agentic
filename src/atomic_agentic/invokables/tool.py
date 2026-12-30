@@ -27,21 +27,13 @@ class Tool(AtomicInvokable):
     """Concrete base Tool primitive.
 
     ``Tool`` provides a dict-first invocation interface around a plain
-    Python callable *or* an ``AtomicInvokable``. It implements the template
-    method::
+    Python callable. It implements the template method::
 
         ``invoke(inputs)`` (inherited template) -> ``_invoke_impl`` -> ``to_arg_kwarg`` -> ``execute`` -> ``ToolResult``
 
-    Schema comes from the wrapped target: an ``AtomicInvokable`` contributes
-    its declared ``parameters``/``return_type``, and any other callable is
-    introspected through ``extract_io(...)``. Name/description inference reads ``__name__``/``__doc__`` off
-    the wrapped target — for an ``AtomicInvokable``, its ``.name`` and its
-    raw description, without the rendered parameter bullets.
-    ``Tool`` stays otherwise blind to what kind of
-    callable it wraps, with one narrow, deliberate exception: `async_execute`
-    dispatches to `async_call` for an ``AtomicInvokable`` target, since a
-    plain `iscoroutinefunction` check would miss it and silently thread-offload
-    the *sync* ``__call__`` instead of awaiting the real async path.
+    The schema is introspected from the callable through ``extract_io(...)``,
+    and the name and description default to its ``__name__`` and ``__doc__``.
+    An ``AtomicInvokable`` is refused: it is already invokable.
 
     Subclasses may override ``_build_tool_signature()`` to customize how
     parameter and return type schemas are built, and ``to_arg_kwarg()``,
@@ -84,35 +76,35 @@ class Tool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     def __init__(
         self,
-        function: AtomicInvokable | Callable[..., Any],
+        function: Callable[..., Any],
         name: Optional[str] = None,
         description: Optional[str] = None,
     ) -> None:
-        """Initialize a Tool from a plain callable or an AtomicInvokable.
+        """Initialize a Tool from a plain callable.
 
         Parameters
         ----------
         function:
-            Plain callable or ``AtomicInvokable`` to expose as a Tool.
-            A plain callable is introspected with ``extract_io(...)``.
+            Plain callable to expose as a Tool, introspected with
+            ``extract_io(...)``. An ``AtomicInvokable`` raises ``TypeError``.
 
         name:
-            Optional Tool name override. If omitted, an ``AtomicInvokable``
-            source supplies its own ``name`` and a plain callable its
-            ``__name__``; if neither resolves, ``ValueError`` is
-            raised.
+            Optional Tool name override. If omitted, the callable's
+            ``__name__``; if it has none, ``ValueError`` is raised.
 
         description:
-            Optional Tool description override. If omitted, an
-            ``AtomicInvokable`` source supplies its own ``description`` and a
-            plain callable its docstring, falling back to
-            ``"No description available."``.
+            Optional Tool description override. If omitted, the callable's
+            docstring, falling back to ``"No description available."``.
         """
+        if isinstance(function, AtomicInvokable):
+            raise TypeError(
+                f"Tool wraps plain callables; {type(function).__name__} is already invokable."
+            )
         if not callable(function):
             raise TypeError(f"Tool function must be callable, got {type(function)!r}")
 
-        # Underlying callable or AtomicInvokable execution target and identity.
-        self._function: AtomicInvokable | Callable[..., Any] = function
+        # Underlying callable and its identity.
+        self._function: Callable[..., Any] = function
         self._module, self._qualname = self._get_mod_qual(function)
 
         inferred_name = name if isinstance(name, str) and name.strip() else None
@@ -124,13 +116,8 @@ class Tool(AtomicInvokable):
 
         # Prepare name and description. AtomicInvokable parent validation
         # requires both to resolve to non-empty strings.
-        if isinstance(function, AtomicInvokable):
-            source_name = function.name
-            # Base text only: bullets are derived from the parameters this Tool also takes.
-            source_doc = function._description
-        else:
-            source_name = getattr(function, "__name__", None)
-            source_doc = getattr(function, "__doc__", None)
+        source_name = getattr(function, "__name__", None)
+        source_doc = getattr(function, "__doc__", None)
 
         inferred_name = inferred_name or (
             source_name if isinstance(source_name, str) and source_name.strip() else None
@@ -161,8 +148,8 @@ class Tool(AtomicInvokable):
     # Tool Properties
     # ------------------------------------------------------------------ #
     @property
-    def function(self) -> AtomicInvokable | Callable[..., Any]:
-        """Underlying plain callable or AtomicInvokable execution target."""
+    def function(self) -> Callable[..., Any]:
+        """Underlying plain callable."""
         return self._function
 
     @property
@@ -181,9 +168,7 @@ class Tool(AtomicInvokable):
     def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
         """Build this Tool's parameter and return schema.
 
-        An ``AtomicInvokable`` contributes its own declared ``parameters``
-        and ``return_type``; any other callable is introspected through
-        ``extract_io(...)``.
+        The callable is introspected through ``extract_io(...)``.
 
         Subclasses can override this template hook to build signatures from
         another metadata source.
@@ -193,8 +178,6 @@ class Tool(AtomicInvokable):
         tuple[list[Param], tuple[str, ...]]
             Ordered parameter specs and the return type tuple.
         """
-        if isinstance(self._function, AtomicInvokable):
-            return self._function.parameters, self._function.return_type
         return extract_io(self._function)
 
     # ------------------------------------------------------------------ #
@@ -257,14 +240,11 @@ class Tool(AtomicInvokable):
 
         Execution dispatch:
 
-        - AtomicInvokable targets use their own native async_call.
         - Native async callables are awaited directly.
         - Sync callables are offloaded to a worker thread.
         - Awaitable results are awaited before returning.
         """
-        if isinstance(self._function, AtomicInvokable):
-            result = await self._function.async_call(*args, **kwargs)
-        elif inspect.iscoroutinefunction(self._function):
+        if inspect.iscoroutinefunction(self._function):
             result = await self._function(*args, **kwargs)
         else:
             result = await asyncio.to_thread(self._function, *args, **kwargs)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Any
 
 import pytest
 
@@ -170,21 +170,6 @@ class TestToolConstruction:
         assert data["description"] == "Add values."
         assert data["module"] == add.__module__
         assert data["qualname"] == add.__qualname__
-        assert data["return_type"] == ["int"]
-
-
-class TestToolWrappedDescription:
-    def test_wrapping_an_invokable_renders_its_bullets_once(self) -> None:
-        def described(x: Annotated[int, "the x"]) -> int:
-            return x
-
-        inner = Tool(described, "described", "Base text.")
-
-        outer = Tool(inner, "wrapped")
-
-        assert outer._description == inner._description == "Base text."
-        assert outer.description == inner.description
-        assert outer.description.count("- x: the x") == 1
 
 
 class TestToolBindingBasic:
@@ -464,7 +449,7 @@ class TestToolExecutionEdgeCases:
 
 
 class AddInvokable(AtomicInvokable):
-    """Small AtomicInvokable test double for natural-callable Tool wrapping."""
+    """Small AtomicInvokable test double for the refusal tests."""
 
     def __init__(self, *, name: str = "add_invokable") -> None:
         super().__init__(
@@ -484,52 +469,22 @@ class AddInvokable(AtomicInvokable):
         return self._invoke_impl(inputs)
 
 
-class TestToolNaturalAtomicInvokableWrapping:
-    def test_construction_infers_name_and_description_from_invokable(self) -> None:
-        invokable = AddInvokable(name="add_invokable")
-        tool = Tool(function=invokable)
+class TestToolRefusesInvokables:
+    @pytest.mark.parametrize("overrides", [{}, {"name": "custom", "description": "Custom."}])
+    def test_an_invokable_raises(self, overrides: dict[str, str]) -> None:
+        with pytest.raises(TypeError, match="already invokable"):
+            Tool(function=AddInvokable(), **overrides)
 
-        assert tool.name == "add_invokable"
-        assert tool.description == "Add invokable."
-        assert tool.function is invokable
+    def test_a_tool_raises(self) -> None:
+        with pytest.raises(TypeError, match="already invokable"):
+            Tool(Tool(add, "add", "Add."), "again")
 
-    def test_schema_reuses_invokable_declared_parameters(self) -> None:
-        tool = Tool(function=AddInvokable())
-
-        assert [(p.name, p.kind, getattr(p, "default", "<required>")) for p in tool.parameters] == [
-            ("a", Param.POSITIONAL_OR_KEYWORD, "<required>"),
-            ("b", Param.POSITIONAL_OR_KEYWORD, 0),
-        ]
-        assert tool.return_type == ("int",)
-
-    def test_sync_invoke_returns_unwrapped_result(self) -> None:
-        tool = Tool(function=AddInvokable())
-
-        assert tool.invoke({"a": 2, "b": 3}).result == 5
-
-    def test_async_invoke_dispatches_through_invokable_async_call(self) -> None:
-        tool = Tool(function=AddInvokable())
-
-        result = asyncio.run(tool.async_invoke({"a": 2, "b": 3}))
-
-        assert result.result == 5
-
-    def test_explicit_name_and_description_override_invokable_inference(self) -> None:
-        tool = Tool(function=AddInvokable(), name="custom", description="Custom.")
-
-        assert tool.name == "custom"
-        assert tool.description == "Custom."
-
-    def test_set_defaults_on_wrapper_tool_does_not_change_wrapped_invokable(self) -> None:
+    def test_a_bound_invoke_method_is_a_plain_callable(self) -> None:
         inner = AddInvokable()
-        tool = Tool(function=inner)
-        before = inner.parameters
 
-        tool.set_defaults({"a": 10})
+        tool = Tool(function=inner.invoke, name="bound", description="Bound.")
 
-        assert tool.parameters_map["a"].default == 10
-        assert inner.parameters == before
-        assert not inner.parameters_map["a"].has_default
+        assert tool.function == inner.invoke
 
 
 class TestToolInvokeHook:
@@ -556,7 +511,7 @@ class TestToolInvokeHook:
         assert seen == [((1,), {"flag": True})]
 
     def test_async_invoke_returns_tool_result_for_each_target_kind(self) -> None:
-        for fn in (add, async_add, AddInvokable()):
+        for fn in (add, async_add):
             tool = Tool(function=fn, name="t", description="T.")
             result = asyncio.run(tool.async_invoke({"a": 2, "b": 3}))
             assert isinstance(result, ToolResult)

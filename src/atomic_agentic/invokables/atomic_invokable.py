@@ -32,8 +32,8 @@ class AtomicInvokable(ABC):
     - **parameters & return type**: declared at construction time as concrete
       `parameters: list[Param]` and `return_type` (a sorted, deduplicated
       tuple of type strings, like ``Param.type``).
-    - **metadata serialization**: default ``to_dict()`` implementation for
-      persisting metadata.
+    - **serialization**: ``to_dict()`` writes the settings that identify the
+      invokable; subclasses add their own.
 
     Parameters and Schema
     ---------------------
@@ -542,20 +542,19 @@ class AtomicInvokable(ABC):
         return filtered
 
     # ---------------------------------------------------------------- #
-    # Default metadata serialization
+    # Serialization
     # ---------------------------------------------------------------- #
     def to_dict(self) -> Dict[str, Any]:
         """
-        Minimal metadata serialization.
+        The settings that identify this invokable.
 
-        Does *not* include `signature` by default to reduce churn in persisted metadata.
+        Each key other than ``type`` names a constructor argument. A subclass
+        extends ``super().to_dict()`` with its own. The schema is not written.
         """
         return {
             "type": type(self).__name__,
             "name": self.name,
             "description": self._description,
-            "parameters": [spec.to_dict() for spec in self._parameters],
-            "return_type": list(self.return_type),
         }
 
     # ---------------------------------------------------------------- #

@@ -113,8 +113,9 @@ def invoke_with_inputs(t: AtomicInvokable, inputs: Mapping[str, Any] | None = No
 
 
 def main() -> None:
-    print("\n[1] Agent -> Tool via to_tool(agent) — delegates by reference")
+    print("\n[1] to_tool(agent) returns the agent itself")
     agent_tool = to_tool(agent)
+    assert agent_tool is agent
     show_plan(agent_tool)
     invoke_with_inputs(
         agent_tool,
@@ -130,9 +131,10 @@ def main() -> None:
     show_plan(callable_tool)
     invoke_with_inputs(callable_tool, {"a": 2, "b": 3, "scale": 10})
 
-    print("\n[3] Tool -> new Tool instance wrapping the same function, with overrides applied")
+    print("\n[3] A new Tool from an existing Tool's function, with a new description")
     updated_tool = to_tool(
-        pre_wrapped_tool,
+        pre_wrapped_tool.function,
+        name=pre_wrapped_tool.name,
         description="Truncate text to a character limit with ellipsis.",
     )
     show_plan(updated_tool)

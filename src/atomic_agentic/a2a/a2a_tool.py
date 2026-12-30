@@ -46,8 +46,8 @@ class A2ATool(AtomicInvokable):
     Its name is ``<hub.name>_<name>`` or ``<hub.name>_send_parts``, the
     raw name when the hub is unnamed; ``remote_name`` is the raw skill name
     (``None`` in generic mode). Only hub-based construction is supported; a
-    different identity comes from
-    ``to_tool(a2a_tool, name=..., description=...)``. Has
+    different local name comes from the hub's ``name``, and ``description``
+    may be replaced through its setter. Has
     no ``refresh()`` of its own: ``client_hub.refresh(...)`` updates the hub's
     catalog, but an existing tool keeps the signature it was built with, so
     rebuild tools (via ``to_tool``/``to_tools``) after a refresh. Skill

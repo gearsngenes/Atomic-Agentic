@@ -297,32 +297,14 @@ class TestToToolExistingTool:
 
         assert result is original
 
-    def test_existing_tool_with_overrides_returns_wrapper_without_mutating_original(self) -> None:
-        original = Tool(
-            function=add,
-            name="add",
-            description="Add values.",
-        )
+    def test_existing_tool_with_overrides_raises_without_mutating_original(self) -> None:
+        original = Tool(function=add, name="add", description="Add values.")
 
-        result = to_tool(
-            original,
-            name="sum_values",
-            description="Sum values.",
-        )
-
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-
-        assert result.name == "sum_values"
-        assert result.description == "Sum values."
-        assert result.full_name == "Tool.sum_values"
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="sum_values", description="Sum values.")
 
         assert original.name == "add"
         assert original.description == "Add values."
-        assert original.full_name == "Tool.add"
-
-        assert result.invoke({"a": 2, "b": 3}).result == 5
 
     def test_existing_tool_without_overrides_preserves_metadata(self) -> None:
         original = Tool(
@@ -337,22 +319,13 @@ class TestToToolExistingTool:
         assert original.name == "add"
         assert original.description == "Add values."
 
-    def test_existing_tool_wrapper_preserves_omitted_metadata(self) -> None:
-        original = Tool(
-            function=add,
-            name="add",
-            description="Add values.",
-        )
+    def test_description_alone_on_an_invokable_raises(self) -> None:
+        original = EchoInvokable()
 
-        result = to_tool(original, name="sum_values")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, description="Other.")
 
-        assert result is not original
-        assert result.function is original
-        assert result.name == "sum_values"
-        assert result.description == "Add values."
-
-        assert original.name == "add"
-        assert original.description == "Add values."
+        assert original.description == "Echo invokable."
 
     def test_existing_tool_rejects_remote_name_keyword(self) -> None:
         original = Tool(function=add, name="add", description="Add values.")
@@ -373,17 +346,16 @@ class TestToToolPositionalOverrides:
         assert tool.name == "adder"
         assert tool.description == "Adds two ints."
 
-    def test_existing_tool_accepts_positional_name(self) -> None:
+    def test_positional_name_on_an_invokable_raises(self) -> None:
         def add(a: int, b: int) -> int:
             return a + b
 
         original = to_tool(add)
 
-        renamed = to_tool(original, "renamed")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, "renamed")
 
-        assert renamed is not original
-        assert renamed.name == "renamed"
-        assert renamed.function is original
+        assert original.name == "add"
 
     def test_no_fourth_positional_parameter(self) -> None:
         with pytest.raises(TypeError):
@@ -410,16 +382,14 @@ class TestToToolExistingRemoteTool:
 
         assert result[0] is original
 
-    def test_mcp_tool_with_overrides_wraps_by_reference(self) -> None:
+    def test_mcp_tool_with_overrides_raises(self) -> None:
         original = MCPTool(FakeMCPClientHub(), "search")
+        before = original.name
 
-        result = to_tool(original, name="local_search")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="local_search")
 
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-        assert result.name == "local_search"
-        assert result.invoke({"query": "hello"}).result == "mcp result"
+        assert original.name == before
 
     def test_to_tools_does_not_wrap_an_a2a_tool(self) -> None:
         original = A2ATool(FakeA2AClientHub(), "add")
@@ -435,16 +405,14 @@ class TestToToolExistingRemoteTool:
 
         assert result is original
 
-    def test_a2a_tool_skill_mode_with_overrides_wraps_by_reference(self) -> None:
+    def test_a2a_tool_skill_mode_with_overrides_raises(self) -> None:
         original = A2ATool(FakeA2AClientHub(), "add")
+        before = original.name
 
-        result = to_tool(original, name="local_add")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="local_add")
 
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-        assert result.name == "local_add"
-        assert result.invoke({"a": 1, "b": 2}).result == 42
+        assert original.name == before
 
     def test_a2a_tool_generic_mode_without_overrides_returned_unchanged(self) -> None:
         original = A2ATool(FakeA2AClientHub())
@@ -453,28 +421,21 @@ class TestToToolExistingRemoteTool:
 
         assert result is original
 
-    def test_a2a_tool_generic_mode_with_overrides_wraps_by_reference(self) -> None:
+    def test_a2a_tool_generic_mode_with_overrides_raises(self) -> None:
         original = A2ATool(FakeA2AClientHub())
+        before = original.name
 
-        result = to_tool(original, name="local_send")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="local_send")
 
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-        assert result.name == "local_send"
+        assert original.name == before
 
 
-class TestToToolAtomicInvokableWrapping:
-    def test_non_tool_atomic_invokable_wraps_by_reference(self) -> None:
+class TestToToolAtomicInvokablePassThrough:
+    def test_non_tool_atomic_invokable_is_returned_unchanged(self) -> None:
         invokable = EchoInvokable()
 
-        tool = to_tool(invokable)
-
-        assert type(tool) is Tool
-        assert tool.function is invokable
-        assert tool.name == "echo_invokable"
-        assert tool.description == "Echo invokable."
-        assert tool.invoke({"value": 123}).result == {"value": 123}
+        assert to_tool(invokable) is invokable
 
 
 class TestToToolMCPClientHub:
@@ -690,29 +651,14 @@ class TestToToolsLocalSources:
             "Tool.multiply",
         ]
 
-    def test_to_tools_wraps_non_tool_atomic_invokable(self) -> None:
+    def test_to_tools_returns_non_tool_atomic_invokable_unchanged(self) -> None:
         invokable = EchoInvokable()
 
         tools = to_tools([add, invokable])
 
         assert len(tools) == 2
         assert type(tools[0]) is Tool
-        assert type(tools[1]) is Tool
-        assert tools[1].function is invokable
-        assert tools[0].full_name == "Tool.add"
-        assert tools[1].full_name == "Tool.echo_invokable"
-
-    def test_to_tools_returns_existing_tool_unchanged(self) -> None:
-        original = Tool(
-            function=add,
-            name="add",
-            description="Add values.",
-        )
-
-        tools = to_tools([original])
-
-        assert tools == [original]
-        assert tools[0] is original
+        assert tools[1] is invokable
 
 
 class TestToToolsRemoteExpansion:
