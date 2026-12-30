@@ -35,6 +35,7 @@ from ..utils.core import (
     validate_name,
     validate_name_filter,
 )
+from ..utils.serialization import Serializable
 from ..utils.mcp import (
     _build_mcp_tool_metadata,
     _normalize_mcp_call_result,
@@ -46,7 +47,7 @@ __all__ = ["MCPClientHub"]
 logger = logging.getLogger(__name__)
 
 
-class MCPClientHub:
+class MCPClientHub(Serializable):
     """
     MCP transport/session hub, with an explicit connection-lifetime choice.
 
@@ -626,7 +627,7 @@ class MCPClientHub:
                 # surface as a refresh() failure.
                 pass
 
-    def to_dict(self) -> Dict[str, Any]:
+    def _to_entry(self, ref: Callable[[Serializable], dict[str, str]]) -> Dict[str, Any]:
         """The settings that rebuild this hub.
 
         ``headers``, ``client_kwargs`` and ``session_kwargs`` are never written:

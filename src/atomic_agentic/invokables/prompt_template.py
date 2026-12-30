@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..models.parameters import Param
@@ -134,12 +134,12 @@ class PromptTemplate(AtomicInvokable):
         """Pure CPU, so no thread offload."""
         return self._invoke_impl(inputs)
 
-    def to_dict(self) -> dict[str, Any]:
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
         """The base settings plus the normalized ``template`` and its ``parameters``.
 
         A parameter default that is not JSON raises ``ValueError``.
         """
-        d = super().to_dict()
+        d = super()._to_entry(ref)
         d["template"] = self._template
         for spec in self.parameters:
             if spec.has_default and not is_json_value(spec.default):

@@ -9,6 +9,7 @@ from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
 from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
+from atomic_agentic.utils.serialization import Serializable
 from atomic_agentic import Tool
 from atomic_agentic.utils.core import normalize_name_key
 
@@ -91,6 +92,9 @@ class FakeMCPClientHub(MCPClientHub):
     @property
     def name(self) -> str | None:
         return self._hub_name
+
+    def _to_entry(self, ref: Any) -> dict[str, Any]:
+        return {"type": type(self).__name__, "name": self.name}
 
     def list_tools(self) -> dict[str, dict[str, Any]]:
         return dict(self._tools)
@@ -563,18 +567,48 @@ class TestNaming:
 
 
 class TestMCPToolHeadersAndSerialization:
-    def test_to_dict_includes_remote_and_client_metadata(self) -> None:
+    def test_to_dict_refers_to_the_hub_in_components(self) -> None:
         tool = make_tool()
 
         data = tool.to_dict()
 
-        assert data["type"] == "MCPTool"
-        assert "module" not in data
-        assert "qualname" not in data
-        assert data["name"] == "search"
-        assert data["remote_name"] == "search"
-        assert data["raw_metadata"] == {"title": "Search"}
-        assert data["client_hub"]["transport_mode"] == "stdio"
+        assert data == {
+            "type": "MCPTool",
+            "name": "search",
+            "description": tool.description,
+            "remote_name": "search",
+            "client_hub": {"ref": "FakeMCPClientHub"},
+            "components": {"FakeMCPClientHub": {"type": "FakeMCPClientHub", "name": None}},
+        }
+
+    def test_a_hub_shared_by_two_tools_has_one_entry(self) -> None:
+        hub = FakeMCPClientHub(tools={"search": search_metadata(), "fetch": search_metadata()}, hub_name="docs")
+
+        tools = [MCPTool(hub, "search"), MCPTool(hub, "fetch")]
+
+        class Holder(Serializable):
+            name = "holder"
+
+            def _to_entry(self, ref):
+                return {"tools": [ref(tool) for tool in tools]}
+
+        data = Holder().to_dict()
+
+        assert list(data["components"]) == ["docs", "docs_search", "docs_fetch"]
+        assert data["components"]["docs_fetch"]["client_hub"] == {"ref": "docs"}
+
+    def test_a_real_hub_is_written_without_connecting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(MCPClientHub, "_fetch_tools", lambda self: {"search": search_metadata()})
+        hub = MCPClientHub("python", "stdio", name="docs")
+
+        def _refuse(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("to_dict must not connect")
+
+        monkeypatch.setattr(MCPClientHub, "_connect_session", _refuse)
+
+        data = MCPTool(hub, "search").to_dict()
+
+        assert data["components"] == {"docs": hub.to_dict()}
 
 
 class TestPackage:

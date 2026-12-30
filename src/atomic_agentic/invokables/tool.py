@@ -246,15 +246,16 @@ class Tool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> Dict[str, Any]:
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
         """The base settings plus ``function``.
 
         ``function`` is a ``"module:qualname"`` path that leads back to this
-        function (or to a ``Tool`` of it), else ``None``. The schema comes from
+        function (or to a ``Tool`` of it), else ``None``, which ``needs`` then
+        names. The schema comes from
         the function, so a ``set_defaults`` or ``remove_defaults`` made after
         construction is not written.
         """
-        d = super().to_dict()
+        d = super()._to_entry(ref)
 
         path = None
         found = find_callable(self._function)
@@ -265,4 +266,6 @@ class Tool(AtomicInvokable):
             if target == self._function:
                 path = path_name
         d["function"] = path
+        if path is None:
+            d["needs"] = ["function"]
         return d

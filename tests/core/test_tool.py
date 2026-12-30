@@ -612,13 +612,16 @@ class TestToolFunctionPath:
 
     def test_classmethod_gives_its_path(self) -> None:
         assert _path_of(Maker.build) == f"{__name__}:Maker.build"
+        assert "needs" not in Tool(Maker.build).to_dict()
 
     def test_functions_with_no_path_give_none(self) -> None:
         def nested(a: int) -> int:
             return a
 
         for function in (lambda a: a, nested, MAKER.method):
-            assert _path_of(function) is None
+            data = Tool(function, "t", "T.").to_dict()
+            assert data["function"] is None
+            assert data["needs"] == ["function"]
 
     def test_a_rebound_name_gives_none(self, monkeypatch) -> None:
         original = rebound

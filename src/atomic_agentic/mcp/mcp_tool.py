@@ -2,7 +2,7 @@
 but not a ``Tool``: there is no local function, only a route through the hub."""
 from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, Mapping
+from typing import Any, Callable, ClassVar, Dict, Mapping
 
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.results.tools import MCPToolResult
@@ -18,10 +18,10 @@ class MCPTool(AtomicInvokable):
     One remote MCP tool, invoked like any other AA invokable.
 
     Built from an `MCPClientHub` and the remote tool's name; the tool's
-    metadata is read from the hub's stored catalog (`hub.get_tool(name)`, which
+    metadata is read from the hub's stored catalog (`hub.get_tool`, which
     raises `KeyError` for an unknown name) with no checks of its own and no
     network call. Its own name is
-    `<hub.name>_<name>` (the raw name when the hub is unnamed); the raw
+    `<hub.name>_<remote_name>` (the raw name when the hub is unnamed); the raw
     remote name is kept as `remote_name` and is what calls use. The description
     comes from the remote tool and may be replaced through the `description`
     setter. Only hub-based construction is supported; a different local name
@@ -30,19 +30,19 @@ class MCPTool(AtomicInvokable):
 
     result_cls: ClassVar[type[MCPToolResult]] = MCPToolResult
 
-    def __init__(self, client_hub: MCPClientHub, name: str) -> None:
+    def __init__(self, client_hub: MCPClientHub, remote_name: str) -> None:
         # The remote metadata comes from the hub's stored catalog; an unknown
         # name fails in get_tool.
         self._client_hub = client_hub
-        self._remote_name = name
-        self._mcpdata: Dict[str, Any] = dict(client_hub.get_tool(name))
+        self._remote_name = remote_name
+        self._mcpdata: Dict[str, Any] = dict(client_hub.get_tool(remote_name))
         # Normalized here (not only by AtomicInvokable) so the description text agrees.
-        joined = f"{client_hub.name}_{name}" if client_hub.name is not None else name
+        joined = f"{client_hub.name}_{remote_name}" if client_hub.name is not None else remote_name
         try:
             tool_name = validate_name(joined, "tool name")
         except ValueError as exc:
             raise ValueError(
-                f"MCP remote tool {name!r} cannot become a tool name: {exc} "
+                f"MCP remote tool {remote_name!r} cannot become a tool name: {exc} "
                 "Exclude it with the hub's exclude_names."
             ) from exc
         description = (
@@ -152,13 +152,9 @@ class MCPTool(AtomicInvokable):
             f"{self.full_name}: remote MCP tool reported isError=True. Payload: {payload!r}"
         )
 
-    def to_dict(self) -> Dict[str, Any]:
-        data = super().to_dict()
-        data.update(
-            {
-                "remote_name": self.remote_name,
-                "raw_metadata": self.raw_metadata,
-                "client_hub": self.client_hub.to_dict(),
-            }
-        )
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base fields, the remote name and a ref to the hub."""
+        data = super()._to_entry(ref)
+        data["remote_name"] = self.remote_name
+        data["client_hub"] = ref(self.client_hub)
         return data

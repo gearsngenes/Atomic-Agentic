@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Iterable, Mapping, Dict
+from typing import Any, Callable, ClassVar, Iterable, Mapping, Dict
 import logging
 
 from ..constants.core import DEFAULT_LOG_LEVEL
 from ..models.parameters import Param, normalize_type_tuple
 from ..utils.core import normalize_name_key, validate_name
 from ..utils.parameters import _validate_parameter_order
+from ..utils.serialization import Serializable
 from ..models.results import AtomicResult
 
 
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Deprecated aliases removed in v2: use `Param` and the `parameters` property.
 
 
-class AtomicInvokable(ABC):
+class AtomicInvokable(Serializable, ABC):
     """
     Basal invokable contract for Tools, Agents, and composites.
 
@@ -544,12 +545,12 @@ class AtomicInvokable(ABC):
     # ---------------------------------------------------------------- #
     # Serialization
     # ---------------------------------------------------------------- #
-    def to_dict(self) -> Dict[str, Any]:
+    def _to_entry(self, ref: Callable[[Serializable], dict[str, str]]) -> Dict[str, Any]:
         """
         The settings that identify this invokable.
 
         Each key other than ``type`` names a constructor argument. A subclass
-        extends ``super().to_dict()`` with its own. The schema is not written.
+        extends ``super()._to_entry(ref)`` with its own. The schema is not written.
         """
         return {
             "type": type(self).__name__,
