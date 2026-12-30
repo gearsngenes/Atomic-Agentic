@@ -503,8 +503,8 @@ class TestLiteLLMEngine:
         d = engine.to_dict()
         assert d["type"] == "LiteLLMEngine"
         assert d["model"] == "openai/gpt-4o-mini"
-        assert d["runtime_parameters"] == {"temperature": 0.3, "api_base": "http://h/v1", "timeout": 60}
-        assert d["needs"] == ["api_key"]
+        assert d["runtime_parameters"] == {"temperature": 0.3, "timeout": 60}
+        assert d["needs"] == ["api_base", "api_key"]
         assert "secret" not in str(d)
 
     def test_base_url_is_needed_and_runtime_values_win(self, monkeypatch: pytest.MonkeyPatch) -> None:

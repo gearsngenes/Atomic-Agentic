@@ -82,8 +82,8 @@ class LiteLLMEngine(LLMEngine):
         **kwargs:
             Per-call litellm settings merged into every call: ``api_key``,
             ``base_url``, ``api_version``, ``timeout``, ``num_retries``, ...
-            Kept private; ``to_dict`` leaves out ``api_key``, ``base_url``
-            and secret-looking ones. The
+            Kept private; ``to_dict`` leaves out ``api_key``, ``base_url``,
+            ``api_base`` and secret-looking ones. The
             engine-owned keys (``model``, ``messages``, ``response_format``,
             ``stream``) are rejected. Credentials belong here,
             not in runtime parameters; ``to_dict`` leaves out
@@ -268,20 +268,21 @@ class LiteLLMEngine(LLMEngine):
         The base entry, with the call ``kwargs`` merged under
         ``runtime_parameters`` as they are on a call.
 
-        ``api_key``, ``base_url`` and anything secret-looking or not JSON are
-        left out and named in ``needs``.
+        ``api_key``, ``base_url``, ``api_base`` and anything secret-looking or
+        not JSON are left out and named in ``needs``.
         """
         d = super()._to_entry(ref)
         runtime = d["runtime_parameters"]
         needs = d.get("needs", [])
-        if "base_url" in runtime:
-            del runtime["base_url"]
-            needs.append("runtime_parameters.base_url")
+        for key in ("base_url", "api_base"):
+            if key in runtime:
+                del runtime[key]
+                needs.append(f"runtime_parameters.{key}")
         for key, value in self._kwargs.items():
             if value is None or key in self._runtime_parameters:
                 continue
             if (
-                key not in ("api_key", "base_url")
+                key not in ("api_key", "base_url", "api_base")
                 and is_json_value(value)
                 and _redact_secrets(copy.deepcopy({key: value})) == {key: value}
             ):
