@@ -627,27 +627,33 @@ class MCPClientHub:
                 pass
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        """The settings that rebuild this hub.
+
+        ``headers``, ``client_kwargs`` and ``session_kwargs`` are never written:
+        ``needs`` names the non-empty ones, to be supplied again. ``location``
+        and ``args`` are written as given, so a token in either is written too.
+        Reads stored settings only; never connects.
+        """
+        data: Dict[str, Any] = {
+            "type": type(self).__name__,
             "name": self.name,
             "location": self.location,
             "transport_mode": self.transport_mode,
             "args": list(self.args) if self.args is not None else None,
-            "has_headers": self.headers is not None,
-            "header_keys": sorted(self.headers.keys()) if self.headers is not None else [],
-            "read_timeout_seconds": self.read_timeout_seconds,
-            "has_client_kwargs": self._client_kwargs is not None,
-            "client_kwargs_keys": (
-                sorted(self._client_kwargs.keys()) if self._client_kwargs is not None else []
-            ),
-            "has_session_kwargs": self._session_kwargs is not None,
-            "session_kwargs_keys": (
-                sorted(self._session_kwargs.keys()) if self._session_kwargs is not None else []
-            ),
             "persistent": self.persistent,
-            "is_connected": self.is_connected,
+            "read_timeout_seconds": self.read_timeout_seconds,
             "include_names": sorted(self.include_names) if self.include_names is not None else None,
             "exclude_names": sorted(self.exclude_names) if self.exclude_names is not None else None,
         }
+        withheld = (
+            ("headers", self._headers),
+            ("client_kwargs", self._client_kwargs),
+            ("session_kwargs", self._session_kwargs),
+        )
+        needs = [setting for setting, value in withheld if value]
+        if needs:
+            data["needs"] = needs
+        return data
 
     def _unpack_transport_streams(self, transport: Any) -> tuple[Any, Any]:
         if isinstance(transport, tuple):

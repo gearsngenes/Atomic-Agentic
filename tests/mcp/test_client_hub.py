@@ -297,8 +297,7 @@ class TestMCPClientHubHeaders:
         assert hub.headers == {"Authorization": "Bearer secret", "X-Test": "yes"}
 
         data = hub.to_dict()
-        assert data["has_headers"] is True
-        assert data["header_keys"] == ["Authorization", "X-Test"]
+        assert data["needs"] == ["headers"]
         assert "Bearer secret" not in str(data)
 
     def test_headers_are_immutable_mapping(self) -> None:
@@ -348,21 +347,15 @@ class TestMCPClientHubLocalHelpers:
         )
 
         assert hub.to_dict() == {
+            "type": "MCPClientHub",
             "name": None,
             "location": "python",
             "transport_mode": "stdio",
             "args": ["server.py"],
-            "has_headers": False,
-            "header_keys": [],
+            "persistent": False,
             "read_timeout_seconds": None,
-            "has_client_kwargs": False,
-            "client_kwargs_keys": [],
-            "has_session_kwargs": False,
             "include_names": None,
             "exclude_names": None,
-            "session_kwargs_keys": [],
-            "persistent": False,
-            "is_connected": False,
         }
 
     def test_unpack_transport_streams_accepts_two_tuple(self) -> None:
@@ -1181,11 +1174,12 @@ class TestMCPClientHubToDictPersistence:
         try:
             data = hub.to_dict()
             assert data["persistent"] is True
-            assert data["is_connected"] is True
+            assert "is_connected" not in data
+            assert hub.is_connected is True
         finally:
             hub.close()
 
-        assert hub.to_dict()["is_connected"] is False
+        assert hub.is_connected is False
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific subprocess/event-loop check")
@@ -1420,9 +1414,72 @@ class TestToDict:
 
         assert data["name"] == "remote"
         assert data["location"] == "http://localhost:8000/sse"
-        assert data["has_headers"] is True
-        assert data["header_keys"] == ["Authorization"]
+        assert data["needs"] == ["headers"]
         assert "Bearer secret" not in str(data)
+
+    def test_needs_lists_every_withheld_setting_and_no_values(self) -> None:
+        hub = MCPClientHub(
+            "http://localhost:8000/sse",
+            "sse",
+            headers={"Authorization": "secret-header"},
+            client_kwargs={"auth": "secret-client"},
+            session_kwargs={"client_info": "secret-session"},
+        )
+
+        data = hub.to_dict()
+
+        assert data["needs"] == ["headers", "client_kwargs", "session_kwargs"]
+        assert "secret" not in str(data)
+
+    def test_empty_settings_give_no_needs(self) -> None:
+        hub = MCPClientHub(
+            "http://localhost:8000/sse", "sse", headers={}, client_kwargs={}, session_kwargs={}
+        )
+
+        assert "needs" not in hub.to_dict()
+
+    def test_stdio_env_and_cwd_are_withheld(self) -> None:
+        hub = MCPClientHub.stdio("python", env={"TOKEN": "secret"}, cwd="secret-dir")
+
+        data = hub.to_dict()
+
+        assert data["needs"] == ["client_kwargs"]
+        assert "secret" not in str(data)
+
+    def test_its_own_entry_plus_the_needed_values_builds_an_equal_hub(self) -> None:
+        hub = MCPClientHub(
+            "http://localhost:8000/sse",
+            "sse",
+            name="remote",
+            headers={"Authorization": "Bearer secret"},
+            read_timeout_seconds=5,
+            include_names=["search", "fetch"],
+        )
+        data = hub.to_dict()
+        settings = {key: value for key, value in data.items() if key not in ("type", "needs")}
+
+        rebuilt = MCPClientHub(**settings, headers={"Authorization": "Bearer other"})
+
+        assert rebuilt.to_dict() == data
+
+    def test_dumping_opens_no_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        hub = MCPClientHub("python", "stdio")
+
+        def _refuse(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("to_dict must not connect")
+
+        monkeypatch.setattr(MCPClientHub, "_connect_session", _refuse)
+        monkeypatch.setattr(MCPClientHub, "_fetch_tools", _refuse)
+
+        assert hub.to_dict()["location"] == "python"
+
+    def test_needs_follows_a_refresh(self) -> None:
+        hub = MCPClientHub("http://localhost:8000/sse", "sse")
+        assert "needs" not in hub.to_dict()
+
+        hub.refresh(headers={"Authorization": "secret"})
+
+        assert hub.to_dict()["needs"] == ["headers"]
 
 
 def _hub_snapshot(hub: MCPClientHub) -> dict[str, Any]:
