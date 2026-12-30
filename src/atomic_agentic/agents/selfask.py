@@ -362,10 +362,10 @@ class SelfAskAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict:
-        """Diagnostic snapshot including both slots and the two knobs."""
-        d = super().to_dict()
-        d["opening_question"] = self._opening_question.to_dict()
-        d["thinking_rounds"] = self._thinking_rounds
-        d["stop_early"] = self._stop_early
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The ``ThinkingAgent`` entry plus the opening question and the two knobs."""
+        d = super()._to_entry(ref)
+        d["opening_question"] = ref(self.opening_question)
+        d["thinking_rounds"] = self.thinking_rounds
+        d["stop_early"] = self.stop_early
         return d

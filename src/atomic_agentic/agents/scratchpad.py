@@ -286,9 +286,9 @@ class ScratchpadAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict:
-        """Diagnostic snapshot including this agent's thinking knobs."""
-        d = super().to_dict()
-        d["thinking_rounds"] = self._thinking_rounds
-        d["stop_early"] = self._stop_early
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The ``ThinkingAgent`` entry plus the two thinking knobs."""
+        d = super()._to_entry(ref)
+        d["thinking_rounds"] = self.thinking_rounds
+        d["stop_early"] = self.stop_early
         return d

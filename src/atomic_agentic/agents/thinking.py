@@ -10,6 +10,7 @@ ceiling; those are strategy decisions made inside the hooks.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from .basic import BasicAgent
@@ -124,11 +125,11 @@ class ThinkingAgent(BasicAgent):
             )
         task.thinking_instructions = text
 
-    def to_dict(self) -> dict:
-        """Diagnostic snapshot including the thinking instructions."""
-        d = super().to_dict()
-        if self._thinking_instructions is not None:
-            d["thinking_instructions"] = self._thinking_instructions.to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The ``BasicAgent`` entry plus ``thinking_instructions``."""
+        d = super()._to_entry(ref)
+        thinking = self.thinking_instructions
+        d["thinking_instructions"] = None if thinking is None else ref(thinking)
         return d
 
     # ------------------------------------------------------------------ #
