@@ -147,12 +147,11 @@ class GeminiEngine(LLMEngine):
             )
 
         # 3. Base init, then engine state.
-        super().__init__(name=name, description=description or "Gemini LLM Engine")
+        super().__init__(model=model, name=name, description=description or "Gemini LLM Engine")
         self._attachments: Dict[str, Mapping[str, Any]] = {}
         self._client: genai.Client = (
             client if client is not None else genai.Client(**client_kwargs)
         )
-        self.model = model
 
     def _validate_runtime_keys(self, keys: Iterable[str]) -> None:
         """
@@ -472,9 +471,7 @@ class GeminiEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base entry plus ``model`` and the client's ``vertexai``; ``needs`` leads with ``client``."""
+        """The base entry; ``needs`` leads with ``client``."""
         d = super()._to_entry(ref)
-        d["model"] = self.model
-        d["vertexai"] = self._client.vertexai
         d["needs"] = ["client", *d.get("needs", [])]
         return d

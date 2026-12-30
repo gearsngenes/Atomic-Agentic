@@ -18,8 +18,6 @@ class FakeMistralClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
-        url = kwargs.get("server_url") or "https://api.mistral.ai"
-        self.sdk_configuration = SimpleNamespace(get_server_details=lambda: (url, {}))
         self.chat = SimpleNamespace(
             complete=self._complete,
             complete_async=self._complete_async,

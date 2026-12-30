@@ -130,10 +130,9 @@ class MistralEngine(LLMEngine):
             )
 
         # 3. Base init, then engine state.
-        super().__init__(name=name, description=description or "Mistral LLM Engine")
+        super().__init__(model=model, name=name, description=description or "Mistral LLM Engine")
         self._attachments: Dict[str, Mapping[str, Any]] = {}
         self._client: Mistral = client if client is not None else Mistral(**client_kwargs)
-        self.model = model
         self.strict = True
 
     # ------------------------------------------------------------------ #
@@ -477,10 +476,8 @@ class MistralEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base entry plus ``model``, ``strict`` and the client's ``server_url``; ``needs`` leads with ``client``."""
+        """The base entry plus ``strict``; ``needs`` leads with ``client``."""
         d = super()._to_entry(ref)
-        d["model"] = self.model
         d["strict"] = self.strict
-        d["server_url"] = self._client.sdk_configuration.get_server_details()[0]
         d["needs"] = ["client", *d.get("needs", [])]
         return d

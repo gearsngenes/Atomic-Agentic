@@ -159,7 +159,7 @@ class AnthropicEngine(LLMEngine):
 
         # 3. Base init, then engine state
         super().__init__(
-            name=name,
+            model=model, name=name,
             description=description or "Anthropic Claude language model engine.",
         )
         self._attachments: Dict[str, Dict[str, Any]] = {}
@@ -167,7 +167,6 @@ class AnthropicEngine(LLMEngine):
         self._client: Anthropic | AsyncAnthropic = (
             client if client is not None else Anthropic(**client_kwargs)
         )
-        self.model = model
         self.block_separator = ""
 
     @property
@@ -399,10 +398,8 @@ class AnthropicEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base entry plus ``model``, ``block_separator`` and the client's ``base_url``; ``needs`` leads with ``client``."""
+        """The base entry plus ``block_separator``; ``needs`` leads with ``client``."""
         d = super()._to_entry(ref)
-        d["model"] = self.model
         d["block_separator"] = self.block_separator
-        d["base_url"] = str(self._client.base_url)
         d["needs"] = ["client", *d.get("needs", [])]
         return d

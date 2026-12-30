@@ -502,11 +502,18 @@ class TestLiteLLMEngine:
         engine.update_runtime_parameters(temperature=0.3)
         d = engine.to_dict()
         assert d["type"] == "LiteLLMEngine"
-        assert d["runtime_parameters"] == {"temperature": 0.3}
         assert d["model"] == "openai/gpt-4o-mini"
-        assert d["api_base"] == "http://h/v1"
-        assert d["needs"] == ["api_key", "timeout"]
+        assert d["runtime_parameters"] == {"temperature": 0.3, "api_base": "http://h/v1", "timeout": 60}
+        assert d["needs"] == ["api_key"]
         assert "secret" not in str(d)
+
+    def test_base_url_is_needed_and_runtime_values_win(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
+        engine = LiteLLMEngine(model="m", base_url="http://h", timeout=60)
+        engine.update_runtime_parameters(timeout=5)
+        d = engine.to_dict()
+        assert d["runtime_parameters"] == {"timeout": 5}
+        assert d["needs"] == ["base_url"]
 
     def test_no_kwargs_needs_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())

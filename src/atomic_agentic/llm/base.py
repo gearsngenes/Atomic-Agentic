@@ -169,12 +169,15 @@ class LLMEngine(AtomicInvokable, ABC):
     def __init__(
         self,
         *,
+        model: str,
         name: Optional[str] = None,
         description: str = "",
     ) -> None:
         """
         Parameters
         ----------
+        model:
+            The provider's model identifier (a file path for a local model).
         name:
             Optional human-friendly identifier for logging/introspection;
             defaults to the class name.
@@ -214,6 +217,7 @@ class LLMEngine(AtomicInvokable, ABC):
             return_type=("str", "int", "float", "bool", "list[Any]", "dict[str, Any]", "None"),
         )
 
+        self._model = model
         self._runtime_parameters: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------ #
@@ -225,6 +229,15 @@ class LLMEngine(AtomicInvokable, ABC):
         (nested values included) changes nothing. Use
         ``update_runtime_parameters`` to change them."""
         return copy.deepcopy(self._runtime_parameters)
+
+    @property
+    def model(self) -> str:
+        """The configured model; sent on every call."""
+        return self._model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._model = value
 
     @property
     def model_data(self) -> LLMModelData:
@@ -450,8 +463,8 @@ class LLMEngine(AtomicInvokable, ABC):
     # --------------------------------------------------------------------- #
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
         """
-        The base entry plus ``runtime_parameters``; engines add their model,
-        flags, endpoint and connection ``needs``.
+        The base entry plus ``model`` and ``runtime_parameters``; engines add
+        their own flags and connection ``needs``. No endpoint is written.
 
         A runtime parameter that looks secret (see ``_redact_secrets``) or is
         not JSON is left out and named in ``needs`` as
@@ -465,6 +478,7 @@ class LLMEngine(AtomicInvokable, ABC):
                 runtime[key] = copy.deepcopy(value)
             else:
                 needs.append(f"runtime_parameters.{key}")
+        d["model"] = self.model
         d["runtime_parameters"] = runtime
         if needs:
             d["needs"] = needs

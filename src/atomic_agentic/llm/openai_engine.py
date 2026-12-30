@@ -163,12 +163,11 @@ class OpenAIEngine(LLMEngine):
             )
 
         # 3. Base init, then engine state.
-        super().__init__(name=name, description=description or "OpenAI LLM Engine")
+        super().__init__(model=model, name=name, description=description or "OpenAI LLM Engine")
         self._attachments: Dict[str, Mapping[str, Any]] = {}
         self._client: OpenAI | AsyncOpenAI = (
             client if client is not None else OpenAI(**client_kwargs)
         )
-        self.model = model
         self.strict = True
 
     # ------------------------------------------------------------------ #
@@ -486,10 +485,8 @@ class OpenAIEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base entry plus ``model``, ``strict`` and the client's ``base_url``; ``needs`` leads with ``client``."""
+        """The base entry plus ``strict``; ``needs`` leads with ``client``."""
         d = super()._to_entry(ref)
-        d["model"] = self.model
         d["strict"] = self.strict
-        d["base_url"] = str(self._client.base_url)
         d["needs"] = ["client", *d.get("needs", [])]
         return d

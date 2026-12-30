@@ -31,7 +31,7 @@ class FakeLLMEngine(LLMEngine):
         response_fn: Callable[[list[dict[str, str]]], Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        super().__init__(**kwargs)
+        super().__init__(model=kwargs.pop("model", "fake-model"), **kwargs)
         self.responses = list(responses) if responses is not None else [" hello "]
         self.response_fn = response_fn
         self.payloads: list[Any] = []

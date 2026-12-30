@@ -18,13 +18,12 @@ class FakeLlama:
     pretrained_calls: list[dict[str, Any]] = []
     pretrained_error: Exception | None = None
 
-    def n_ctx(self) -> int:
-        return self.kwargs.get("n_ctx", 512)
+    def __getstate__(self) -> dict[str, Any]:
+        return dict(self.kwargs)
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.model_path = kwargs["model_path"]
-        self.chat_format = kwargs.get("chat_format") or "llama-2"
         self.chat_completion_calls: list[dict[str, Any]] = []
         FakeLlama.instances.append(self)
 
@@ -382,7 +381,7 @@ class TestToDictAndModelData:
         assert data["runtime_parameters"] == {"temperature": 0.7}
         assert data["model"] == "model.gguf"
         assert "needs" not in data
-        assert "n_gpu_layers" not in data
+        assert data["llama_config"]["n_gpu_layers"] == 32
 
     def test_get_model_data(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
@@ -513,11 +512,12 @@ class TestCallSerialization:
 
 
 class TestLlamaRecipe:
-    def test_model_and_context_are_read_from_the_loaded_llama(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_the_config_is_read_from_a_preloaded_llama(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llama_module, "Llama", FakeLlama)
-        llm = FakeLlama(model_path="x.gguf", n_ctx=4096, chat_format="chatml")
+        llm = FakeLlama(model_path="x.gguf", n_ctx=4096, chat_handler=object())
 
         data = LlamaCppEngine(llm=llm).to_dict()
 
-        assert (data["model"], data["n_ctx"], data["chat_format"]) == ("x.gguf", 4096, "chatml")
-        assert "needs" not in data
+        assert data["model"] == "x.gguf"
+        assert data["llama_config"] == {"n_ctx": 4096}
+        assert data["needs"] == ["llama_config.chat_handler"]

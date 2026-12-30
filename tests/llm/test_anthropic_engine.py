@@ -51,7 +51,6 @@ class FakeAnthropicClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
-        self.base_url = kwargs.get("base_url") or "https://api.anthropic.com"
         self.create_calls: list[dict[str, Any]] = []
         self.messages = SimpleNamespace(create=self._create)
         FakeAnthropicClient.instances.append(self)
@@ -68,7 +67,6 @@ class FakeAsyncAnthropicClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
-        self.base_url = kwargs.get("base_url") or "https://api.anthropic.com"
         self.create_calls: list[dict[str, Any]] = []
         self.messages = SimpleNamespace(create=self._create)
         FakeAsyncAnthropicClient.instances.append(self)

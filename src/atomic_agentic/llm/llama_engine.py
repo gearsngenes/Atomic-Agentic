@@ -21,7 +21,7 @@ from typing import (
 )
 
 from .base import LLMEngine
-from ..utils.core import format_missing_dependency
+from ..utils.core import format_missing_dependency, is_json_value
 from ..models.results.llm import (
     TokenUsage,
     LlamaCppTokenUsage,
@@ -143,7 +143,11 @@ class LlamaCppEngine(LLMEngine):
             )
 
         # 4. Base init
-        super().__init__(name=name, description=description or "Llama.cpp LLM Engine")
+        super().__init__(
+            model=str(model) if model is not None else str(llm.model_path),
+            name=name,
+            description=description or "Llama.cpp LLM Engine",
+        )
 
         # 5. Load the model when given a path
         if model is not None:
@@ -153,7 +157,7 @@ class LlamaCppEngine(LLMEngine):
 
         # 6. Store state
         self._llm = llm
-        self._model_path = str(llm.model_path)
+        self._model = str(llm.model_path)
         # ``Llama`` is not thread-safe and holds one context; serialize calls.
         self._call_lock = threading.Lock()
 
@@ -225,7 +229,7 @@ class LlamaCppEngine(LLMEngine):
     @property
     def model(self) -> str:
         """Concrete local path of the loaded model (``llm.model_path``); read-only."""
-        return self._model_path
+        return self._model
 
     def _validate_runtime_keys(self, keys: Iterable[str]) -> None:
         """
@@ -357,7 +361,7 @@ class LlamaCppEngine(LLMEngine):
         """Return the llama.cpp model identity (the loaded local path)."""
         return LlamaCppModelData(
             provider="llama_cpp",
-            model_path=self._model_path,
+            model_path=self.model,
         )
 
     # ------------------------------------------------------------------ #
@@ -365,10 +369,19 @@ class LlamaCppEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base entry plus ``model``, ``n_ctx`` and ``chat_format``, read
-        from the loaded ``Llama``. Hardware load settings are not written."""
+        """The base entry plus ``llama_config``, the loaded ``Llama``'s own
+        construction config; a setting that is not JSON is named in ``needs``."""
         d = super()._to_entry(ref)
-        d["model"] = self._model_path
-        d["n_ctx"] = self._llm.n_ctx()
-        d["chat_format"] = self._llm.chat_format
+        config: Dict[str, Any] = {}
+        withheld: list[str] = []
+        for key, value in self._llm.__getstate__().items():
+            if key == "model_path":
+                continue
+            if is_json_value(value):
+                config[key] = value
+            else:
+                withheld.append(f"llama_config.{key}")
+        d["llama_config"] = config
+        if withheld:
+            d["needs"] = [*withheld, *d.get("needs", [])]
         return d

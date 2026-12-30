@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import threading
 from typing import Any, Callable, Dict, List, Optional
@@ -11,9 +12,9 @@ except ImportError as _exc:
     litellm = None  # type: ignore[assignment]
     _SDK_IMPORT_ERROR = _exc
 
-from .base import LLMEngine
+from .base import LLMEngine, _redact_secrets
 from ..models.results.llm import LiteLLMTokenUsage, RemoteLLMModelData
-from ..utils.core import format_missing_dependency
+from ..utils.core import format_missing_dependency, is_json_value
 
 __all__ = ["LiteLLMEngine"]
 
@@ -81,8 +82,8 @@ class LiteLLMEngine(LLMEngine):
         **kwargs:
             Per-call litellm settings merged into every call: ``api_key``,
             ``base_url``, ``api_version``, ``timeout``, ``num_retries``, ...
-            Kept private (credentials); ``to_dict`` writes only ``api_base``,
-            ``base_url`` and ``api_version``. The
+            Kept private; ``to_dict`` leaves out ``api_key``, ``base_url``
+            and secret-looking ones. The
             engine-owned keys (``model``, ``messages``, ``response_format``,
             ``stream``) are rejected. Credentials belong here,
             not in runtime parameters; ``to_dict`` leaves out
@@ -113,12 +114,11 @@ class LiteLLMEngine(LLMEngine):
 
         # 4. Base init and state
         super().__init__(
-            name=name,
+            model=model, name=name,
             description=description or "LiteLLM provider-agnostic language model engine.",
         )
         self._kwargs = dict(kwargs)
         self._provider_cache: tuple[str, str] | None = None
-        self.model = model
 
     # ------------------------------------------------------------------ #
     # Provider call
@@ -264,18 +264,30 @@ class LiteLLMEngine(LLMEngine):
     # ------------------------------------------------------------------ #
 
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base entry plus ``model`` and the endpoint kwargs; ``needs``
-        leads with the names of the other call kwargs."""
+        """
+        The base entry, with the call ``kwargs`` merged under
+        ``runtime_parameters`` as they are on a call.
+
+        ``api_key``, ``base_url`` and anything secret-looking or not JSON are
+        left out and named in ``needs``.
+        """
         d = super()._to_entry(ref)
-        d["model"] = self.model
-        withheld: list[str] = []
+        runtime = d["runtime_parameters"]
+        needs = d.get("needs", [])
+        if "base_url" in runtime:
+            del runtime["base_url"]
+            needs.append("runtime_parameters.base_url")
         for key, value in self._kwargs.items():
-            if value is None:
+            if value is None or key in self._runtime_parameters:
                 continue
-            if key in ("api_base", "base_url", "api_version") and isinstance(value, str):
-                d[key] = value
+            if (
+                key not in ("api_key", "base_url")
+                and is_json_value(value)
+                and _redact_secrets(copy.deepcopy({key: value})) == {key: value}
+            ):
+                runtime[key] = copy.deepcopy(value)
             else:
-                withheld.append(key)
-        if withheld:
-            d["needs"] = [*withheld, *d.get("needs", [])]
+                needs.append(key)
+        if needs:
+            d["needs"] = needs
         return d

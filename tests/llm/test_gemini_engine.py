@@ -21,7 +21,6 @@ class FakeGenAIClient:
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
-        self.vertexai = bool(kwargs.get("vertexai", False))
         self.models = SimpleNamespace(generate_content=self._generate_content)
         self.aio = SimpleNamespace(
             models=SimpleNamespace(generate_content=self._generate_content_async)
@@ -678,12 +677,3 @@ class TestGeminiTokenUsage:
         )
         with pytest.raises(ValueError, match="less than"):
             engine._extract_token_usage(SimpleNamespace(usage_metadata=usage))
-
-
-class TestGeminiRecipe:
-    def test_only_vertexai_is_read_from_the_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(gemini_module, "genai", FakeGenAI)
-        data = GeminiEngine("gemini-2.5-flash", vertexai=True, project="p", location="us").to_dict()
-
-        assert data["vertexai"] is True
-        assert "project" not in data and "location" not in data
