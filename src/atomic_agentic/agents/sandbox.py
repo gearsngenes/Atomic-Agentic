@@ -14,26 +14,19 @@ and the settings are then shared). It holds:
 - ``builtin_level`` (``"none"``, ``"standard"``, ``"file"``) and ``member_level``
   (``"none"``, ``"read_only"``, ``"read_mutate"``: the methods a script may call on
   builtin types), each a validated property;
-- ``instance_level`` (``"forget"``, ``"remember"``, ``"retain"``): whether an instance of
-  a class a script wrote may leave its run. ``forget`` (the default, the only value a
-  statement sandbox takes) fails a run that ends holding one; ``remember`` lets it be
-  saved; ``retain`` saves it and turns its class (and the script classes it builds on),
-  taken from the script's top-level ``class`` statements, into defined classes, so
-  later runs use them like any ``define``d class (``undefine`` removes one);
-- ``allow(type_, accept=... | reject=...)`` / ``revoke(type_)``: what a script may use
-  on values of a type (``TypeAccess``): an accept list, a reject list, or neither
-  (every public name). A builtin type takes an accept list only, which adds names
-  to what the level permits;
+- ``keep_instances``: whether an instance of a class a script wrote may leave its run.
+  ``False`` (the default, the only value a statement sandbox takes) fails a run that ends
+  holding one;
+- ``set_member_access(name, accept=... | reject=...)``: what a script may use on values of
+  an imported class or a builtin type (``TypeAccess``). A builtin type takes an accept list
+  only, which adds names to what the level permits. An imported class with no declaration is
+  open to its public names; one declaration applies to a class, the nearest along its MRO;
 - imports registered with ``add_import``: names a script uses without writing an import,
   kept as a tuple of ``ImportClause``s (one per import statement), resolved on the host and
   bound in its namespace: a module import binds a facade over the module's public functions,
   classes and constants, a from-import binds exactly the names it lists, and the classes
   either grants are trusted by the attribute gate (``remove_import(alias)`` removes one name);
 - ``render()``: the text the model is shown for this sandbox;
-- classes registered with ``define(cls)``: real classes a script
-  uses by name, shown to the model with their source; an instance of one, like
-  an instance of a class the script writes, is used freely through the
-  attribute gate (``undefine(name)`` removes one);
 - ``vet(script, context)`` and ``run(script, context, ...)``:
   check and run a script under these settings (``is_codeact`` picks the builtin and
   attribute tables and the grammar they use: CodeAct's, or the statement grammar, one
@@ -42,8 +35,8 @@ and the settings are then shared). It holds:
 The derived read surfaces are what the run and the gate read: ``builtins``, the
 ``attr_rules`` (per type a frozenset of names, or a ``TypeAccess`` that also admits names
 the type gains at run time) and ``attr_names`` (every name some type lists: the
-draft-time preflight). A change to a level or to ``allow`` / ``revoke`` rebuilds them;
-defined classes feed neither, and imports feed ``attr_names`` only (the names they grant). No
+draft-time preflight). A change to a level, a declaration or the imports rebuilds them;
+imports feed ``attr_names`` only (the names they grant). No
 name starting with ``_`` can ever be allowed, so dunder and private names are absent
 from every table by construction.
 """
@@ -51,11 +44,9 @@ from every table by construction.
 from __future__ import annotations
 
 import ast
-import inspect
+import builtins
 import io
-import keyword
 import logging
-import textwrap
 import traceback
 import unicodedata
 import weakref
@@ -72,7 +63,6 @@ from ..constants.sandbox import (
     CODE_BUILTINS,
     CODE_FILE_ATTRS,
     FILE_ATTRS,
-    INSTANCE_LEVELS,
     MEMBER_LEVELS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
@@ -81,15 +71,16 @@ from ..constants.sandbox import (
 from ..exceptions import ScriptContainmentError
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..mcp import MCPClientHub
-from ..models.agents.sandbox import DefinedClass, ImportClause, TypeAccess
+from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.script_models import ScriptAttempt
 from ..utils.codeact import (
-    check_script, check_script_tool_name, class_attribute_names, class_source_text, gate_script, resolve_import,
+    check_script, check_script_tool_name, gate_script, resolve_import,
     type_attribute_names,
 )
 from ..utils.codeact_runtime import build_namespace, execute_script, find_script_instances, scrub_error
 from ..utils.core import normalize_name_key, normalize_timeout_seconds, validate_name
 from ..utils.rendering import render_sandbox
+from ..utils.serialization import Serializable
 from ..utils.statement_vet import check_statement_script
 
 __all__ = ["Sandbox"]
@@ -109,7 +100,7 @@ def _check_level(value: str, levels: tuple[str, ...], label: str) -> str:
 
 
 def _check_script_name(name: str, method: str) -> None:
-    """Raise ``ValueError`` for a name a script cannot bind (the tool-name rules, worded for a class or an import)."""
+    """Raise ``ValueError`` for a name a script cannot bind (the tool-name rules, worded for an import)."""
     try:
         check_script_tool_name(name)
     except ValueError:
@@ -119,8 +110,10 @@ def _check_script_name(name: str, method: str) -> None:
         ) from None
 
 
-class Sandbox(Mapping[str, AtomicInvokable]):
+class Sandbox(Mapping[str, AtomicInvokable], Serializable):
     """Tools plus the level settings that bound a script. Lookups match any NFKC-equivalent spelling. See the module docstring."""
+
+    name: None = None  # no name: its component key is the class name
 
     def __init__(
         self,
@@ -129,13 +122,13 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         is_codeact: bool = False,
         builtin_level: str = "standard",
         member_level: str = "read_mutate",
-        instance_level: str = "forget",
+        keep_instances: bool = False,
     ) -> None:
         """
         1. ``is_codeact`` must be a ``bool``.
-        2. Validate the three levels; a statement sandbox (``is_codeact=False``)
-           takes ``instance_level="forget"`` only (``ValueError``).
-        3. Start with no tools and no user types, compute the derived tables.
+        2. Validate the two levels and ``keep_instances``; a statement sandbox (``is_codeact=False``)
+           takes ``keep_instances=False`` only (``ValueError``).
+        3. Start with no tools and no declarations, compute the derived tables.
         4. Seed ``tools`` under the ``"raise"`` policy.
         """
         if type(is_codeact) is not bool:
@@ -143,12 +136,12 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._is_codeact = is_codeact
         self._builtin_level = _check_level(builtin_level, BUILTIN_LEVELS, "builtin_level")
         self._member_level = _check_level(member_level, MEMBER_LEVELS, "member_level")
-        self._instance_level = "forget"
-        self.instance_level = instance_level
+        self._keep_instances = False
+        self.keep_instances = keep_instances
         self._tools: dict[str, AtomicInvokable] = {}
-        self._user_access: Mapping[type, TypeAccess] = MappingProxyType({})
+        self._access: Mapping[type, TypeAccess] = MappingProxyType({})
+        self._access_names: Mapping[type, str] = MappingProxyType({})
         self._imports: tuple[ImportClause, ...] = ()
-        self._defined: Mapping[str, DefinedClass] = MappingProxyType({})
         self._warned_foreign: weakref.WeakSet[type] = weakref.WeakSet()
         self._refresh()
         if tools is not None:
@@ -234,8 +227,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         for item in tools:
             for invokable in [item] if isinstance(item, AtomicInvokable) else to_tools([item]):
                 check_script_tool_name(invokable.name)
-                if invokable.name in self._defined:
-                    raise ValueError(f"Sandbox: {invokable.name!r} is a defined class name.")
                 if any(invokable.name in clause.bound_names for clause in self._imports):
                     raise ValueError(f"Sandbox: {invokable.name!r} is an imported name.")
                 if invokable.name in incoming:
@@ -291,17 +282,18 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._refresh()
 
     @property
-    def instance_level(self) -> str:
-        """``"forget"``, ``"remember"`` or ``"retain"``: what happens to an instance of a class a script wrote when its run ends."""
-        return self._instance_level
+    def keep_instances(self) -> bool:
+        """Whether an instance of a class a script wrote may leave its run."""
+        return self._keep_instances
 
-    @instance_level.setter
-    def instance_level(self, value: str) -> None:
-        """Validate; a statement sandbox takes ``"forget"`` only. Classes ``"retain"`` already turned into defined ones stay."""
-        value = _check_level(value, INSTANCE_LEVELS, "instance_level")
-        if not self._is_codeact and value != "forget":
-            raise ValueError(f"instance_level {value!r} needs a CodeAct sandbox (is_codeact=True); a statement sandbox takes 'forget' only.")
-        self._instance_level = value
+    @keep_instances.setter
+    def keep_instances(self, value: bool) -> None:
+        """Not a bool: ``TypeError``. ``True`` on a statement sandbox: ``ValueError``."""
+        if type(value) is not bool:
+            raise TypeError(f"keep_instances must be a bool, got {type(value).__name__}.")
+        if value and not self._is_codeact:
+            raise ValueError("keep_instances=True needs a CodeAct sandbox (is_codeact=True).")
+        self._keep_instances = value
 
     @property
     def builtins(self) -> frozenset[str]:
@@ -316,86 +308,123 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     @property
     def attr_names(self) -> frozenset[str]:
         """Every name some type's rule lists (its table, an accept list, or a custom type's known names), plus the names the imports grant (a module clause's bucket keys, the public names of the classes a clause trusts): what the by-name preflight accepts."""
+        if self._attr_names is None:
+            granted = {name for clause in self._imports if not clause.names for name in clause.values}
+            for clause in self._imports:
+                for cls in clause.classes:
+                    granted.update(type_attribute_names(cls))
+            self._attr_names = frozenset(granted).union(
+                *(rule.known if isinstance(rule, TypeAccess) else rule for rule in self._attr_rules.values())
+            )
         return self._attr_names
 
-    def allow(
+    def set_member_access(
         self,
-        type_: type,
+        name: str,
         *,
         accept: Iterable[str] | None = None,
         reject: Iterable[str] | None = None,
     ) -> None:
         """
-        Declare what a script may use on values of ``type_`` beyond the sandbox's
-        own tables. ``accept`` lists the allowed names; ``reject`` allows every
-        public name except those; neither allows every public name, including
-        ones the type inherits. One list at most. Calling again for the same type
-        replaces its declaration. A subclass of a declared type also gets its names.
+        Declare what a script may use on values of one type, named as a script
+        names it: an import-bound name (``"Order"``, ``"pathlib.Path"``) or a
+        builtin type (``"str"``). ``accept`` lists the allowed names; ``reject``
+        allows every public name except those; neither removes the type's
+        declaration. It applies to subclasses with no nearer declaration.
 
-        1. ``type_`` is a class (``TypeError``); a bare ``str`` list is
-           a ``TypeError``; both lists, or an empty list, is a ``ValueError``.
-        2. ``object`` and a class registered with ``define`` are refused.
-        3. A builtin type takes an accept list only (it adds names
-           to what the member level permits; lower the level to narrow).
-        4. Every name passes ``validate_name`` (NFKC) and does not start with ``_``;
-           a builtin type's names are not in ``UNSAFE_BUILTIN_MEMBERS``; for a type
-           each name must exist on it (a class attribute, or a field annotated
-           along its MRO).
-        5. Build the ``TypeAccess`` (``known`` is the accept list, or the type's
-           public names minus the reject list); the same declaration again
-           changes nothing; otherwise replace the table and refresh.
+        1. ``name`` must be a ``str`` (``TypeError``) naming a class or builtin type (``ValueError``).
+        2. A bare ``str`` list is a ``TypeError``; both lists, or an empty list, a ``ValueError``.
+        3. Neither list: drop the declaration, if any, and refresh.
+        4. A builtin type takes an accept list only (it adds names to what the member
+           level permits; lower the level to narrow).
+        5. Every name passes ``validate_name`` (NFKC), does not start with ``_`` and exists
+           on the type; a builtin type's names are not in ``UNSAFE_BUILTIN_MEMBERS``.
+        6. Store the ``TypeAccess`` under ``name`` (a builtin type under its own name,
+           whatever alias named it); refresh.
         """
-        if not isinstance(type_, type):
-            raise TypeError(f"Sandbox: type_ must be a type, got {type(type_).__name__}.")
+        if not isinstance(name, str):
+            raise TypeError(f"Sandbox.set_member_access: name must be a str, got {type(name).__name__}.")
+        name = unicodedata.normalize("NFKC", name)
+        type_ = self._resolve_type(name)
         lists: dict[str, frozenset[str]] = {}
         for label, names in (("accept", accept), ("reject", reject)):
             if names is None:
                 continue
             if isinstance(names, (str, bytes)):
                 raise TypeError(f"Sandbox: {label} must be an iterable of names, not a bare {type(names).__name__}.")
-            lists[label] = frozenset(validate_name(name, "attribute name") for name in names)
+            lists[label] = frozenset(validate_name(item, "attribute name") for item in names)
             if not lists[label]:
-                raise ValueError(f"Sandbox: {label} is empty; leave it out to allow every public name.")
+                raise ValueError(f"Sandbox: {label} is empty; give no list to remove the declaration.")
         if len(lists) == 2:
-            raise ValueError("Sandbox.allow takes an accept list or a reject list, not both.")
-        label = type_.__name__
-        if type_ is object:
-            raise ValueError("Sandbox: object would open every type; allow the types you mean.")
-        if any(record.cls is type_ for record in self._defined.values()):
-            raise ValueError(f"Sandbox: {label} is registered with define; undefine it first.")
+            raise ValueError("Sandbox.set_member_access takes an accept list or a reject list, not both.")
+        if not lists:
+            if type_ in self._access:
+                self._store_access(
+                    {t: a for t, a in self._access.items() if t is not type_},
+                    {t: n for t, n in self._access_names.items() if t is not type_},
+                )
+                self._refresh()
+            return
         is_builtin = type_.__module__ == "builtins"
         if is_builtin and "accept" not in lists:
-            raise ValueError(f"Sandbox: {label} takes an accept list only.")
+            raise ValueError(f"Sandbox: {name} takes an accept list only.")
         for names in lists.values():
-            for name in sorted(names):
-                if name.startswith("_"):
-                    raise ValueError(f"Sandbox: {name!r} starts with '_' and can never be allowed.")
-                if is_builtin and name in UNSAFE_BUILTIN_MEMBERS:
-                    raise ValueError(f"Sandbox: {name!r} can never be allowed: a format string reads attributes the gate never sees.")
-                if not (
-                    hasattr(type_, name)
-                    or any(name in inspect.get_annotations(base) for base in type_.__mro__)
-                ):
-                    raise ValueError(f"Sandbox: {label} has no attribute {name!r}.")
-        if "accept" in lists:
-            access = TypeAccess(accept=lists["accept"], known=lists["accept"])
-        else:
-            known = type_attribute_names(type_)
-            if "reject" in lists:
-                access = TypeAccess(reject=lists["reject"], known=known - lists["reject"])
-            else:
-                access = TypeAccess(known=known)
-        if self._user_access.get(type_) == access:
-            return
-        self._user_access = MappingProxyType({**self._user_access, type_: access})
+            for item in sorted(names):
+                if item.startswith("_"):
+                    raise ValueError(f"Sandbox: {item!r} starts with '_' and can never be allowed.")
+                if is_builtin and item in UNSAFE_BUILTIN_MEMBERS:
+                    raise ValueError(f"Sandbox: {item!r} can never be allowed: a format string reads attributes the gate never sees.")
+                if not (hasattr(type_, item) or item in type_attribute_names(type_)):
+                    raise ValueError(f"Sandbox: {name} has no attribute {item!r}.")
+        access = self._access_for(type_, lists.get("accept"), lists.get("reject"))
+        if is_builtin:  # an import alias may go; the builtin's own name always resolves
+            name = type_.__name__
+        self._store_access({**self._access, type_: access}, {**self._access_names, type_: name})
         self._refresh()
 
-    def revoke(self, type_: type) -> None:
-        """Remove ``type_``'s ``allow`` declaration; a type with none raises ``KeyError``. Refreshes."""
-        if type_ not in self._user_access:
-            raise KeyError(type_)
-        self._user_access = MappingProxyType({k: v for k, v in self._user_access.items() if k is not type_})
-        self._refresh()
+    @staticmethod
+    def _access_for(type_: type, accept: frozenset[str] | None, reject: frozenset[str] | None) -> TypeAccess:
+        """The declaration of ``type_`` from one list, with the names it is known to have."""
+        if accept is not None:
+            return TypeAccess(accept=accept, known=accept)
+        return TypeAccess(reject=reject, known=type_attribute_names(type_) - reject)
+
+    def _store_access(self, access: Mapping[type, TypeAccess], names: Mapping[type, str]) -> None:
+        """Rebind the declarations and the names they are known by, read-only."""
+        self._access = MappingProxyType(dict(access))
+        self._access_names = MappingProxyType(dict(names))
+
+    def _resolve_type(self, name: str) -> type:
+        """The class an import binds as ``name``, else the builtin type of that name; ``ValueError`` otherwise."""
+        head, _, member = name.partition(".")
+        for clause in self._imports:
+            if clause.names and not member and head in clause.values:
+                found = clause.values[head]
+            elif not clause.names and member and head == clause.module_alias and member in clause.values:
+                found = clause.values[member]
+            else:
+                continue
+            if not isinstance(found, type):
+                raise ValueError(f"Sandbox: {name!r} is not a class.")
+            if found.__module__ != "builtins":
+                return found
+            name = found.__name__
+        found = getattr(builtins, name, None)
+        if isinstance(found, type):
+            if found is object:
+                raise ValueError("Sandbox: object would open every type; declare the types you mean.")
+            return found
+        bound = ", ".join(sorted(n for c in self._imports for n in c.bound_names)) or "nothing"
+        raise ValueError(f"Sandbox: {name!r} is not an imported class or a builtin type (imported: {bound}).")
+
+    @staticmethod
+    def _binding_name(cls: type, clauses: Iterable[ImportClause]) -> str | None:
+        """The first name under which ``clauses`` bind ``cls``, else ``None``."""
+        for clause in clauses:
+            for key, value in clause.values.items():
+                if value is cls:
+                    return key if clause.names else f"{clause.module_alias}.{key}"
+        return None
 
     @property
     def imports(self) -> tuple[ImportClause, ...]:
@@ -414,7 +443,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
            statement. A relative import or ``*`` is a ``ValueError``.
         3. ``resolved = resolve_import(clause)`` per clause (``ImportError`` propagates; its
            ``ValueError`` is prefixed ``Sandbox.add_import:``).
-        4. Each bound name must pass ``_check_script_name`` and not be a tool or a defined class. A
+        4. Each bound name must pass ``_check_script_name`` and not be a tool. A
            name already bound by an identical source (module form: same module; from-form: same
            module and target) is dropped from the clause (the clause is skipped when none remain); a
            name already bound by a different source, in this call or before, raises.
@@ -447,8 +476,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
                 _check_script_name(name, "add_import")
                 if name in self._tools:
                     raise ValueError(f"Sandbox.add_import: {name!r} is a tool name.")
-                if name in self._defined:
-                    raise ValueError(f"Sandbox.add_import: {name!r} is a defined class name.")
                 if name in taken:
                     if taken[name][0] == key:
                         continue
@@ -478,7 +505,9 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         """
         Drop one bound name (NFKC-normalized; ``KeyError`` when unknown). Module form: the clause
         is removed. From-form: the name leaves the clause (``names`` and ``values``); a clause with
-        no names left is removed. Then ``_refresh()``. ``allow`` is never touched.
+        no names left is removed. A declared class still bound keeps its declaration (renamed if
+        need be). One no longer bound hands a copy to each imported class that was reading it,
+        and is dropped. Then ``_refresh()``.
         """
         key = unicodedata.normalize("NFKC", alias) if isinstance(alias, str) else alias
         remaining: list[ImportClause] = []
@@ -498,8 +527,36 @@ class Sandbox(Mapping[str, AtomicInvokable]):
                     )
         if not found:
             raise KeyError(alias)
+
+        access, names = dict(self._access), dict(self._access_names)
+        trusted = {cls for clause in remaining for cls in clause.classes}
+        for owner, declared in self._access.items():
+            if owner.__module__ == "builtins":
+                continue
+            bound = self._binding_name(owner, remaining)
+            if bound is not None:
+                if self._binding_name_exists(names[owner], owner, remaining) is False:
+                    names[owner] = bound
+                continue
+            # read from the table as it was before any change
+            for heir in trusted:
+                if next((c for c in heir.__mro__ if c in self._access), None) is owner:
+                    access[heir] = self._access_for(heir, declared.accept, declared.reject)
+                    names[heir] = self._binding_name(heir, remaining)
+            del access[owner], names[owner]
         self._imports = tuple(remaining)
+        self._store_access(access, names)
         self._refresh()
+
+    @staticmethod
+    def _binding_name_exists(name: str, cls: type, clauses: Iterable[ImportClause]) -> bool:
+        """Whether ``clauses`` still bind ``cls`` as ``name``."""
+        head, _, member = name.partition(".")
+        return any(
+            clause.values.get(head) is cls if clause.names and not member
+            else not clause.names and head == clause.module_alias and clause.values.get(member) is cls
+            for clause in clauses
+        )
 
     @staticmethod
     def _parse_imports(text: str) -> list[ImportClause]:
@@ -522,62 +579,6 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             raise ValueError("Sandbox.add_import: no import statement found.")
         return clauses
 
-    @property
-    def defined(self) -> Mapping[str, DefinedClass]:
-        """The classes registered with ``define``, by the name a script uses. Read-only."""
-        return self._defined
-
-    def define(self, cls: type) -> None:
-        """
-        Register a pre-existing class so scripts can use it by name (either
-        sandbox kind). The sandbox runs none of its code; what a script may do
-        with an instance is decided by the attribute gate.
-
-        1. ``cls`` must be a class (``TypeError``) and not a builtin type (``ValueError``).
-        2. Its NFKC-normalized name must be an identifier that is not a
-           keyword, not dunder-shaped and not a name a tool may not have.
-        3. A tool of that name, or a different class already defined under it,
-           raises ``ValueError``; the same class again changes nothing.
-        4. Take its text and attribute names, store the record and refresh.
-        """
-        if not isinstance(cls, type):
-            raise TypeError(f"Sandbox.define: cls must be a class, got {type(cls).__name__}.")
-        name = self._definable_name(cls, "define")
-        if name is None:
-            return
-        source = class_source_text(cls)
-        record = DefinedClass(name=name, cls=cls, source=source, attrs=class_attribute_names(cls, source))
-        self._defined = MappingProxyType(dict(sorted({**self._defined, name: record}.items())))
-
-    def _definable_name(self, cls: type, method: str) -> str | None:
-        """The name ``cls`` would be defined under, after the checks of ``define`` steps 1 to 3
-        (``ValueError`` worded for ``method``); ``None`` when this very class is already defined."""
-        if cls.__module__ == "builtins":
-            raise ValueError(f"Sandbox.{method}: {cls.__name__} is a built-in type; use allow(type, accept=...) instead.")
-        name = unicodedata.normalize("NFKC", cls.__name__)
-        if not name.isidentifier() or keyword.iskeyword(name) or DUNDER_ATTRIBUTE_PATTERN.fullmatch(name):
-            raise ValueError(f"Sandbox.{method}: {name!r} is not a name a script can use for a class.")
-        _check_script_name(name, method)
-        if name in self._tools:
-            raise ValueError(f"Sandbox.{method}: {name!r} is a tool name.")
-        if any(name in clause.bound_names for clause in self._imports):
-            raise ValueError(f"Sandbox.{method}: {name!r} is an imported name.")
-        if cls in self._user_access:
-            raise ValueError(f"Sandbox.{method}: {cls.__name__} is declared with allow; revoke it first.")
-        existing = self._defined.get(name)
-        if existing is not None:
-            if existing.cls is cls:
-                return None
-            raise ValueError(f"Sandbox.{method}: {name!r} is already defined as a different class.")
-        return name
-
-    def undefine(self, name: str) -> None:
-        """Remove one defined class (``name`` is NFKC-normalized); an unknown name raises ``KeyError``."""
-        key = unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
-        if key not in self._defined:
-            raise KeyError(name)
-        self._defined = MappingProxyType({n: r for n, r in self._defined.items() if n != key})
-
     def _warn_foreign(self, type_: type) -> None:
         """Called by the attribute gate when it refuses an attribute on a foreign type: logs once per type."""
         if type_ in self._warned_foreign:
@@ -586,23 +587,21 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         qualname = f"{type_.__module__}.{type_.__qualname__}"
         logger.warning(
             f"a script was refused an attribute on {qualname}, a type this sandbox does not know; to permit it, "
-            f"call Sandbox.add_import(...) for it or Sandbox.allow({qualname}, accept=...) or, for a class "
-            f"you wrote, Sandbox.define({qualname})."
+            f"import it with Sandbox.add_import (and limit it with Sandbox.set_member_access)."
         )
 
     def _refresh(self) -> None:
         """
-        Recompute the tables the levels, ``allow`` and the imports decide; the run and the gate read
+        Recompute the tables the levels, the declarations and the imports decide; the run and the gate read
         ``builtins``, ``attr_rules`` and ``attr_names``.
 
         1. ``_builtins``: the flag's table at ``builtin_level``.
         2. ``_level_table``: the flag's member table at ``member_level``, with the file-object
            names added at the ``"file"`` builtin level.
-        3. ``_attr_rules``: a copy of the level table; each ``allow`` declaration then joins it
+        3. ``_attr_rules``: a copy of the level table; each declaration then joins it
            (a builtin type's accept list is added to its names, any other type's ``TypeAccess``
            is its rule).
-        4. ``_attr_names``: every rule's finite names together, and the names the imports grant:
-           every bucket key of a module clause and the public names of every class a clause trusts.
+        4. Drop ``_attr_names``; the property rebuilds it on the next read.
         """
         builtins_by_level = CODE_BUILTINS if self._is_codeact else STATEMENT_BUILTINS
         attrs_by_level = CODE_ATTRS if self._is_codeact else STATEMENT_ATTRS
@@ -612,7 +611,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             for owner, names in file_attrs[self._member_level].items():
                 table[owner] = table.get(owner, frozenset()) | names
         rules: dict[type, Container[str]] = dict(table)
-        for owner, access in self._user_access.items():
+        for owner, access in self._access.items():
             if owner.__module__ == "builtins":  # an accept list only: it adds to the level's names
                 rules[owner] = table.get(owner, frozenset()) | access.known
             else:
@@ -620,17 +619,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         self._builtins = builtins_by_level[self._builtin_level]
         self._level_table = MappingProxyType(table)
         self._attr_rules = MappingProxyType(rules)
-        granted = {
-            name
-            for clause in self._imports
-            for name in (() if clause.names else clause.values)
-        }
-        for clause in self._imports:
-            for cls in clause.classes:
-                granted.update(name for name in dir(cls) if not name.startswith("_"))
-        self._attr_names = frozenset(granted).union(
-            *(rule.known if isinstance(rule, TypeAccess) else rule for rule in rules.values())
-        )
+        self._attr_names: frozenset[str] | None = None  # built when next read
 
     # ------------------------------------------------------------------ #
     # Vetting and running a script
@@ -692,12 +681,10 @@ class Sandbox(Mapping[str, AtomicInvokable]):
            ``stdout_limit``) and execute it under ``timeout``.
         4. A failed run's error is first made safe to print: a script-class
            instance in its arguments, chain or group becomes a placeholder
-           (``scrub_error``). A run that ended well is then checked by
-           ``instance_level``: ``forget`` turns an instance of a class the
-           script wrote in any variable (``__result__`` included; in a
-           collection or a defined-class instance's raw ``__dict__`` too) into
-           a ``ScriptContainmentError``; ``retain`` turns those classes into
-           defined classes (see ``define``); ``remember`` does nothing.
+           (``scrub_error``). A run that ended well is then checked unless
+           ``keep_instances``: an instance of a class the script wrote in any variable
+           (``__result__`` included; in a collection or an imported-class instance's raw
+           ``__dict__`` too) becomes a ``ScriptContainmentError``.
         5. The ``ScriptAttempt`` holds the source, the traced tool calls (empty
            when ``trace`` is off), the captured output, the error and its line.
            Once the run ends the tools' wrappers record nothing more.
@@ -705,7 +692,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
            sandbox did not bind itself: the context variables (rebound ones
            included), every other name the code assigned (callables and the
            script's own functions and classes included) and ``__result__``.
-           Left out: the names of this sandbox's tools, defined classes and
+           Left out: the names of this sandbox's tools and
            imports, and every dunder name but ``__result__``. A failed run's
            namespace holds the variables bound before the error (a refused
            instance included), with the error in ``attempt.error``, a deadline
@@ -747,11 +734,11 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             script_classes=script_classes,
         )
         error, line = execute_script(code, namespace, timeout)
-        defined_ids = {id(record.cls) for record in self._defined.values()}
+        trusted_ids = {id(cls) for clause in self._imports for cls in clause.classes}
         if error is not None:
-            scrub_error(error, script_classes, defined_ids)
-        elif self._instance_level != "remember":
-            error = self._contain(namespace, script_classes, defined_ids, script, tree)
+            scrub_error(error, script_classes, trusted_ids)
+        elif not self._keep_instances:
+            error = self._contain(namespace, script_classes, trusted_ids)
             if error is not None:
                 line = None
         attempt = ScriptAttempt(
@@ -762,7 +749,7 @@ class Sandbox(Mapping[str, AtomicInvokable]):
         if error is not None:
             traceback.clear_frames(error.__traceback__)
         owned = {
-            *self, *self._defined, *(name for clause in self._imports for name in clause.bound_names),
+            *self, *(name for clause in self._imports for name in clause.bound_names),
         }
         returned = {
             name: value for name, value in namespace.items()
@@ -778,53 +765,18 @@ class Sandbox(Mapping[str, AtomicInvokable]):
             del returned
 
     def _contain(
-        self, namespace: dict[str, Any], script_classes: dict[int, type], defined_ids: set[int],
-        script: str, tree: ast.Module,
+        self, namespace: dict[str, Any], script_classes: dict[int, type], trusted_ids: set[int],
     ) -> ScriptContainmentError | None:
-        """
-        After a run that ended well: under ``forget`` the error for the first variable
-        holding an instance of a class the script wrote (``None`` if there is none).
-        Under ``retain`` the classes of those instances, and the script classes along
-        their MRO, become defined classes (``None``), each shown with the text of its
-        top-level ``class`` statement; an error, and nothing defined, when one has no
-        such statement (built inside a function or by ``type``) or its name is taken.
-        """
-        found: dict[int, type] = {}
+        """The error for the first variable holding an instance of a class the script wrote, else ``None``."""
         for name, value in namespace.items():
             if name == "__builtins__":
                 continue
-            for instance in find_script_instances(value, script_classes, defined_ids):
-                cls = type(instance)
-                if self._instance_level == "forget":
-                    return ScriptContainmentError(
-                        f"variable {name!r} holds an instance of {cls.__name__}, a class this script wrote; "
-                        "instances cannot leave the run (instance_level='forget'). Keep plain data "
-                        "(dicts, lists, tuples) in variables and in __result__."
-                    )
-                found.update({id(c): c for c in cls.__mro__ if script_classes.get(id(c)) is c})
-        if not found:
-            return None
-
-        statements = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
-        lines = script.splitlines()
-        records: dict[str, DefinedClass] = {}
-        for cls in found.values():
-            node = statements.get(cls.__name__)
-            if node is None:
+            for instance in find_script_instances(value, script_classes, trusted_ids):
                 return ScriptContainmentError(
-                    f"class {cls.__name__} cannot be kept (instance_level='retain'): write it with a "
-                    "top-level class statement, not inside a function or with type()."
+                    f"variable {name!r} holds an instance of {type(instance).__name__}, a class this script wrote; "
+                    "instances cannot leave the run (keep_instances=False). Keep plain data "
+                    "(dicts, lists, tuples) in variables and in __result__."
                 )
-            try:
-                name = self._definable_name(cls, "retain")
-            except ValueError as problem:
-                return ScriptContainmentError(f"{problem} Use another class name.")
-            if name is None:
-                continue
-            start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
-            text = textwrap.dedent("\n".join(lines[start - 1:node.end_lineno]))
-            records[name] = DefinedClass(name=name, cls=cls, source=text, attrs=class_attribute_names(cls, text))
-        self._defined = MappingProxyType(dict(sorted({**self._defined, **records}.items())))
         return None
 
     # ------------------------------------------------------------------ #
@@ -833,31 +785,29 @@ class Sandbox(Mapping[str, AtomicInvokable]):
     def render(self) -> str:
         """The body of the ``PYTHON SANDBOX`` frame: what the model is shown of this sandbox,
         generated from its current settings, tools and types."""
-        return render_sandbox(self, level_table=self._level_table, user_access=self._user_access)
+        return render_sandbox(
+            self, level_table=self._level_table, user_access=self._access, access_names=self._access_names
+        )
 
     # ------------------------------------------------------------------ #
-    # Snapshot
+    # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict[str, Any]:
-        """Debugging snapshot: each tool's snapshot by name, the flag, the levels, what ``allow`` declared, the defined classes and the imports."""
-        allowed = {
-            owner.__qualname__ if owner.__module__ == "builtins"
-            else f"{owner.__module__}.{owner.__qualname__}": (
-                {"accept": sorted(access.accept)} if access.mode == "accept"
-                else {"reject": sorted(access.reject)} if access.mode == "reject"
-                else {"all": True}
-            )
-            for owner, access in self._user_access.items()
-        }
+    def _to_entry(self, ref: Callable[[Serializable], dict[str, str]]) -> dict[str, Any]:
+        """What rebuilds this sandbox: the flag and settings, a ref per tool in
+        registration order, the import statements in the order added and the
+        member-access declarations sorted by name. A loader replays the settings,
+        the imports, the member access, then the tools."""
+        declared = sorted((self._access_names[owner], access) for owner, access in self._access.items())
         return {
-            "tools": {name: tool.to_dict() for name, tool in self._tools.items()},
+            "type": type(self).__name__,
             "is_codeact": self._is_codeact,
             "builtin_level": self._builtin_level,
             "member_level": self._member_level,
-            "instance_level": self._instance_level,
-            "allowed": dict(sorted(allowed.items())),
+            "keep_instances": self._keep_instances,
+            "tools": [ref(tool) for tool in self._tools.values()],
+            "member_access": [
+                {"type": name, access.mode: sorted(access.accept if access.accept is not None else access.reject)}
+                for name, access in declared
+            ],
             "imports": [clause.statement for clause in self._imports],
-            "defined": {
-                name: f"{record.cls.__module__}.{record.cls.__qualname__}" for name, record in self._defined.items()
-            },
         }

@@ -294,25 +294,22 @@ yourself. A `Sandbox` holds the tools and the limits on what a script may do:
 `builtin_level` (`"none"` for tools only, `"standard"`, `"file"` which adds
 `open`) and `member_level` (`"none"`, `"read_only"`, `"read_mutate"`, the default)
 for the methods a script may call on built-in types, and
-`allow(type_, accept=[...])` / `allow(type_, reject=[...])` / `revoke(type_)`
-for the types a tool or an import hands back: an accept list names exactly what a
-script may use, a reject list allows every public name but those, and a type given
-neither allows every public name (names starting with an underscore never work). A
-built-in type takes an accept list only, which adds names to what `member_level` permits. `agent.sandbox` is the agent's own;
-give one `Sandbox` to several agents and they share its tools and settings.
+`set_member_access(name, accept=[...])` / `set_member_access(name, reject=[...])`
+for the attributes of one type, named as a script would write it: an imported class
+(`"date"`, `"datetime.date"`) or a built-in type (`"str"`). An accept list names
+exactly what a script may use, a reject list allows every public name but those, and
+calling it with neither removes the declaration (names starting with an underscore
+never work). A built-in type takes an accept list only, which adds names to what
+`member_level` permits. `agent.sandbox` is the agent's own; give one `Sandbox` to
+several agents and they share its tools and settings.
 `print(agent.sandbox.render())` shows exactly what the model is told about it.
 
-`allow` is for types the model already knows from training. For a class of your
-own that the model has never seen, register it with `define(MyClass)` on a sandbox
-(`Sandbox(...)`, or the agent's own `agent.sandbox`; either kind takes it): scripts
-build it by name, the model is shown its source exactly as you wrote it, and
-an instance of it, like an instance of a class the script wrote, is used
-freely through its public names (names starting with an underscore, dunders
-and names inherited from a base you did not define as well are not available;
-`undefine(name)` removes one). The sandbox runs none of the class's code and
-vets none of it: what a method does is your responsibility, as with a tool. A
-script cannot subclass an exception class at any level, and a class with its
-own metaclass (a pydantic model, say) can be defined but not subclassed.
+To give a script a class of your own, import it: `add_import("from shop.models import
+Order")` (the module must be importable on the host). The model is told that the name is
+imported, not shown the class's source, so describe how to use it in the agent's
+`instructions`. The sandbox runs none of the class's code and vets none of it: what a
+method does is your responsibility, as with a tool. A script cannot subclass an imported
+class or set attributes on it or its instances.
 
 A class a script writes may define `__init__`, the operator, comparison, conversion,
 container and context-manager methods, `__str__`, `__repr__`, `__hash__`, `__eq__` and
@@ -320,10 +317,11 @@ container and context-manager methods, `__str__`, `__repr__`, `__hash__`, `__eq_
 `__delattr__`, `__del__`, `__init_subclass__`, the copy and pickle methods, or `__slots__`
 (none has a use inside a run, or each would run script code where no time limit applies).
 The framework itself can call `__str__`, `__repr__`, `__hash__`, `__eq__` and `__getitem__`
-on an instance that survives the run; that cannot happen under `instance_level="forget"`, and
-under `remember` and `retain` the cost is yours. `super()` and `Base.__init__(self, ...)`
-work for script bases, defined bases and the builtin bases a script may subclass; `super()`
-reaches only names an ordinary read of that base would.
+on an instance that survives the run; that cannot happen under `keep_instances=False`, and
+under `keep_instances=True` the cost is yours. `super()` and `Base.__init__(self, ...)`
+work for script bases and the builtin bases a script may subclass; `super()` reaches only
+names an ordinary read of that base would. A script cannot subclass an exception class at
+any level.
 
 On either kind of sandbox, `add_import("import math\nfrom datetime import date, timedelta")`
 (or an `ImportClause`, or a list of either) gives a script those names without an import
@@ -342,13 +340,15 @@ imported). One clause is one import statement, whichever form it takes:
   register it. Relative and star imports are refused.
 
 A class an import brings in is trusted: a script may read the public names of the class
-and of its instances and subclass instances without an `allow` (so
-`from datetime import datetime, timedelta` needs nothing else). Nothing else is trusted
-by path: what an imported function returns of another type follows the normal rules, so
-open it with `allow(...)`. `allow` is independent of imports: for a type you declared
-with it, the `allow` entry decides alone (it can narrow an imported class), removing an
-import never touches it, and an `allow` never makes an import trusted. A bound name
-must be a legal script name and not a tool, a defined class or a builtin; registering a
+and of its instances and subclass instances with nothing else declared (so
+`from datetime import datetime, timedelta` is enough). Nothing else is trusted by path:
+what an imported function returns of another type follows the normal rules, so import that
+type too. `set_member_access` narrows an imported class. The nearest declaration along a
+class's bases decides alone: a subclass with its own declaration does not also get its
+base's names, and one without follows its closest declared base. `remove_import` keeps a
+declaration while another import still names the class; otherwise it drops it, after giving
+each imported subclass that was following it its own copy. A bound name
+must be a legal script name and not a tool or a builtin; registering a
 name an identical source already bound is skipped, and a different source under it
 raises. A batch is all or nothing. `remove_import(name)` drops that one bound name (a
 `from` clause keeps its other names). An import runs the module's own code with your
@@ -378,14 +378,14 @@ context: a mapping of variables (a statement sandbox reads each value's `readonl
 flag) or an iterable of names. A sandbox built without `is_codeact` vets the statement
 grammar instead: a script is a sequence of statements, each `name = expression`, one
 bare call, or a bare string; every other statement, a lambda, a comprehension, a
-conditional expression and a call through anything but a builtin, tool, defined class,
+conditional expression and a call through anything but a builtin, tool,
 imported name or attribute member is a problem. `run` checks the
 script again, so an unvetted script never runs. A failed run does not raise: it
 returns the namespace as it stood (whatever bound before the error) and the error
 in `attempt.error`. The returned namespace is a new dict: the context variables, every
 other name the script assigned (aliases and the script's own functions and classes
 included) and `__result__`. It leaves out the names the sandbox binds itself (its
-tools, defined classes and imports) and every dunder name but `__result__`. `run` shares
+tools and imports) and every dunder name but `__result__`. `run` shares
 the values you pass in, so a script that changes one in place changes your object; copy
 the context first if you need the original. After a clean run the script's own globals
 stay alive (a returned function still works); after a failure `run` clears them.
@@ -442,7 +442,7 @@ Neither agent needs tools to be useful: allowed Python builtins such as
 `examples/ToolAgent_Examples/`: `01_PlanActAgent.py` (delegation between
 planners, a story builder, builtin-only planning, repair rounds), `02_ReActAgent.py` (a build and review loop, incident
 response, math), `03_CodeActAgent.py` (a story script, orchestration with a
-rewrite, a defined class, imports, a retained class) and `04_cross_turn_chat.py` (a chat with any of the
+rewrite, a class of your own, imports) and `04_cross_turn_chat.py` (a chat with any of the
 three tool agents). Pick cases by name on the command line; shared pieces live
 in `examples/shared_helpers.py` and `examples/story_agents.py`. Plus
 `examples/MCP_Examples/` for MCP tools.
@@ -483,20 +483,19 @@ print(result.result)
 | `stdout_hint_limit` | 2000 | Characters of `print` output kept; `None` for all |
 | `trace_tool_calls` | `True` | Record each registered-tool call for `usage_report` (every tool agent has this setting; `False` gives `usage_report=None`) |
 
-Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). A subclass of a type you `allow` also gets that type's names. After a
+Conversation variables are available to the script by name, as copies (every agent works on copies of its context values, so a change to a readonly value is never saved; PlanAct, ReAct and CodeAct all save the final values of the writable variables they hold, in-place changes included; a value that is not data, such as an open file or an iterator, works during the run and is not saved. Copying the script's own objects at the end has no timeout: a class's own `__getattr__`, `__new__` or `__hash__` can run during it). After a
 successful run, the script's data variables are written back to the names in the agent's
 `context_map` (read-only ones excepted); a name outside it is scratch, even one the conversation holds. A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
-class of your own, register it with `agent.sandbox.define`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a defined class).
+class of your own, import it with `agent.sandbox.add_import`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a class of your own).
 
-`sandbox.instance_level` decides whether an instance of a class the script wrote may leave its run:
+`sandbox.keep_instances` decides whether an instance of a class the script wrote may leave its run:
 
 | Value | Meaning |
 | --- | --- |
-| `"forget"` (default) | None may: a run that ends with one in any variable (`__result__` included), or in a list, tuple, set or dict inside one, or in the attributes of an instance of a `define`d class, fails with a `ScriptContainmentError` and the model rewrites with plain data. The only value a statement sandbox (`is_codeact=False`) takes |
-| `"remember"` | Saved like any data. The class is not trusted later: a later script that uses the instance's attributes is refused |
-| `"retain"` | Saved, and its class (with the script classes it builds on) becomes a defined class, as if you had called `define`: later scripts use it by name, the model is shown the text of its top-level `class` statement, and `sandbox.undefine(name)` removes it. A class written inside a function or with `type()`, or whose name a tool or another defined class already has, fails the attempt with a message to rewrite. Classes already defined stay when you leave `retain` |
+| `False` (default) | None may: a run that ends with one in any variable (`__result__` included), or in a list, tuple, set or dict inside one, or in the attributes of an imported class's instance, fails with a `ScriptContainmentError` and the model rewrites with plain data. The only value a statement sandbox (`is_codeact=False`) takes |
+| `True` | Saved like any data. The class is not trusted later: a later script that uses the instance's attributes is refused |
 
-The check looks only through containers, a bound method's receiver, a builtin exception's arguments and a defined-class instance's own `__dict__`; it does not read `__slots__`, properties, a reference a tool keeps elsewhere. Under `remember` and `retain` a saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Whatever the level, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
+The check looks only through containers, a bound method's receiver, a builtin exception's arguments and an imported instance's own `__dict__`; it does not read `__slots__`, properties, a reference a tool keeps elsewhere. A saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Either way, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
 
 **Tool arguments are untrusted.** An instance of a script's class (or a `str` subclass) passes a tool's `str` annotation; a tool that needs a real `str` should check `type(x) is str`.
 
@@ -517,7 +516,7 @@ not treat it as a boundary against a hostile author.
 - Tool calls are not undone when a script fails, so a rewrite can repeat them.
 - A script calls tools synchronously, and `async_invoke` runs it in a worker
   thread: a tool holding a client bound to your event loop can fail there.
-- A saved instance (`instance_level` `"remember"` or `"retain"`) or a returned function keeps access to the tools of its run, also in another agent that
+- A saved instance (`keep_instances=True`) or a returned function keeps access to the tools of its run, also in another agent that
   receives it through context; those later calls are not counted in that agent's `usage_report`.
 - No family interrupts a tool call that is slow. `PlanActAgent` and `ReActAgent` run no loops of the
   model's own, so only a tool, or a constant the parser folds (`10**10**7`), can make them wait.

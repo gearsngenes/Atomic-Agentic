@@ -12,6 +12,8 @@ from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.sandbox import CODE_NODES, STATEMENT_NODES
 from atomic_agentic.utils.statement_vet import check_statement_script
 
+from ..sandbox_helpers import import_class
+
 
 def add(x: int, y: int) -> int:
     """Add."""
@@ -24,7 +26,7 @@ def greet(name: str, *, loud: bool = False) -> str:
 
 
 class Box:
-    """A defined class."""
+    """An imported class."""
 
     def __init__(self, size: int = 0) -> None:
         self.size = size
@@ -41,7 +43,7 @@ class Flag:
 
 def box(*, imports: str | None = None) -> Sandbox:
     sandbox = Sandbox([add, greet])
-    sandbox.define(Box)
+    import_class(sandbox, Box)
     if imports:
         sandbox.add_import(imports)
     return sandbox
@@ -120,12 +122,12 @@ class TestShapes:
         assert any("bare expression" in issue for issue in vet(script))
 
     def test_an_unregistered_import_is_an_issue_and_a_registered_one_is_dropped(self) -> None:
-        assert "import statements are not available" in vet("import math")[0]
+        assert "import statements are not available" in vet("import math", sandbox=Sandbox([add]))[0]
         sandbox = box(imports="import math\nfrom datetime import date")
 
         assert vet("import math\nfrom datetime import date\nx = math.sqrt(4)", sandbox=sandbox) == []
         issues = vet("import os\nx = 1", sandbox=sandbox)
-        assert len(issues) == 1 and "Already imported: date, math. Do not write imports." in issues[0]
+        assert len(issues) == 1 and "Already imported: Box, date, math. Do not write imports." in issues[0]
 
     def test_an_empty_script_or_only_registered_imports_is_the_no_code_issue(self) -> None:
         assert vet("")[0].startswith("no code found")
@@ -273,7 +275,7 @@ class TestNames:
         [
             ("add = 1", "a registered tool"),
             ("len = 1", "a builtin"),
-            ("Box = 1", "a defined class"),
+            ("Box = 1", "an imported name"),
             ("task_result_1 = 1", "a readonly variable"),
             ("task_result_12 = 1", "a readonly variable"),
             ("__builtins__ = 1", "reserved by the framework"),
@@ -323,7 +325,7 @@ class TestAttributes:
         assert vet("x = 'a'.__class__") == ["line 1: attribute '__class__' is not in the currently available sandbox, try a different strategy."]
         assert "attribute 'nope'" in vet("x = 'a'.nope")[0]
 
-    def test_a_defined_classs_attribute_names_join_the_preflight(self) -> None:
+    def test_a_imported_classs_attribute_names_join_the_preflight(self) -> None:
         assert vet("b = Box(1)\nx = b.size\ny = b.grow(2)") == []
         assert "attribute 'missing'" in vet("b = Box(1)\nx = b.missing")[0]
 

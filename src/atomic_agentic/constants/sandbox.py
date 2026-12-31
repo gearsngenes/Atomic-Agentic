@@ -98,11 +98,6 @@ def _levels(table: dict[type, MemberPair]) -> dict[str, MemberTable]:
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")
 MEMBER_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
 
-# What happens to an instance of a class a script wrote when its run ends:
-# "forget" (it may not leave: the attempt fails), "remember" (it is saved as
-# data), "retain" (also its class becomes a defined class, so later runs use it).
-INSTANCE_LEVELS: tuple[str, ...] = ("forget", "remember", "retain")
-
 NEVER_ALLOWED_BUILTINS: frozenset[str] = frozenset({
     "eval", "exec", "getattr", "setattr", "delattr", "vars", "globals", "locals", "__import__",
 })
@@ -139,7 +134,7 @@ method decorators and every ``Exception`` subclass; the ``OSError`` family joins
 ``"file"``, where file errors can happen."""
 
 UNSAFE_BUILTIN_MEMBERS: frozenset[str] = frozenset({"format", "format_map"})
-"""Builtin-type methods ``Sandbox.allow`` can never add: a format string reads attributes the
+"""Builtin-type methods ``Sandbox.set_member_access`` can never add: a format string reads attributes the
 attribute gate never sees (``"{0.__globals__}".format(f)``), so the tables leave them out."""
 
 STATEMENT_ATTRS: dict[str, MemberTable] = _levels(BUILTIN_TYPE_MEMBERS)
@@ -237,8 +232,8 @@ _OPERATOR_STEMS = ("add", "sub", "mul", "matmul", "truediv", "floordiv", "mod", 
 # Framework-reachable (`__new__`, `__hash__`, `__eq__`, `__repr__`, `__str__`, `__getitem__`):
 # allowed. The framework can call these on an instance that survives the run (the copy of a saved
 # value, a preview or log line, a dict or set lookup), outside the deadline. Under
-# instance_level="forget" no instance survives, so this cannot happen; under "remember" and
-# "retain" the cost is accepted and documented.
+# keep_instances=False no instance survives, so this cannot happen; with True the cost is
+# accepted and documented.
 #
 # Refused, with the reason: __del__ (runs when Python collects the object, past the deadline);
 # __init_subclass__ and __set_name__ (run implicitly inside class creation); __getattribute__
@@ -274,7 +269,6 @@ __all__ = [
     "BUILTIN_TYPE_MEMBERS",
     "BUILTIN_LEVELS",
     "MEMBER_LEVELS",
-    "INSTANCE_LEVELS",
     "UNSAFE_BUILTIN_MEMBERS",
     "NEVER_ALLOWED_BUILTINS",
     "STATEMENT_BUILTINS",

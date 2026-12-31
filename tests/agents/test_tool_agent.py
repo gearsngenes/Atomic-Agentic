@@ -29,6 +29,8 @@ from atomic_agentic.utils.rendering import frame_content, render_tools
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, fail_tool, make_stub_tool_agent, multiply, new_task
 
+from ..sandbox_helpers import import_class
+
 
 # --------------------------------------------------------------------------- #
 # Local helpers -- ToolAgent itself is abstract; `StubToolAgent` (conftest) is
@@ -746,7 +748,7 @@ class TestSystemMessageRendering:
 
         agent.sandbox.builtin_level = "file"
         agent.sandbox.member_level = "read_only"
-        agent.sandbox.allow(str, accept=["zfill"])
+        agent.sandbox.set_member_access("str", accept=["zfill"])
 
         after = agent._render_tools()
         assert after != before
@@ -1095,17 +1097,17 @@ DEC = "కై"
 
 
 class Gadget:
-    """A class a sandbox can define."""
+    """A class a sandbox can import."""
 
 
 class TestContextNameClashesWithTheSandbox:
     @pytest.mark.parametrize("name", ["Gadget", "math", "day"])
-    def test_a_defined_class_or_import_name_is_rejected(self, name: str) -> None:
+    def test_an_imported_name_is_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent(sandbox=[add], context_map={"prompt": name})
-        agent.sandbox.define(Gadget)
+        import_class(agent.sandbox, Gadget)
         agent.sandbox.add_import("import math\nfrom datetime import date as day")
 
-        with pytest.raises(ValueError, match=f"'{name}'.*a tool id, a defined class or an import"):
+        with pytest.raises(ValueError, match=f"'{name}'.*a tool id or an import"):
             new_task(agent)
 
 
@@ -1209,7 +1211,7 @@ class TestToolAgentToDict:
 
         d = agent.to_dict()
 
-        assert set(d["sandbox"]["tools"]) == {"add"}
+        assert d["sandbox"]["tools"] == [{"ref": "add"}] and set(d["sandbox"]["components"]) == {"add"}
 
     def test_to_dict_has_no_constants_key(self) -> None:
         assert "constants" not in make_stub_tool_agent().to_dict()
@@ -1283,7 +1285,7 @@ class TestSandboxArgument:
 
     def test_a_change_reaches_only_its_own_sandbox_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        first.sandbox.allow(str, accept=["zfill"])
+        first.sandbox.set_member_access("str", accept=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
         namespace, attempt = first.sandbox.run(source)

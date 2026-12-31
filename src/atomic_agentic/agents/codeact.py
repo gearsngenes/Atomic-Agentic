@@ -313,7 +313,7 @@ class CodeActAgent(ToolAgent):
     def _commit(self, task: CodeActTask, namespace: dict[str, Any]) -> None:
         """Write the script's data variables, leaving out ``__result__``;
         readonly ones are skipped by the write. The namespace ``Sandbox.run``
-        returned already lacks the sandbox's own names (tools, defined classes,
+        returned already lacks the sandbox's own names (tools,
         imports and dunders).
 
         Each value is copied (``copy.deepcopy``, one memo) before it is

@@ -5,8 +5,8 @@ non-CodeAct sandbox. Pure; nothing here executes the script.
 A statement script is a sequence of statements, each one ``name = expression``, one bare call, or
 a bare string (an inert note). Expressions hold calls, names, attributes, subscripts, constants,
 f-strings, displays, operators and comparisons; there is no function, class, loop, conditional,
-comprehension or lambda. Every call's callee must be a builtin, a registered tool, a defined
-class, an imported name or an attribute member, and every name read must exist before the line
+comprehension or lambda. Every call's callee must be a builtin, a registered tool,
+an imported name or an attribute member, and every name read must exist before the line
 that reads it. Like ``check_script`` this is early feedback, deliberately loose: the run-time
 gates stay the authority on types.
 """
@@ -74,15 +74,15 @@ def check_statement_script(
        readonly names.
     2. Parse and compile as ``check_script`` does (syntax errors alone); drop registered import
        statements; an empty body is the existing "no code found" issue.
-    3. ``known`` = builtins, ``tool_names``, defined classes, import-bound names, context names.
-       ``callable_names`` = builtins, tools, defined classes, and the import-bound names whose
+    3. ``known`` = builtins, ``tool_names``, import-bound names, context names.
+       ``callable_names`` = builtins, tools, and the import-bound names whose
        value is a class or callable (a module facade or a constant is not callable).
     4. Walk ``tree.body`` in order with ``bound`` (names the script has bound so far): a bare
        string is skipped; a bare call is checked as an expression; an assignment (one ``Name``
        target) has its value checked, then its target; any other statement is one issue.
     5. An expression is checked node by node: node types outside ``STATEMENT_NODES``, name
        reads, attribute names, call callees and a dry bind of the arguments of a call to a tool,
-       a defined class or an imported callable.
+       or an imported callable.
     6. Return ``(tree, [f"line {n}: {text}" for n, text in sorted(set(problems))])``.
     """
     try:
@@ -123,14 +123,14 @@ def _check(
     callable_imports = {
         name: value for name, value in imported.items() if _importable_kind(value) in ("class", "callable")
     }
-    known = set(sandbox.builtins) | tools | set(sandbox.defined) | set(imported) | context_names
-    callable_names = set(sandbox.builtins) | tools | set(sandbox.defined) | set(callable_imports)
-    known_attrs = sandbox.attr_names.union(*(record.attrs for record in sandbox.defined.values()))
+    known = set(sandbox.builtins) | tools | set(imported) | context_names
+    callable_names = set(sandbox.builtins) | tools | set(callable_imports)
+    known_attrs = sandbox.attr_names
     problems: set[tuple[int, str]] = set()
     bound: set[str] = set()
 
     def signature_problem(call: ast.Call, name: str) -> str | None:
-        """What is wrong with ``call``'s arguments against the signature of the tool, class or import it names."""
+        """What is wrong with ``call``'s arguments against the signature of the tool or import it names."""
         if any(isinstance(arg, ast.Starred) for arg in call.args) or any(kw.arg is None for kw in call.keywords):
             return None
         args = [object()] * len(call.args)
@@ -139,8 +139,7 @@ def _check(
             if name in tools:
                 sandbox[name]._args_kwargs_to_dict(*args, **kwargs)
             else:
-                target = sandbox.defined[name].cls if name in sandbox.defined else callable_imports[name]
-                inspect.signature(target).bind_partial(*args, **kwargs)  # a missing argument is not a problem here
+                inspect.signature(callable_imports[name]).bind_partial(*args, **kwargs)  # a missing argument is not a problem here
         except TypeError as e:
             return f"calls {name!r} with arguments that do not fit its signature: {e}."
         except ValueError:  # no readable signature
@@ -180,12 +179,12 @@ def _check(
                             problems.add((where, text))
                     elif name in known or name in bound:
                         problems.add((where, (
-                            f"calls {name!r}, which is not a builtin, registered tool, defined class or imported "
+                            f"calls {name!r}, which is not a builtin, registered tool or imported "
                             "name (a name bound to one cannot be called)."
                         )))
                 elif not isinstance(func, ast.Attribute):
                     problems.add((where, (
-                        "calls a value that is not a builtin, registered tool, defined class, imported name "
+                        "calls a value that is not a builtin, registered tool, imported name "
                         "or attribute member (a call through another call or a subscript cannot be vetted)."
                     )))
             stack.extend(ast.iter_child_nodes(node))

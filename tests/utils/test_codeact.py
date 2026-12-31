@@ -29,6 +29,8 @@ from atomic_agentic.utils.codeact import (
 )
 from atomic_agentic.utils.codeact_runtime import build_namespace, execute_script
 
+from ..sandbox_helpers import import_class
+
 
 class _BadStr(Exception):
     def __str__(self) -> str:
@@ -157,13 +159,13 @@ class Stock:
         self.count += n
 
 
-class TestDefinedClassHelpers:
+class TestImportedClassNames:
     def box(self) -> Sandbox:
         box = Sandbox(is_codeact=True)
-        box.define(Stock)
+        import_class(box, Stock)
         return box
 
-    def test_defined_names_and_attributes_are_known(self) -> None:
+    def test_imported_names_and_attributes_are_known(self) -> None:
         _, issues = check_script(
             "s = Stock(1)\ns.restock(2)\nx = (s.count, s.note, s.label)",
             self.box(), tool_names=(), context_names=(),
@@ -171,7 +173,7 @@ class TestDefinedClassHelpers:
 
         assert issues == []
 
-    def test_an_attribute_no_defined_class_has_is_still_refused(self) -> None:
+    def test_an_attribute_no_imported_class_has_is_still_refused(self) -> None:
         _, issues = check_script("x = Stock(1).nope", self.box(), tool_names=(), context_names=())
 
         assert issues == ["line 1: attribute 'nope' is not in the currently available sandbox, try a different strategy."]
@@ -295,7 +297,7 @@ class TestVetAccepts:
 class TestModuleScopeBinds:
     def check(self, source: str) -> list[str]:
         box = Sandbox(is_codeact=True)
-        box.define(Stock)
+        import_class(box, Stock)
         box.add_import("import math")
         return check_script(source, box, tool_names=["add"], context_names=())[1]
 
@@ -304,7 +306,7 @@ class TestModuleScopeBinds:
         [
             ("len = 1", "len", "a builtin"),
             ("add = 1", "add", "a registered tool"),
-            ("Stock = 1", "Stock", "a defined class"),
+            ("Stock = 1", "Stock", "an imported name"),
             ("math = 1", "math", "an imported name"),
             ("def add():\n    pass", "add", "a registered tool"),
             ("async def len():\n    pass", "len", "a builtin"),
@@ -545,6 +547,10 @@ class TestRegisteredImport:
         assert not self._registered(text, "import math")
 
 
+class _Defined:
+    """A class the sandbox imports."""
+
+
 class TestToolNameAndContextChecks:
     def test_registrable_name_passes(self) -> None:
         check_script_tool_name("add")
@@ -563,16 +569,13 @@ class TestToolNameAndContextChecks:
     def test_other_names_pass(self, name: str) -> None:
         check_script_tool_name(name)
 
-    def test_context_clashes_name_tool_ids_defined_classes_and_imports(self) -> None:
+    def test_context_clashes_name_tool_ids_imported_classes_and_imports(self) -> None:
         def add(x: int, y: int) -> int:
             """Adds."""
             return x + y
 
-        class _Defined:
-            """A class the sandbox defines."""
-
         box = Sandbox([add], is_codeact=True)
-        box.define(_Defined)
+        import_class(box, _Defined)
         box.add_import("import math\nfrom datetime import date as day")
 
         assert script_context_clashes(["class", "add", "_Defined", "math", "day", "date", "ok"], box) == [

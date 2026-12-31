@@ -505,7 +505,7 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context`` as ``readonly`` entries, so
            ``record`` never writes them back. The RUNTIME CONTEXT block does not
            list them (``_render_task_block``); the history labels them.
-        3. RULE: no context name is also a tool id, a defined class or an
+        3. RULE: no context name is also a tool id or an
            import-bound name of the sandbox, and none is a framework name or a Python builtin. Either raises
            ``ValueError`` before any model call.
         """
@@ -523,7 +523,7 @@ class ToolAgent(Agent, ABC):
         if clashes:
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {clashes!r} are also a tool id, a defined class or an import in the sandbox. "
+                f"unusable in a script: {clashes!r} are also a tool id or an import in the sandbox. "
                 "Rename or forget the variable, or give the tool another name where it is "
                 "built (its constructor, its hub's name, or Tool(t.function, name=...))."
             )

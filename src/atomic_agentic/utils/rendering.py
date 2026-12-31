@@ -13,7 +13,6 @@ from ..constants.prompts import (
     CONTEXT_PREAMBLE,
     SANDBOX_BUILTIN_EXTRA,
     SANDBOX_BUILTINS,
-    SANDBOX_DEFINED_CLASSES,
     SANDBOX_EXCEPTION_ARGS,
     SANDBOX_EXCEPTIONS,
     SANDBOX_FILE_OBJECTS,
@@ -243,7 +242,7 @@ def render_tools(tools: Iterable[AtomicInvokable]) -> str:
 
 def _builtin_type_rows(level_table: Mapping[type, frozenset[str]]) -> list[tuple[str, type, frozenset[str]]]:
     """The rows of the builtin-type section: ``(label, first type, names)`` from the level table
-    (``allow`` additions are listed apart), never an exception class or ``property``; types with
+    (declared additions are listed apart), never an exception class or ``property``; types with
     equal names share a row."""
     groups: list[tuple[list[type], frozenset[str]]] = []
     for owner, names in level_table.items():
@@ -289,10 +288,11 @@ def _render_imports(sandbox: Sandbox) -> str:
 
 def render_sandbox(
     sandbox: Sandbox, *, level_table: Mapping[type, frozenset[str]], user_access: Mapping[type, TypeAccess],
+    access_names: Mapping[type, str],
 ) -> str:
     """
     The body of the ``PYTHON SANDBOX`` frame for ``sandbox``; ``Sandbox.render`` calls it with
-    its member-level table (no ``allow`` additions) and its ``allow`` declarations.
+    its member-level table (no declared additions), its member-access declarations and their names.
 
     1. The opening preamble (CodeAct's or the statement family's, by the sandbox's flag).
     2. ``# BUILTINS``: the functions and types, then the exception classes on their own
@@ -301,12 +301,11 @@ def render_sandbox(
     4. ``# IMPORTS``, only when ``add_import`` added something: the import statements.
     5. ``# BUILTIN-TYPE METHODS``: one ``names`` line per builtin type (types with equal names
        share a block); no exception or ``property`` rows; ``SANDBOX_NO_TYPES`` when the
-       member level is ``none``. Names ``allow`` added to a builtin type follow, one line each.
-    6. ``# USER-DEFINED TYPES``, only when ``allow`` declared a custom type: one ``names`` line
-       each (the declared accept list, or the type's public names).
-    7. ``# DEFINED CLASSES``, only when ``define`` added something: each class's
-       source (or stub), in name order.
-    8. The parts joined by a blank line. Pure text; the caller frames it.
+       member level is ``none``. Names declared on a builtin type follow, one line each.
+    6. ``# USER-DEFINED TYPES``, only when a custom type is declared: one ``names`` line
+       each (the declared accept list, or the type's public names less the reject list),
+       headed by the declared name.
+    7. The parts joined by a blank line. Pure text; the caller frames it.
     """
     preamble = CODEACT_SANDBOX_PREAMBLE if sandbox.is_codeact else SANDBOX_PREAMBLE
 
@@ -349,14 +348,10 @@ def render_sandbox(
         parts.append(SANDBOX_IMPORTS.format(lines=_render_imports(sandbox)))
     parts.append(types_part)
     user_blocks = [
-        f"{owner.__qualname__}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, access.known))
+        f"{access_names[owner]}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, access.known))
         for owner, access in user_access.items()
         if owner.__module__ != "builtins"
     ]
     if user_blocks:
         parts.append(SANDBOX_USER_TYPES.format(blocks="\n".join(user_blocks)))
-    if sandbox.defined:
-        parts.append(SANDBOX_DEFINED_CLASSES.format(
-            blocks="\n\n".join(record.source for record in sandbox.defined.values()),
-        ))
     return "\n\n".join(parts)

@@ -100,19 +100,17 @@ class TestTypeAccess:
 
         assert "a" in access and "b" not in access and access.mode == "accept"
 
-    def test_a_reject_list_and_no_list_allow_every_public_name_but_the_rejected(self) -> None:
+    def test_a_reject_list_allows_every_public_name_but_the_rejected(self) -> None:
         reject = TypeAccess(reject=frozenset({"a"}))
-        every = TypeAccess()
 
         assert "b" in reject and "a" not in reject and reject.mode == "reject"
-        assert "a" in every and every.mode == "all"
 
-    @pytest.mark.parametrize("access", [TypeAccess(), TypeAccess(reject=frozenset()), TypeAccess(accept=frozenset({"_x"}))])
+    @pytest.mark.parametrize("access", [TypeAccess(reject=frozenset()), TypeAccess(accept=frozenset({"_x"}))])
     def test_an_underscore_name_is_never_allowed(self, access: TypeAccess) -> None:
         assert "_x" not in access and "__class__" not in access
 
     def test_a_non_string_is_not_contained(self) -> None:
-        assert 3 not in TypeAccess()
+        assert 3 not in TypeAccess(reject=frozenset())
 
     def test_both_lists_or_a_bad_type_raises(self) -> None:
         with pytest.raises(ValueError, match="not both"):
@@ -120,4 +118,6 @@ class TestTypeAccess:
         with pytest.raises(TypeError):
             TypeAccess(accept=["a"])  # type: ignore[arg-type]
         with pytest.raises(TypeError):
-            TypeAccess(known={"a"})  # type: ignore[arg-type]
+            TypeAccess(reject=frozenset(), known={"a"})  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="give an accept list"):
+            TypeAccess()

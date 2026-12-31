@@ -108,8 +108,8 @@ SANDBOX_USER_TYPES = (
     "# USER-DEFINED TYPES\n"
     "Types specific to this task, such as what a tool returns, and what you can "
     "use on a value of each. Methods are written `name()`; attributes are read "
-    "without calling (`loan.due_day`). A subclass of a listed type also gets "
-    "that type's names.\n{blocks}"
+    "without calling (`loan.due_day`). A subclass of a listed type that "
+    "is not listed itself has the same names.\n{blocks}"
 )
 """USER-DEFINED TYPES section (only when the sandbox has any)."""
 
@@ -125,14 +125,6 @@ SANDBOX_IMPORTS = (
     "{lines}"
 )
 """IMPORTS section (only when the sandbox has any); ``{lines}`` is the import statements."""
-
-SANDBOX_DEFINED_CLASSES = (
-    "# DEFINED CLASSES\n"
-    "These classes are ready to use by name: build them and use their public methods and "
-    "attributes as in ordinary Python. Names that start with an underscore are not available.\n\n"
-    "{blocks}"
-)
-"""DEFINED CLASSES section (only when ``define`` added something); ``{blocks}`` is each class's source or stub."""
 
 SANDBOX_FILE_OBJECTS = "file objects (from open)"
 """Label of the file-object block in BUILTIN-TYPE METHODS."""
@@ -762,7 +754,6 @@ __all__ = [
     "SANDBOX_NAMES_LINE",
     "SANDBOX_BUILTIN_EXTRA",
     "SANDBOX_IMPORTS",
-    "SANDBOX_DEFINED_CLASSES",
     "SANDBOX_FILE_OBJECTS",
     "SANDBOX_REFUSAL",
     "EMPTY_MESSAGE",

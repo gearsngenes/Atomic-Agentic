@@ -31,6 +31,8 @@ from atomic_agentic.utils.rendering import (
     stringify_value,
 )
 
+from ..sandbox_helpers import declare
+
 def render_sandbox(box: Sandbox) -> str:
     return box.render()
 
@@ -481,7 +483,7 @@ class TestRenderSandbox:
 
     def test_each_section_opens_with_a_preamble_line(self) -> None:
         box = Sandbox([_tool()])
-        box.allow(_Loan, accept=["book"])
+        declare(box, _Loan, accept=["book"])
         body = render_sandbox(box)
 
         assert "builtin functions and types you can call" in _section(body, "# BUILTINS", "# TOOLS")
@@ -542,24 +544,20 @@ class TestRenderSandbox:
 
     def test_your_own_type_lists_its_names_methods_with_brackets(self) -> None:
         box = Sandbox()
-        box.allow(_Loan, accept=["due_day", "book", "days_late", "renew"])
+        declare(box, _Loan, accept=["due_day", "book", "days_late", "renew"])
         user = _section(render_sandbox(box), "# USER-DEFINED TYPES", None)
 
         assert user.splitlines()[-2:] == ["_Loan", "  names: book, days_late(), due_day, renew()"]
 
-    def test_a_type_with_no_list_shows_its_public_names_and_a_reject_list_leaves_one_out(self) -> None:
+    def test_a_reject_list_leaves_one_name_out(self) -> None:
         box = Sandbox()
-        box.allow(_Loan)
-        names = _section(render_sandbox(box), "# USER-DEFINED TYPES", None).splitlines()[-1]
-        assert "days_late()" in names and "renew()" in names
-
-        box.allow(_Loan, reject=["renew"])
+        declare(box, _Loan, reject=["renew"])
         names = _section(render_sandbox(box), "# USER-DEFINED TYPES", None).splitlines()[-1]
         assert "days_late()" in names and "renew()" not in names
 
     def test_names_added_to_a_builtin_type_follow_the_builtin_blocks(self) -> None:
         box = Sandbox(member_level="none")
-        box.allow(str, accept=["zfill"])
+        declare(box, str, accept=["zfill"])
         body = render_sandbox(box)
 
         assert "Also allowed on str: zfill()" in _section(body, "# BUILTIN-TYPE METHODS", None)
@@ -567,7 +565,7 @@ class TestRenderSandbox:
 
     def test_your_own_types_apply_with_no_builtin_attributes(self) -> None:
         box = Sandbox(member_level="none")
-        box.allow(_Loan, accept=["days_late"])
+        declare(box, _Loan, accept=["days_late"])
         body = render_sandbox(box)
 
         assert SANDBOX_NO_TYPES in body and "days_late()" in body

@@ -5,7 +5,7 @@ class ScriptTimeoutError(BaseException):
 
 class ScriptContainmentError(RuntimeError):
     """A CodeAct script ended holding an instance of a class it wrote, where the
-    sandbox's ``instance_level`` does not let one leave the run. An ordinary
+    sandbox does not keep instances (``keep_instances=False``). An ordinary
     ``Exception``: it is the failed attempt's error, so the model sees the
     message and rewrites."""
 

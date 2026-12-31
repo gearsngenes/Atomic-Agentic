@@ -879,7 +879,7 @@ class TestPlanActVetProfile:
         source = "z = 'ab'.zfill(5)"
 
         assert agent._vet(source, new_task(agent))[1] is not None
-        agent.sandbox.allow(str, accept=["zfill"])
+        agent.sandbox.set_member_access("str", accept=["zfill"])
 
         assert agent._vet(source, new_task(agent))[1] is None
         assert other._vet(source, new_task(other))[1] is not None

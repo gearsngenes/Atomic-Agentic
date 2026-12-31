@@ -24,6 +24,8 @@ from atomic_agentic.models.agents.script_models import ScriptAttempt
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolStatementAgent, add, fail_tool, make_stub_tool_statement_agent, new_task
 
+from ..sandbox_helpers import import_class
+
 _HOOKS = ("think", "async_think", "act", "async_act", "_render_directive")
 
 
@@ -232,7 +234,7 @@ class TestSeedTask:
     def test_the_clash_message_names_the_clashing_tool_id(self) -> None:
         agent = make_stub_tool_statement_agent(sandbox=[add], context_map={"prompt": "add"})
 
-        with pytest.raises(ValueError, match=r"\['add'\] are also a tool id, a defined class or an import"):
+        with pytest.raises(ValueError, match=r"\['add'\] are also a tool id or an import"):
             new_task(agent)
 
     @pytest.mark.parametrize(
@@ -266,7 +268,7 @@ class TestCommit:
     @staticmethod
     def _agent() -> StubToolStatementAgent:
         agent = make_stub_tool_statement_agent(sandbox=[add])
-        agent.sandbox.define(Point)
+        import_class(agent.sandbox, Point)
         agent.sandbox.add_import("import math")
         return agent
 
