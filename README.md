@@ -752,6 +752,41 @@ print(out.result, out.route, out.branch)  # 7 is odd odd parity_route_1
 
 ------------------------------------------------------------------------
 
+## Saving and Rebuilding
+
+`to_config()` returns the settings that describe an engine, prompt, tool, hub,
+agent, composite or sandbox, as plain JSON. `build_from` turns them back into
+an object.
+
+```python
+import json
+from pathlib import Path
+
+from atomic_agentic.factories import build_from
+
+Path("agent.json").write_text(json.dumps(agent.to_config()))
+
+# later, in another process
+config = json.loads(Path("agent.json").read_text())
+agent = build_from(config, supply={
+    "OpenAIEngine": {"client": client},  # settings for one component
+    "shout": {"function": shout},        # a function with no import path
+})
+```
+
+A component's `needs` entry names what its config leaves out, such as keys and
+headers. `supply` is keyed by component name; each value is a dict of those
+settings, or a ready object used instead of building one. Only an engine's
+`client` may be left out, in which case the engine creates its own. Every
+problem is reported together, before anything is built.
+
+Conversations, records and attachments are not part of a config, and only
+AA's own classes are built (supply an object for your own). **Load only
+configs you trust:** building imports the modules they name. A hub's
+`location` and `args` are written as given, including any token in them.
+
+------------------------------------------------------------------------
+
 ## Naming Rules
 
 Tool names, parameter names, context variables, graph nodes and conversation
@@ -831,6 +866,7 @@ Atomic-Agentic/
 |       |-- composites/
 |       |-- constants/
 |       |-- exceptions/
+|       |-- factories/
 |       |-- invokables/
 |       |-- llm/
 |       |-- mcp/
@@ -861,6 +897,7 @@ dependency hierarchy — no back-edges:
 | Functions | `utils/` | Pure functions: async bridging, parameter ops, MCP and agent helpers |
 | Contract | `invokables/` | Shared invocation contract (`AtomicInvokable`), `Tool` and `PromptTemplate` |
 | Domain | `agents/`, `composites/`, `llm/`, `mcp/`, `a2a/` | Behavior implementations |
+| Factories | `factories/` | `build_from`, above everything it builds |
 
 ------------------------------------------------------------------------
 
