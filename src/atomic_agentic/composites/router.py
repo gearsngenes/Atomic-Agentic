@@ -8,6 +8,8 @@ from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
 from ..models.results import RouterResult
 from ..adapters import to_tool
+from ..utils.core import is_json_value
+from ..utils.serialization import write_parameters
 from .graph import Graph
 
 __all__ = ["Router"]
@@ -178,16 +180,18 @@ class Router(AtomicInvokable):
             "branch": self._branch_names[chosen],
         }
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize the router with its selector and routes in dict order."""
-        data = super().to_dict()
-        data.update(
-            {
-                "selector": self._selector.to_dict(),
-                "routes": [
-                    {"key": key, "invokable": invokable.to_dict()}
-                    for key, invokable in self._routes.items()
-                ],
-            }
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base entry plus ``selector`` (a ref), ``routes`` as ``[key, ref]`` in dict
+        order (``ValueError`` for a key that is not JSON) and ``parameters`` (``None``
+        when they are the selector's)."""
+        d = super()._to_entry(ref)
+        d["selector"] = ref(self._selector)
+        for key in self._routes:
+            if not is_json_value(key):
+                raise ValueError(f"{self.full_name}: the route key {key!r} cannot be written as JSON.")
+        d["routes"] = [[key, ref(branch)] for key, branch in self._routes.items()]
+        d["parameters"] = (
+            None if self.parameters == self._selector.parameters
+            else write_parameters(self.parameters, label=self.full_name)
         )
-        return data
+        return d

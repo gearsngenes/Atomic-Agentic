@@ -39,8 +39,8 @@ from ..constants.prompts import (
     SUMMARY_FRAME_NAME,
     SUMMARY_REQUEST,
 )
-from ..utils.binding import Binding, normalize_binding, slice_response
-from ..utils.core import best_effort_copy, find_non_data, is_json_value, is_reserved_name, normalize_name_key, validate_name
+from ..utils.binding import Binding, normalize_binding, slice_response, write_binding
+from ..utils.core import best_effort_copy, find_non_data, is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
     insert_by_category,
     build_parameter_reports,
@@ -1407,19 +1407,11 @@ class Agent(AtomicInvokable, ABC):
         )
 
         # 2. Bindings.
-        d["context_map"] = self._write_binding(self.context_map)
-        binding = self.response_to_post
-        d["response_to_post"] = binding if isinstance(binding, str) else self._write_binding(binding)
+        d["context_map"] = write_binding(self.context_map, label=self.full_name)
+        d["response_to_post"] = write_binding(self.response_to_post, label=self.full_name)
 
         # 3. Record settings.
         d["record_enabled"] = self.record_enabled
         d["records_window"] = self.records_window
         d["read_summaries"] = self.read_summaries
         return d
-
-    def _write_binding(self, binding: Mapping[Any, str]) -> list[list[Any]]:
-        """``binding`` as ``[source, destination]`` pairs; a source that is not JSON raises ``ValueError``."""
-        for source in binding:
-            if not is_json_value(source):
-                raise ValueError(f"{self.full_name}: the binding source {source!r} cannot be written as JSON.")
-        return [[source, destination] for source, destination in binding.items()]

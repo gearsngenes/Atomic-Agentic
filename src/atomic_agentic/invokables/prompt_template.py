@@ -7,7 +7,8 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..models.parameters import Param
-from ..utils.core import is_json_value, normalize_name_key
+from ..utils.core import normalize_name_key
+from ..utils.serialization import write_parameters
 from ..utils.parameters import _normalize_prompt_template
 from .atomic_invokable import AtomicInvokable
 
@@ -141,11 +142,5 @@ class PromptTemplate(AtomicInvokable):
         """
         d = super()._to_entry(ref)
         d["template"] = self._template
-        for spec in self.parameters:
-            if spec.has_default and not is_json_value(spec.default):
-                raise ValueError(
-                    f"{self.full_name}: the default of parameter {spec.name!r} "
-                    "cannot be written as JSON."
-                )
-        d["parameters"] = [spec.to_dict() for spec in self.parameters]
+        d["parameters"] = write_parameters(self.parameters, label=self.full_name)
         return d

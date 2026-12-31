@@ -519,10 +519,10 @@ class TestSerialization:
             collision_handling_order=["b"],
         )
         data = graph.to_dict()
-        assert data["state_maps"] == {"a": {"a": "x"}}
-        assert set(data["nodes"]) == {"a", "b"}
+        assert data["state_maps"] == {"a": [["a", "x"]]}
+        assert set(data["nodes"]) == {"a", "b"} and data["nodes"]["a"]["ref"] in data["components"]
         assert data["edges"][0] == ["a", "b"]
-        assert data["edges"][1][0] == "a" and isinstance(data["edges"][1][1], dict)
+        assert data["edges"][1][0] == "a" and data["edges"][1][1]["ref"] in data["components"]
         assert data["start"] == ["a"]
         assert data["returns"] == ["x"]
         assert data["max_traversal_depth"] == 9

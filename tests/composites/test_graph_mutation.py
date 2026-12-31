@@ -494,6 +494,14 @@ class TestInvariants:
         graph.set_returns(None)
         assert (graph.name, list(graph.parameters), graph.return_type) == before
 
+    def test_a_graph_that_holds_itself_dumps(self) -> None:
+        graph = abc_graph()
+        graph.add_nodes({"me": graph})
+
+        data = graph.to_dict()
+
+        assert data["nodes"]["me"] == {"ref": graph.name} and data["parameters"] is None
+
     def test_to_dict_reflects_current_state(self) -> None:
         graph = abc_graph()
         graph.add_nodes({"x": abc})

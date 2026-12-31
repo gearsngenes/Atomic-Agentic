@@ -3,10 +3,23 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
 
-__all__ = ["Serializable"]
+from .core import is_json_value
+
+if TYPE_CHECKING:
+    from ..models.parameters import Param
+
+__all__ = ["Serializable", "write_parameters"]
+
+
+def write_parameters(parameters: Iterable[Param], *, label: str) -> list[dict[str, Any]]:
+    """Each ``Param.to_dict()``; a default that is not JSON raises ``ValueError``."""
+    for spec in parameters:
+        if spec.has_default and not is_json_value(spec.default):
+            raise ValueError(f"{label}: the default of parameter {spec.name!r} cannot be written as JSON.")
+    return [spec.to_dict() for spec in parameters]
 
 
 class Serializable(ABC):
