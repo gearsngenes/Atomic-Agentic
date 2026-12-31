@@ -120,8 +120,12 @@ class TestInvokables:
 
 
 class TestEngines:
-    @pytest.mark.parametrize("cls", [OpenAIEngine, MistralEngine, AnthropicEngine, GeminiEngine])
-    def test_a_client_engine_with_a_supplied_client(self, cls: type) -> None:
+    """A provider engine needs its SDK installed, so each case skips without it."""
+
+    @pytest.mark.parametrize("cls, sdk", [(OpenAIEngine, "openai"), (MistralEngine, "mistralai"),
+                                          (AnthropicEngine, "anthropic"), (GeminiEngine, "google.genai")])
+    def test_a_client_engine_with_a_supplied_client(self, cls: type, sdk: str) -> None:
+        pytest.importorskip(sdk)
         client = SimpleNamespace()
         original = cls("some-model", client=client)
         if "strict" in original.to_config():
@@ -133,6 +137,7 @@ class TestEngines:
         assert rebuilt._client is client
 
     def test_the_client_may_be_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytest.importorskip("openai")
         monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
         config = OpenAIEngine("some-model", client=SimpleNamespace()).to_config()
 
@@ -141,6 +146,7 @@ class TestEngines:
         assert rebuilt.to_config() == config and rebuilt._client.api_key == "not-a-real-key"
 
     def test_litellm_takes_its_withheld_settings(self) -> None:
+        pytest.importorskip("litellm")
         original = LiteLLMEngine("openai/x", api_key="secret", timeout=3)
         original.update_runtime_parameters(temperature=0)
 
