@@ -508,7 +508,7 @@ class TestResultAndModes:
 
 
 class TestSerialization:
-    def test_to_dict(self) -> None:
+    def test_to_config(self) -> None:
         graph = build(
             {"a": abc, "b": echo},
             [("a", "b"), ("a", router_returning(None))],
@@ -518,7 +518,7 @@ class TestSerialization:
             max_traversal_depth=9,
             collision_handling_order=["b"],
         )
-        data = graph.to_dict()
+        data = graph.to_config()
         assert data["state_maps"] == {"a": [["a", "x"]]}
         assert set(data["nodes"]) == {"a", "b"} and data["nodes"]["a"]["ref"] in data["components"]
         assert data["edges"][0] == ["a", "b"]

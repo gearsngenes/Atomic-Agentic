@@ -182,8 +182,8 @@ class TestConstruction:
         assert make_agent(response_schema=schema).get_conversation().render_mode == "j"
         assert make_agent().get_conversation().render_mode == "s"
 
-    def test_to_dict_includes_the_thinking_knobs(self) -> None:
-        d = make_agent(thinking_rounds=3, stop_early=True).to_dict()
+    def test_to_config_includes_the_thinking_knobs(self) -> None:
+        d = make_agent(thinking_rounds=3, stop_early=True).to_config()
 
         assert d["components"][d["thinking_instructions"]["ref"]]["template"] == THINK
         assert d["thinking_rounds"] == 3
@@ -454,10 +454,10 @@ class TestSystemMessage:
         with pytest.raises(ValueError):
             make_agent(instructions="")
 
-    def test_to_dict_shows_only_the_authors_instructions(self) -> None:
+    def test_to_config_shows_only_the_authors_instructions(self) -> None:
         agent = make_agent(stop_early=True, thinking_rounds=2)
 
-        data = agent.to_dict()
+        data = agent.to_config()
         assert data["components"][data["thinking_instructions"]["ref"]]["template"] == THINK
 
     def test_thinker_does_not_see_the_main_instructions(self) -> None:

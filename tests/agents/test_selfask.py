@@ -151,8 +151,8 @@ class TestConstruction:
         assert agent._final_output == SELF_ASK_FINAL_SCHEMA_TEMPLATE
         assert agent._final_output is not SELF_ASK_FINAL_SCHEMA_TEMPLATE
 
-    def test_to_dict_carries_the_slots_and_knobs(self) -> None:
-        data = make_selfask_agent(thinking_rounds=4, stop_early=True).to_dict()
+    def test_to_config_carries_the_slots_and_knobs(self) -> None:
+        data = make_selfask_agent(thinking_rounds=4, stop_early=True).to_config()
 
         assert data["opening_question"] == {"ref": "tests_opening_question"}
         assert data["thinking_instructions"] == {"ref": "tests_thinking_instructions"}

@@ -153,12 +153,6 @@ class FakeMCPClientHub(MCPClientHub):
         self.calls.append((remote_name, dict(inputs)))
         return self.result
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "transport_mode": self.transport_mode,
-            "location": self.location,
-        }
-
 
 def a2a_sdk_skill_metadata(
     *,

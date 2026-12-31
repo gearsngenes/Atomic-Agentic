@@ -141,7 +141,7 @@ class TestOpenAIEngine:
         engine = _make_engine(monkeypatch, name="my_engine", description="mine")
 
         assert engine.name == "my_engine"
-        assert engine.to_dict()["description"] == "mine"
+        assert engine.to_config()["description"] == "mine"
 
     def test_client_with_client_kwargs_raises(
         self, monkeypatch: pytest.MonkeyPatch
@@ -352,7 +352,7 @@ class TestOpenAIEngine:
         assert text["format"]["schema"] == schema
         assert engine.runtime_parameters["text"] == {"verbosity": "low"}
 
-    def test_openai_to_dict_includes_non_secret_config(
+    def test_openai_to_config_includes_non_secret_config(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -362,7 +362,7 @@ class TestOpenAIEngine:
         engine = OpenAIEngine(model="gpt-4o-mini", api_key="secret")
         engine.update_runtime_parameters(temperature=0.33)
 
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "OpenAIEngine"
         assert data["model"] == "gpt-4o-mini"
@@ -879,7 +879,7 @@ class TestOpenAIRecipe:
         engine = OpenAIEngine("qwen", name="local", base_url="http://localhost:8000/v1", api_key="a")
         engine.strict = False
         engine.update_runtime_parameters(temperature=0.2)
-        data = engine.to_dict()
+        data = engine.to_config()
         skip = ("type", "needs", "runtime_parameters", "strict")
 
         rebuilt = OpenAIEngine(
@@ -890,4 +890,4 @@ class TestOpenAIRecipe:
         rebuilt.strict = data["strict"]
         rebuilt.update_runtime_parameters(**data["runtime_parameters"])
 
-        assert rebuilt.to_dict() == data
+        assert rebuilt.to_config() == data

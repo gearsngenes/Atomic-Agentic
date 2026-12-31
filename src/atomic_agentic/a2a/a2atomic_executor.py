@@ -270,13 +270,3 @@ class A2AtomicExecutor(AgentExecutor):
         """
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
         await updater.cancel()
-
-    # ------------------------------------------------------------------ #
-    # Serialization
-    # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "type": type(self).__name__,
-            "invokable_names": list(self._invokables.keys()),
-            "invokable_count": len(self._invokables),
-        }

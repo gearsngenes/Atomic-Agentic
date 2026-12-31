@@ -408,7 +408,7 @@ class TestGeminiEngine:
         with pytest.raises(Exception, match="not_a_real_field"):
             engine._build_provider_payload([{"role": "user", "content": "Hi"}])
 
-    def test_gemini_to_dict_includes_non_secret_config(
+    def test_gemini_to_config_includes_non_secret_config(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(gemini_module, "genai", FakeGenAI)
@@ -417,7 +417,7 @@ class TestGeminiEngine:
             temperature=0.2, max_output_tokens=512,
             thinking_config={"thinking_budget": 100},
         )
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "GeminiEngine"
         assert data["model"] == "gemini-2.5-flash"

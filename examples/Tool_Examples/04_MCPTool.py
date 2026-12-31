@@ -70,8 +70,8 @@ def _show_plan(tool: MCPTool) -> None:
         default_str = f"default={param.default}" if param.has_default else "(no default)"
         desc_str = f"  # {param.description}" if param.description else ""
         print(f"  {param.name}: {param.kind}, type={param.type}, {default_str}{desc_str}")
-    print("structured (to_dict):")
-    print(json.dumps(tool.to_dict(), indent=2, default=str))
+    print("structured (to_config):")
+    print(json.dumps(tool.to_config(), indent=2, default=str))
 
 def _invoke(tool: MCPTool, inputs: Mapping[str, Any]) -> None:
     print("inputs:", inputs)

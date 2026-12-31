@@ -111,12 +111,6 @@ class FakeMCPClientHub(MCPClientHub):
             raise self.async_error
         return self.async_result if self.async_result is not None else self.result
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "transport_mode": self.transport_mode,
-            "location": self.location,
-        }
-
 
 def make_tool(
     *,
@@ -567,10 +561,10 @@ class TestNaming:
 
 
 class TestMCPToolHeadersAndSerialization:
-    def test_to_dict_refers_to_the_hub_in_components(self) -> None:
+    def test_to_config_refers_to_the_hub_in_components(self) -> None:
         tool = make_tool()
 
-        data = tool.to_dict()
+        data = tool.to_config()
 
         assert data == {
             "type": "MCPTool",
@@ -592,7 +586,7 @@ class TestMCPToolHeadersAndSerialization:
             def _to_entry(self, ref):
                 return {"tools": [ref(tool) for tool in tools]}
 
-        data = Holder().to_dict()
+        data = Holder().to_config()
 
         assert list(data["components"]) == ["docs", "docs_search", "docs_fetch"]
         assert data["components"]["docs_fetch"]["client_hub"] == {"ref": "docs"}
@@ -606,9 +600,9 @@ class TestMCPToolHeadersAndSerialization:
 
         monkeypatch.setattr(MCPClientHub, "_connect_session", _refuse)
 
-        data = MCPTool(hub, "search").to_dict()
+        data = MCPTool(hub, "search").to_config()
 
-        assert data["components"] == {"docs": hub.to_dict()}
+        assert data["components"] == {"docs": hub.to_config()}
 
 
 class TestPackage:

@@ -146,8 +146,8 @@ class TestConstruction:
         router = build(pick_kind_strict, {"a": left})
         assert router.invoke({"kind": "a", "x": 7}).result == "left0"
 
-    def test_to_dict(self) -> None:
-        data = build(pick_kind, {"a": left, 2: right}, name="r").to_dict()
+    def test_to_config(self) -> None:
+        data = build(pick_kind, {"a": left, 2: right}, name="r").to_config()
         assert list(data) == [
             "type", "name", "description", "selector", "routes", "parameters", "components",
         ]
@@ -160,14 +160,14 @@ class TestConstruction:
         router = build(pick_kind, {("a", 1): left}, name="r")
 
         with pytest.raises(ValueError, match="route key"):
-            router.to_dict()
+            router.to_config()
 
     def test_overridden_parameters_are_written_and_a_default_not_json_raises(self) -> None:
         params = [OptionalParam(name="kind", index=0, kind=Param.KEYWORD_ONLY, type=("str",), default=object())]
         router = Router("r", "Test router.", pick_kind, {"a": left}, parameters=params)
 
         with pytest.raises(ValueError, match="default of parameter 'kind'"):
-            router.to_dict()
+            router.to_config()
 
     def test_rejects_invalid_name(self) -> None:
         with pytest.raises(ValueError):

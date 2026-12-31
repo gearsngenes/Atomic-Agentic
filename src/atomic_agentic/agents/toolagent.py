@@ -106,7 +106,7 @@ class ToolAgent(Agent, ABC):
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
       (``_render_tools()``: generated from the sandbox's settings and
       tool list by ``Sandbox.render``), then the framed user instructions.
-    - ``to_dict()`` diagnostics for the above.
+    - ``to_config()`` diagnostics for the above.
 
     What it does not own: any ``think``/``act`` body or any draft loop --
     every concrete family owns those itself (``ToolStatementAgent`` shares

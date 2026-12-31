@@ -117,8 +117,8 @@ class TestPlanActConstruction:
         agent.replanning_limit = 4
         assert agent.replanning_limit == 4
 
-    def test_to_dict_carries_the_knobs(self) -> None:
-        d = make_planact_agent([], statements_limit=4, replanning_limit=3).to_dict()
+    def test_to_config_carries_the_knobs(self) -> None:
+        d = make_planact_agent([], statements_limit=4, replanning_limit=3).to_config()
         assert d["statements_limit"] == 4
         assert d["replanning_limit"] == 3
         for gone in ("fail_fast", "tool_calls_limit", "statement_concurrency_limit"):

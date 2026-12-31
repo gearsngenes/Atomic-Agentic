@@ -402,14 +402,14 @@ class TestMistralEngine:
 
         assert engine._extract_result(response, requested_structured=True) == "not json"
 
-    def test_mistral_to_dict_includes_non_secret_config(
+    def test_mistral_to_config_includes_non_secret_config(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         engine = _make_engine(monkeypatch)
         engine.update_runtime_parameters(temperature=0.7)
         engine.strict = False
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "MistralEngine"
         assert data["model"] == "mistral-small-latest"

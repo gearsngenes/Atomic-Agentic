@@ -70,10 +70,10 @@ class TestStatementsLimit:
             with pytest.raises(TypeError, match="statements_limit must be None or an int"):
                 agent.statements_limit = bad
 
-    def test_it_appears_in_to_dict(self) -> None:
+    def test_it_appears_in_to_config(self) -> None:
         agent = make_stub_tool_statement_agent()
         agent.statements_limit = 4
-        assert agent.to_dict()["statements_limit"] == 4
+        assert agent.to_config()["statements_limit"] == 4
 
     def test_the_family_hooks_are_the_shared_defaults(self) -> None:
         assert ToolStatementAgent._RECORD_CLS is ToolStatementAgentRecord

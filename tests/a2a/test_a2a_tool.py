@@ -218,7 +218,7 @@ class TestToDict:
     def test_skill_mode_refers_to_the_hub(self) -> None:
         tool = A2ATool(_FakeHub(hub_name="calc"), "add")
 
-        assert tool.to_dict() == {
+        assert tool.to_config() == {
             "type": "A2ATool",
             "name": "calc_add",
             "description": tool.description,
@@ -228,7 +228,7 @@ class TestToDict:
         }
 
     def test_generic_mode_writes_a_null_remote_name(self) -> None:
-        assert A2ATool(_FakeHub()).to_dict()["remote_name"] is None
+        assert A2ATool(_FakeHub()).to_config()["remote_name"] is None
 
     def test_both_modes_on_one_hub_share_its_entry(self) -> None:
         hub = _FakeHub(hub_name="calc")
@@ -240,6 +240,6 @@ class TestToDict:
             def _to_entry(self, ref: Any) -> dict[str, Any]:
                 return {"tools": [ref(tool) for tool in tools]}
 
-        data = Holder().to_dict()
+        data = Holder().to_config()
 
         assert list(data["components"]) == ["calc", "calc_add", "calc_send_parts"]

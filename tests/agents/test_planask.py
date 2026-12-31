@@ -51,7 +51,7 @@ class TestConstruction:
         assert [p.name for p in agent.parameters] == ["prompt"]
 
     def test_a_written_list_builds_an_equal_agent(self) -> None:
-        written = make_planask_agent(questions=["Q1?", "Q2?"]).to_dict()["questions_supplier"]
+        written = make_planask_agent(questions=["Q1?", "Q2?"]).to_config()["questions_supplier"]
 
         assert written == ["Q1?", "Q2?"]
         assert make_planask_agent(questions=written).questions_supplier == ("Q1?", "Q2?")
@@ -124,11 +124,11 @@ class TestConstruction:
         with pytest.raises(TypeError, match="questions_limit"):
             make_planask_agent(questions_limit=3)
 
-    def test_to_dict_carries_both_slots(self) -> None:
+    def test_to_config_carries_both_slots(self) -> None:
         def gen() -> list[str]:
             return ["Q?"]
 
-        data = make_planask_agent(questions=gen).to_dict()
+        data = make_planask_agent(questions=gen).to_config()
 
         assert data["thinking_instructions"] == {"ref": "tests_thinking_instructions"}
         assert data["questions_supplier"] == {"ref": "tests_questions_supplier"}

@@ -340,7 +340,7 @@ class TestAttackReview:
         # a parameter of that name makes it "known" to the vet (it never binds at module scope); the run-time gate decides
         refused(f"class A:\n    pass\ndef f({name}): pass\n__result__ = {expression}")
 
-    @pytest.mark.parametrize("name", ["func", "invoke", "name", "full_name", "set_defaults", "to_dict", "__dict__"])
+    @pytest.mark.parametrize("name", ["func", "invoke", "name", "full_name", "set_defaults", "to_config", "__dict__"])
     def test_a_raw_tool_object_shows_nothing(self, name: str) -> None:
         refused(f"def f({name}): pass\n__result__ = add.{name}", tools={"add": Tool(add, name="add")})
 

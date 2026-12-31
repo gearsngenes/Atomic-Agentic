@@ -287,7 +287,7 @@ class TestMCPClientHubHeaders:
             "X-ByteArray": "xyz",
         }
 
-    def test_headers_are_normalized_and_hidden_in_to_dict(self) -> None:
+    def test_headers_are_normalized_and_hidden_in_to_config(self) -> None:
         hub = MCPClientHub(
             "http://localhost:8000/sse",
             "sse",
@@ -296,7 +296,7 @@ class TestMCPClientHubHeaders:
 
         assert hub.headers == {"Authorization": "Bearer secret", "X-Test": "yes"}
 
-        data = hub.to_dict()
+        data = hub.to_config()
         assert data["needs"] == ["headers"]
         assert "Bearer secret" not in str(data)
 
@@ -339,14 +339,14 @@ class TestMCPClientHubHeaders:
 
 
 class TestMCPClientHubLocalHelpers:
-    def test_to_dict_shape(self) -> None:
+    def test_to_config_shape(self) -> None:
         hub = MCPClientHub(
             "python",
             "stdio",
             args=["server.py"],
         )
 
-        assert hub.to_dict() == {
+        assert hub.to_config() == {
             "type": "MCPClientHub",
             "name": None,
             "location": "python",
@@ -519,7 +519,7 @@ class TestMCPClientHubNameFiltering:
                 exclude_names=["search"],
             )
 
-    def test_to_dict_reports_include_and_exclude_names(self) -> None:
+    def test_to_config_reports_include_and_exclude_names(self) -> None:
         hub = FakeHub(
             FakeMultiToolSession(),
             "python",
@@ -527,7 +527,7 @@ class TestMCPClientHubNameFiltering:
             include_names=["search"],
         )
 
-        data = hub.to_dict()
+        data = hub.to_config()
 
         assert data["include_names"] == ["search"]
         assert data["exclude_names"] is None
@@ -1166,13 +1166,13 @@ class TestMCPClientHubConcurrency:
 
 
 class TestMCPClientHubToDictPersistence:
-    def test_to_dict_reflects_persistence_state(
+    def test_to_config_reflects_persistence_state(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _patch_stdio_fakes(monkeypatch)
         hub = MCPClientHub("python", "stdio", persistent=True)
         try:
-            data = hub.to_dict()
+            data = hub.to_config()
             assert data["persistent"] is True
             assert "is_connected" not in data
             assert hub.is_connected is True
@@ -1309,11 +1309,11 @@ class TestName:
     def test_default_none(self) -> None:
         assert MCPClientHub("python", "stdio").name is None
 
-    def test_valid_identifier_stored_and_in_to_dict(self) -> None:
+    def test_valid_identifier_stored_and_in_to_config(self) -> None:
         hub = MCPClientHub("python", "stdio", name="files_1")
 
         assert hub.name == "files_1"
-        assert hub.to_dict()["name"] == "files_1"
+        assert hub.to_config()["name"] == "files_1"
 
     @pytest.mark.parametrize("bad", [5, ["a"], b"a"])
     def test_non_str_raises_type_error(self, bad: Any) -> None:
@@ -1330,11 +1330,11 @@ class TestName:
         with pytest.raises(ValueError, match="must not be a Python keyword"):
             MCPClientHub("python", "stdio", name=bad)
 
-    def test_unicode_name_stored_and_in_to_dict(self) -> None:
+    def test_unicode_name_stored_and_in_to_config(self) -> None:
         hub = MCPClientHub("python", "stdio", name="имя")
 
         assert hub.name == "имя"
-        assert hub.to_dict()["name"] == "имя"
+        assert hub.to_config()["name"] == "имя"
 
     def test_name_is_nfkc_normalized(self) -> None:
         hub = MCPClientHub("python", "stdio", name="ｈｕｂ")
@@ -1356,8 +1356,8 @@ class TestViews:
         ):
             assert not hasattr(hub, "endpoint")
             assert not hasattr(hub, "command")
-            assert "endpoint" not in hub.to_dict()
-            assert "command" not in hub.to_dict()
+            assert "endpoint" not in hub.to_config()
+            assert "command" not in hub.to_config()
 
     def test_location_property(self) -> None:
         assert MCPClientHub("python", "stdio").location == "python"
@@ -1410,7 +1410,7 @@ class TestToDict:
             headers={"Authorization": "Bearer secret"},
         )
 
-        data = hub.to_dict()
+        data = hub.to_config()
 
         assert data["name"] == "remote"
         assert data["location"] == "http://localhost:8000/sse"
@@ -1426,7 +1426,7 @@ class TestToDict:
             session_kwargs={"client_info": "secret-session"},
         )
 
-        data = hub.to_dict()
+        data = hub.to_config()
 
         assert data["needs"] == ["headers", "client_kwargs", "session_kwargs"]
         assert "secret" not in str(data)
@@ -1436,12 +1436,12 @@ class TestToDict:
             "http://localhost:8000/sse", "sse", headers={}, client_kwargs={}, session_kwargs={}
         )
 
-        assert "needs" not in hub.to_dict()
+        assert "needs" not in hub.to_config()
 
     def test_stdio_env_and_cwd_are_withheld(self) -> None:
         hub = MCPClientHub.stdio("python", env={"TOKEN": "secret"}, cwd="secret-dir")
 
-        data = hub.to_dict()
+        data = hub.to_config()
 
         assert data["needs"] == ["client_kwargs"]
         assert "secret" not in str(data)
@@ -1455,31 +1455,31 @@ class TestToDict:
             read_timeout_seconds=5,
             include_names=["search", "fetch"],
         )
-        data = hub.to_dict()
+        data = hub.to_config()
         settings = {key: value for key, value in data.items() if key not in ("type", "needs")}
 
         rebuilt = MCPClientHub(**settings, headers={"Authorization": "Bearer other"})
 
-        assert rebuilt.to_dict() == data
+        assert rebuilt.to_config() == data
 
     def test_dumping_opens_no_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
         hub = MCPClientHub("python", "stdio")
 
         def _refuse(*args: Any, **kwargs: Any) -> None:
-            raise AssertionError("to_dict must not connect")
+            raise AssertionError("to_config must not connect")
 
         monkeypatch.setattr(MCPClientHub, "_connect_session", _refuse)
         monkeypatch.setattr(MCPClientHub, "_fetch_tools", _refuse)
 
-        assert hub.to_dict()["location"] == "python"
+        assert hub.to_config()["location"] == "python"
 
     def test_needs_follows_a_refresh(self) -> None:
         hub = MCPClientHub("http://localhost:8000/sse", "sse")
-        assert "needs" not in hub.to_dict()
+        assert "needs" not in hub.to_config()
 
         hub.refresh(headers={"Authorization": "secret"})
 
-        assert hub.to_dict()["needs"] == ["headers"]
+        assert hub.to_config()["needs"] == ["headers"]
 
 
 def _hub_snapshot(hub: MCPClientHub) -> dict[str, Any]:
@@ -1495,7 +1495,7 @@ def _hub_snapshot(hub: MCPClientHub) -> dict[str, Any]:
         "exclude_names": hub.exclude_names,
         "client_kwargs": hub.client_kwargs,
         "session_kwargs": hub.session_kwargs,
-        "to_dict": hub.to_dict(),
+        "to_config": hub.to_config(),
     }
 
 

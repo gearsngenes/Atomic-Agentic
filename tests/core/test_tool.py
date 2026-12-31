@@ -157,14 +157,14 @@ class TestToolConstruction:
         ]
         assert tool.return_type == ("str",)
 
-    def test_to_dict_includes_tool_metadata(self) -> None:
+    def test_to_config_includes_tool_metadata(self) -> None:
         tool = Tool(
             function=add,
             name="add",
             description="Add values.",
         )
 
-        data = tool.to_dict()
+        data = tool.to_config()
 
         assert data["type"] == "Tool"
         assert data["name"] == "add"
@@ -600,26 +600,26 @@ MAKER = Maker()
 
 
 def _path_of(function) -> str | None:
-    return Tool(function, "t", "T.").to_dict()["function"]
+    return Tool(function, "t", "T.").to_config()["function"]
 
 
 class TestToolFunctionPath:
     def test_to_tool_decorated_function_gives_its_path(self) -> None:
-        data = Tool(decorated_add.function, "t", "T.").to_dict()
+        data = Tool(decorated_add.function, "t", "T.").to_config()
 
         assert data["function"] == f"{__name__}:decorated_add"
-        assert decorated_add.to_dict()["function"] == f"{__name__}:decorated_add"
+        assert decorated_add.to_config()["function"] == f"{__name__}:decorated_add"
 
     def test_classmethod_gives_its_path(self) -> None:
         assert _path_of(Maker.build) == f"{__name__}:Maker.build"
-        assert "needs" not in Tool(Maker.build).to_dict()
+        assert "needs" not in Tool(Maker.build).to_config()
 
     def test_functions_with_no_path_give_none(self) -> None:
         def nested(a: int) -> int:
             return a
 
         for function in (lambda a: a, nested, MAKER.method):
-            data = Tool(function, "t", "T.").to_dict()
+            data = Tool(function, "t", "T.").to_config()
             assert data["function"] is None
             assert data["needs"] == ["function"]
 
@@ -654,6 +654,6 @@ class TestToolFunctionPath:
         tool = Tool(orphan, "t", "T.")
         before = set(sys.modules)
 
-        assert tool.to_dict()["function"] is None
+        assert tool.to_config()["function"] is None
         assert set(sys.modules) == before
 

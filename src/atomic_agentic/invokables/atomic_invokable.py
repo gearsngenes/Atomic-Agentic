@@ -33,7 +33,7 @@ class AtomicInvokable(Serializable, ABC):
     - **parameters & return type**: declared at construction time as concrete
       `parameters: list[Param]` and `return_type` (a sorted, deduplicated
       tuple of type strings, like ``Param.type``).
-    - **serialization**: ``to_dict()`` writes the settings that identify the
+    - **serialization**: ``to_config()`` writes the settings that identify the
       invokable; subclasses add their own.
 
     Parameters and Schema
@@ -100,7 +100,7 @@ class AtomicInvokable(Serializable, ABC):
     Architecture Notes
     -------------------
     - The class intentionally does not expose a human-readable ``signature`` string
-      inside ``to_dict()`` to minimize churn when persisting metadata; use the
+      inside ``to_config()`` to minimize churn when persisting metadata; use the
       ``signature`` property for logging and UIs.
     - **Backward Compatibility**: Legacy aliases (previously ``ParameterMap``,
       ``ArgumentMap``, and ``ArgSpec``) have been removed in v2; prefer
@@ -564,7 +564,7 @@ class AtomicInvokable(Serializable, ABC):
     def __str__(self) -> str:
         """Constructor-style dump using the augmented `description` getter
         (per-parameter bullets included) for
-        the most comprehensive human-readable detail. Unlike `to_dict()`,
+        the most comprehensive human-readable detail. Unlike `to_config()`,
         which uses raw `_description` to avoid duplicating bullets in
         persisted metadata, `__str__` favors completeness over compactness."""
         return (

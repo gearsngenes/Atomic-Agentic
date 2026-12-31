@@ -715,19 +715,19 @@ class TestSystemMessageRendering:
         assert "USER-DEFINED INSTRUCTIONS" not in content
         assert INSTRUCTIONS_PRECEDENCE not in content
 
-    def test_to_dict_reports_instructions_but_not_the_family_prompt(self) -> None:
+    def test_to_config_reports_instructions_but_not_the_family_prompt(self) -> None:
         agent = make_stub_tool_agent(instructions="Always say hi.")
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         written = data["components"][data["instructions"]["ref"]]
-        assert written == agent.instructions.to_dict()
+        assert written == agent.instructions.to_config()
         assert written["template"] == "Always say hi."
         assert "system_prompts" not in data
         assert "You are a stub." not in str(data)
 
-    def test_to_dict_instructions_is_none_without_a_slot(self) -> None:
-        assert make_stub_tool_agent().to_dict()["instructions"] is None
+    def test_to_config_instructions_is_none_without_a_slot(self) -> None:
+        assert make_stub_tool_agent().to_config()["instructions"] is None
 
     def test_sandbox_body_is_framed_as_python_sandbox(self) -> None:
         agent = make_stub_tool_agent()
@@ -1194,29 +1194,29 @@ class TestRenderTurnLimits:
 
 
 # --------------------------------------------------------------------------- #
-# to_dict() diagnostics ToolAgent itself owns.
+# to_config() diagnostics ToolAgent itself owns.
 # --------------------------------------------------------------------------- #
 class TestToolAgentToDict:
-    def test_to_dict_includes_the_shared_knob_only(self) -> None:
+    def test_to_config_includes_the_shared_knob_only(self) -> None:
         agent = make_stub_tool_agent(regeneration_limit=2)
 
-        d = agent.to_dict()
+        d = agent.to_config()
 
         assert d["regeneration_limit"] == 2
         for removed in ("tool_calls_limit", "fail_fast", "tool_concurrency_limit"):
             assert removed not in d
 
-    def test_to_dict_includes_the_sandbox_snapshot(self) -> None:
+    def test_to_config_includes_the_sandbox_snapshot(self) -> None:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
-        d = agent.to_dict()
+        d = agent.to_config()
 
         entry = d["components"][d["sandbox"]["ref"]]
         assert entry["type"] == "Sandbox" and entry["tools"] == [{"ref": "add"}] and "add" in d["components"]
 
-    def test_to_dict_writes_the_tool_agent_settings(self) -> None:
-        d = make_stub_tool_agent(regeneration_limit=2, trace_tool_calls=False).to_dict()
+    def test_to_config_writes_the_tool_agent_settings(self) -> None:
+        d = make_stub_tool_agent(regeneration_limit=2, trace_tool_calls=False).to_config()
 
         assert d["instructions"] is None and d["sandbox"] == {"ref": "Sandbox"}
         assert (d["regeneration_limit"], d["trace_tool_calls"]) == (2, False)
@@ -1226,7 +1226,7 @@ class TestToolAgentToDict:
         first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
         first.sandbox.register_tool(second)
 
-        d = first.to_dict()
+        d = first.to_config()
 
         assert [k for k, v in d["components"].items() if v["type"] == "Sandbox"] == ["Sandbox"]
         assert d["components"][d["components"]["Sandbox"]["tools"][1]["ref"]]["sandbox"] == d["sandbox"]
@@ -1235,15 +1235,15 @@ class TestToolAgentToDict:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(agent)
 
-        from_agent = agent.to_dict()
-        from_box = agent.sandbox.to_dict()
+        from_agent = agent.to_config()
+        from_box = agent.sandbox.to_config()
 
         assert from_agent["components"]["Sandbox"]["tools"] == [{"ref": agent.name}]
         assert from_box["tools"] == [{"ref": agent.name}]
         assert from_box["components"][agent.name]["sandbox"] == {"ref": "Sandbox"}
 
-    def test_to_dict_has_no_constants_key(self) -> None:
-        assert "constants" not in make_stub_tool_agent().to_dict()
+    def test_to_config_has_no_constants_key(self) -> None:
+        assert "constants" not in make_stub_tool_agent().to_config()
 
 
 class TestSandboxArgument:
@@ -1303,14 +1303,14 @@ class TestSandboxArgument:
     def test_the_families_set_the_flag(self) -> None:
         assert PlanActAgent._IS_CODEACT is False and ReActAgent._IS_CODEACT is False
 
-    def test_to_dict_reports_the_sandbox_and_follows_a_change(self) -> None:
+    def test_to_config_reports_the_sandbox_and_follows_a_change(self) -> None:
         agent = make_stub_tool_agent()
-        assert agent.to_dict()["components"]["Sandbox"]["builtin_level"] == "standard"
-        assert "toolbox" not in agent.to_dict()
+        assert agent.to_config()["components"]["Sandbox"]["builtin_level"] == "standard"
+        assert "toolbox" not in agent.to_config()
 
         agent.sandbox.builtin_level = "file"
 
-        assert agent.to_dict()["components"]["Sandbox"]["builtin_level"] == "file"
+        assert agent.to_config()["components"]["Sandbox"]["builtin_level"] == "file"
 
     def test_a_change_reaches_only_its_own_sandbox_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()

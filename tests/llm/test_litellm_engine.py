@@ -492,15 +492,15 @@ class TestLiteLLMEngine:
         with pytest.raises(ValueError, match="managed by the engine"):
             LiteLLMEngine("gpt-4o-mini", **{key: 1})
 
-    # ── to_dict ──────────────────────────────────────────────────────────────
+    # ── to_config ────────────────────────────────────────────────────────────
 
-    def test_to_dict(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_to_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
         engine = LiteLLMEngine(
             model="openai/gpt-4o-mini", api_base="http://h/v1", api_key="secret", timeout=60, seed=None
         )
         engine.update_runtime_parameters(temperature=0.3)
-        d = engine.to_dict()
+        d = engine.to_config()
         assert d["type"] == "LiteLLMEngine"
         assert d["model"] == "openai/gpt-4o-mini"
         assert d["runtime_parameters"] == {"temperature": 0.3, "timeout": 60}
@@ -511,13 +511,13 @@ class TestLiteLLMEngine:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
         engine = LiteLLMEngine(model="m", base_url="http://h", timeout=60)
         engine.update_runtime_parameters(timeout=5)
-        d = engine.to_dict()
+        d = engine.to_config()
         assert d["runtime_parameters"] == {"timeout": 5}
         assert d["needs"] == ["base_url"]
 
     def test_no_kwargs_needs_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(engine_module, "litellm", FakeLiteLLM())
-        assert "needs" not in LiteLLMEngine(model="ollama/llama3").to_dict()
+        assert "needs" not in LiteLLMEngine(model="ollama/llama3").to_config()
 
     # ── Retry pass-through ────────────────────────────────────────────────────
 

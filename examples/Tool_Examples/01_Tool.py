@@ -58,7 +58,7 @@ t_sum = Tool(
 # --- 3) Utility helpers for printing results ---
 
 def show_plan(tool: Tool) -> None:
-    meta = tool.to_dict()
+    meta = tool.to_config()
     print(f"\n-- {tool.name} call plan --")
     print("signature:", tool.signature)
     print("parameters:")

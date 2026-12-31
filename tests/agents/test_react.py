@@ -93,8 +93,8 @@ class TestReActConstruction:
         for removed in ("fail_fast", "tool_calls_limit", "replanning_limit"):
             assert not hasattr(agent, removed)
 
-    def test_to_dict_carries_statements_limit_only(self) -> None:
-        d = make_react_agent([], statements_limit=4, regeneration_limit=2).to_dict()
+    def test_to_config_carries_statements_limit_only(self) -> None:
+        d = make_react_agent([], statements_limit=4, regeneration_limit=2).to_config()
         assert d["statements_limit"] == 4
         assert d["regeneration_limit"] == 2
         for removed in ("fail_fast", "tool_calls_limit", "replanning_limit"):

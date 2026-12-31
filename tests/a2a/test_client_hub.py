@@ -614,7 +614,7 @@ class TestToDict:
             headers={"Authorization": "secret"},
         )
         try:
-            data = hub.to_dict()
+            data = hub.to_config()
             assert data["transport_mode"] == TRANSPORT_JSON_RPC
             assert data["location"] == fixture_server.http_url
             assert "base_url" not in data
@@ -785,11 +785,11 @@ class TestName:
         finally:
             hub.close()
 
-    def test_valid_identifier_stored_and_in_to_dict(self, fixture_server: FixtureServer) -> None:
+    def test_valid_identifier_stored_and_in_to_config(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="echo_agent")
         try:
             assert hub.name == "echo_agent"
-            assert hub.to_dict()["name"] == "echo_agent"
+            assert hub.to_config()["name"] == "echo_agent"
         finally:
             hub.close()
 
@@ -808,11 +808,11 @@ class TestName:
         with pytest.raises(ValueError, match="must not be a Python keyword"):
             A2AClientHub("http://127.0.0.1:1", TRANSPORT_JSON_RPC, name=bad)
 
-    def test_unicode_name_stored_and_in_to_dict(self, fixture_server: FixtureServer) -> None:
+    def test_unicode_name_stored_and_in_to_config(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, name="имя")
         try:
             assert hub.name == "имя"
-            assert hub.to_dict()["name"] == "имя"
+            assert hub.to_config()["name"] == "имя"
         finally:
             hub.close()
 
@@ -999,7 +999,7 @@ class TestToDictExtended:
             client_kwargs={"verify": False, "follow_redirects": True},
         )
         try:
-            data = hub.to_dict()
+            data = hub.to_config()
             assert data["name"] == "echo"
             assert data["location"] == fixture_server.http_url
             assert "base_url" not in data
@@ -1012,7 +1012,7 @@ class TestToDictExtended:
     def test_full_shape_without_withheld_settings(self, fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC, headers={})
         try:
-            assert hub.to_dict() == {
+            assert hub.to_config() == {
                 "type": "A2AClientHub",
                 "name": None,
                 "location": fixture_server.http_url,
@@ -1038,13 +1038,13 @@ class TestToDictExtended:
             relative_card_path="/.well-known/agent-card.json",
             include_names=["add"],
         )
-        data = hub.to_dict()
+        data = hub.to_config()
         settings = {key: value for key, value in data.items() if key not in ("type", "needs")}
 
         rebuilt = A2AClientHub(**settings, headers={"Authorization": "other"})
         try:
             assert data["relative_card_path"] == "/.well-known/agent-card.json"
-            assert rebuilt.to_dict() == data
+            assert rebuilt.to_config() == data
         finally:
             rebuilt.close()
             hub.close()
@@ -1055,12 +1055,12 @@ class TestToDictExtended:
         hub = A2AClientHub(fixture_server.http_url, TRANSPORT_JSON_RPC)
 
         def _refuse(*args: object, **kwargs: object) -> None:
-            raise AssertionError("to_dict must not connect")
+            raise AssertionError("to_config must not connect")
 
         monkeypatch.setattr(A2AClientHub, "_connect", _refuse)
         monkeypatch.setattr(A2AClientHub, "_resolve_card", _refuse)
         try:
-            assert hub.to_dict()["location"] == fixture_server.http_url
+            assert hub.to_config()["location"] == fixture_server.http_url
         finally:
             hub.close()
 
@@ -1097,7 +1097,7 @@ class TestSecondaryConstructors:
             assert built.client_kwargs == general.client_kwargs
             assert built.include_names == general.include_names
             assert built.exclude_names == general.exclude_names
-            assert built.to_dict() == general.to_dict()
+            assert built.to_config() == general.to_config()
         finally:
             built.close()
             general.close()

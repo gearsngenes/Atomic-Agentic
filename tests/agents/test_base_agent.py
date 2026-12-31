@@ -1248,7 +1248,7 @@ class TestAgentValidation:
 
 
 class TestAgentSerialization:
-    def test_to_dict_includes_agent_configuration(self) -> None:
+    def test_to_config_includes_agent_configuration(self) -> None:
         engine = FakeLLMEngine(response_fn=echo_latest_user())
         agent = make_agent(
             engine=engine,
@@ -1258,7 +1258,7 @@ class TestAgentSerialization:
 
         agent.invoke({"topic": "pytest", "tone": "strict"})
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["type"] == "_EchoAgent"
         assert data["name"] == "writer_agent"
@@ -1276,15 +1276,15 @@ class TestAgentSerialization:
         assert "llm" not in data
         assert "secret" not in str(data)
 
-    def test_to_dict_has_no_system_prompts_key(self) -> None:
-        data = make_agent().to_dict()
+    def test_to_config_has_no_system_prompts_key(self) -> None:
+        data = make_agent().to_config()
 
         assert "system_prompts" not in data
 
-    def test_to_dict_excludes_passthrough_inputs(self) -> None:
+    def test_to_config_excludes_passthrough_inputs(self) -> None:
         agent = make_agent()
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert "passthrough_inputs" not in data
 
@@ -1379,7 +1379,7 @@ class TestAgentFrozenRenderingProperties:
         agent = make_agent()
 
         assert not hasattr(agent, "response_preview_limit")
-        assert "response_preview_limit" not in agent.to_dict()
+        assert "response_preview_limit" not in agent.to_config()
         with pytest.raises(TypeError, match="response_preview_limit"):
             _EchoAgent(
                 name="writer_agent",
@@ -1938,10 +1938,10 @@ class TestAgentDescriptionOverrideRemoval:
 
         assert "The prompt to send to the agent." in agent.description
 
-    def test_agent_to_dict_description_is_raw(self) -> None:
+    def test_agent_to_config_description_is_raw(self) -> None:
         agent = make_agent()
 
-        assert agent.to_dict()["description"] == "Deterministic writer test agent."
+        assert agent.to_config()["description"] == "Deterministic writer test agent."
 
 
 class TestInvocationLifecycle:
@@ -3055,7 +3055,7 @@ class TestPostStageBinding:
         assert result.result == payload
         assert agent.return_type == ("Any",)
         assert agent.post_invoke is None
-        assert agent.to_dict()["post_invoke"] is None
+        assert agent.to_config()["post_invoke"] is None
 
     def test_post_invoke_none_async(self) -> None:
         agent = make_value_agent({"a": 1}, post_invoke=None)
@@ -3153,12 +3153,12 @@ class TestPostStageBinding:
 
         assert agent.get_conversation().records == []
 
-    def test_to_dict_reports_response_to_post_not_post_result_key(self) -> None:
+    def test_to_config_reports_response_to_post_not_post_result_key(self) -> None:
         agent = make_value_agent(
             {"a": 1}, post_invoke=post_zero_args, context_map={"a": "x"}
         )
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["context_map"] == [["a", "x"]]
         assert "post_result_key" not in data
@@ -3202,7 +3202,7 @@ class TestPreInvokeStage:
 
         assert isinstance(agent.pre_invoke, PromptTemplate)
         assert agent.pre_invoke.name == "value_agent_pre_invoke"
-        assert isinstance(agent.to_dict()["pre_invoke"], dict)
+        assert isinstance(agent.to_config()["pre_invoke"], dict)
         assert _names(agent) == ["prompt"]
         assert prompt.kind == Param.POSITIONAL_OR_KEYWORD
         assert prompt.type == ("Any",)
@@ -3698,7 +3698,7 @@ class TestContextMapInputs:
 
         assert agent.get_conversation().context["notes"].value == "old"
 
-    def test_to_dict_reports_both_routes(self) -> None:
+    def test_to_config_reports_both_routes(self) -> None:
         agent = make_value_agent(
             "r",
             post_invoke=self._post,
@@ -3706,7 +3706,7 @@ class TestContextMapInputs:
             response_to_post="resp",
         )
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["context_map"] == [["prompt", "ask"]]
         assert data["response_to_post"] == "resp"
@@ -4026,7 +4026,7 @@ class TestConstructorRule:
         assert params["context_map"].default is None
         for knob in ("context_map", "response_to_post"):
             assert getattr(self._bare(), knob) == {}
-            assert self._bare().to_dict()[knob] == []
+            assert self._bare().to_config()[knob] == []
 
     def test_none_response_to_post_is_rejected(self) -> None:
         with pytest.raises(TypeError, match="response_to_post must not be None"):
@@ -4229,9 +4229,9 @@ class TestSummaryInstructionsConstruction:
         with_slot = _summarizer(instructions="Summarize with a focus on {focus}.")
         assert "focus" in [p.name for p in with_slot.parameters]
 
-    def test_to_dict_lists_the_source_or_none(self) -> None:
-        assert make_agent().to_dict()["summary_instructions"] is None
-        data = _summarizer().to_dict()
+    def test_to_config_lists_the_source_or_none(self) -> None:
+        assert make_agent().to_config()["summary_instructions"] is None
+        data = _summarizer().to_config()
         key = data["summary_instructions"]["ref"]
         assert data["components"][key]["name"].endswith("summary_instructions")
 
@@ -4389,7 +4389,7 @@ class TestAgentEntry:
     def test_every_setting_is_written_at_its_default(self) -> None:
         agent = make_agent(post_invoke=None, response_to_post=())
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["post_invoke"] is None
         assert data["summary_instructions"] is None
@@ -4403,7 +4403,7 @@ class TestAgentEntry:
         agent.llm_engine = other
         agent.context_map = {0: "first"}
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["llm_engine"] == {"ref": "other_engine"}
         assert data["context_map"] == [[0, "first"]]
@@ -4414,19 +4414,19 @@ class TestAgentEntry:
 
         agent = make_value_agent("r", post_invoke=post, response_to_post={0: "resp"})
 
-        assert agent.to_dict()["response_to_post"] == [[0, "resp"]]
+        assert agent.to_config()["response_to_post"] == [[0, "resp"]]
 
     def test_a_source_that_is_not_json_raises(self) -> None:
         agent = make_agent(context_map={(0, 1): "x"})
 
         with pytest.raises(ValueError, match="cannot be written as JSON"):
-            agent.to_dict()
+            agent.to_config()
 
     def test_a_shared_component_has_one_entry(self) -> None:
         template = PromptTemplate(template="{topic} {tone}", name="shared", description="d")
         agent = make_agent(pre_invoke=template, summary_instructions=template, record_enabled=True, records_window=2)
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["pre_invoke"] == data["summary_instructions"] == {"ref": "shared"}
         assert list(data["components"]).count("shared") == 1
@@ -4435,7 +4435,7 @@ class TestAgentEntry:
         inner = make_agent(name="inner_agent", post_invoke=None, response_to_post=())
         outer = make_agent(pre_invoke=inner)
 
-        data = outer.to_dict()
+        data = outer.to_config()
 
         entry = data["components"][data["pre_invoke"]["ref"]]
         assert entry["llm_engine"]["ref"] in data["components"]

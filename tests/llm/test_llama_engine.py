@@ -372,10 +372,10 @@ class TestPayloadAndCall:
 
 
 class TestToDictAndModelData:
-    def test_to_dict_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_to_config_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch, n_gpu_layers=32)
         engine.update_runtime_parameters(temperature=0.7)
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "LlamaCppEngine"
         assert data["runtime_parameters"] == {"temperature": 0.7}
@@ -516,7 +516,7 @@ class TestLlamaRecipe:
         monkeypatch.setattr(llama_module, "Llama", FakeLlama)
         llm = FakeLlama(model_path="x.gguf", n_ctx=4096, chat_handler=object())
 
-        data = LlamaCppEngine(llm=llm).to_dict()
+        data = LlamaCppEngine(llm=llm).to_config()
 
         assert data["model"] == "x.gguf"
         assert data["llama_config"] == {"n_ctx": 4096}

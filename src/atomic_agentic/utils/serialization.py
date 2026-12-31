@@ -1,4 +1,4 @@
-"""The walk that turns an object, and what it holds, into one dict."""
+"""The walk that turns an object, and what it holds, into one config dict."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ def write_parameters(parameters: Iterable[Param], *, label: str) -> list[dict[st
 
 
 class Serializable(ABC):
-    """Dumps itself and what it holds. Needs a ``name`` (``str`` or ``None``)."""
+    """Writes the config of itself and what it holds. Needs a ``name`` (``str`` or ``None``)."""
 
-    def to_dict(self) -> dict[str, Any]:
-        """This object's entry, with everything under it in ``components``.
+    def to_config(self) -> dict[str, Any]:
+        """This object's config: its entry, with everything under it in ``components``.
 
         Each held object gets one entry however often it is held, and is
         referred to as ``{"ref": key}``. A key is the object's ``name`` (its

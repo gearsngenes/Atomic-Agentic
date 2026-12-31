@@ -361,8 +361,8 @@ class TestSettersTakeEffect:
 
 
 def _declared(box: Sandbox) -> dict:
-    """``to_dict``'s ``member_access`` entries keyed by the declared name."""
-    return {entry["type"]: {k: v for k, v in entry.items() if k != "type"} for entry in box.to_dict()["member_access"]}
+    """``to_config``'s ``member_access`` entries keyed by the declared name."""
+    return {entry["type"]: {k: v for k, v in entry.items() if k != "type"} for entry in box.to_config()["member_access"]}
 
 
 class _Ligature:
@@ -629,7 +629,7 @@ class TestToDictAndSharing:
         box = Sandbox([add], is_codeact=True, builtin_level="file")
         declare(box, _Widget, accept=["size", "grow"])
         declare(box, _Box, reject=["label"])
-        d = box.to_dict()
+        d = box.to_config()
 
         assert list(d) == [
             "type", "is_codeact", "builtin_level", "member_level", "keep_instances",
@@ -641,12 +641,12 @@ class TestToDictAndSharing:
         assert d["imports"] == [f"from {__name__} import _Widget", f"from {__name__} import _Box"]
 
     def test_an_empty_sandbox_has_no_tools_and_no_components(self) -> None:
-        d = Sandbox().to_dict()
+        d = Sandbox().to_config()
 
         assert d["tools"] == [] and "components" not in d
 
     def test_tool_refs_keep_registration_order(self) -> None:
-        d = Sandbox([multiply, add]).to_dict()
+        d = Sandbox([multiply, add]).to_config()
 
         assert d["tools"] == [{"ref": "multiply"}, {"ref": "add"}]
 
@@ -655,7 +655,7 @@ class TestToDictAndSharing:
         box.add_import("import math\nfrom datetime import date as day")
         box.set_member_access("day", accept=["year"])
         box.set_member_access("str", accept=["zfill"])
-        written = box.to_dict()
+        written = box.to_config()
 
         settings = ("is_codeact", "builtin_level", "member_level", "keep_instances")
         rebuilt = Sandbox(**{key: written[key] for key in settings})
@@ -665,7 +665,7 @@ class TestToDictAndSharing:
             rebuilt.set_member_access(entry["type"], **lists)
         rebuilt.register_tools(box.values())
 
-        assert rebuilt.to_dict() == written
+        assert rebuilt.to_config() == written
 
     def test_a_builtin_declared_through_an_alias_is_written_by_its_own_name(self) -> None:
         box = Sandbox()
@@ -673,7 +673,7 @@ class TestToDictAndSharing:
         box.set_member_access("text", accept=["zfill"])
         box.remove_import("text")
 
-        assert box.to_dict()["member_access"] == [{"type": "str", "accept": ["zfill"]}]
+        assert box.to_config()["member_access"] == [{"type": "str", "accept": ["zfill"]}]
 
     def test_one_object_shared_by_two_holders_is_one_registry(self) -> None:
         box = Sandbox()
@@ -939,8 +939,8 @@ class TestKeepInstances:
             box.keep_instances = True
         box.keep_instances = False
 
-    def test_to_dict_reports_it(self) -> None:
-        assert Sandbox(is_codeact=True, keep_instances=True).to_dict()["keep_instances"] is True
+    def test_to_config_reports_it(self) -> None:
+        assert Sandbox(is_codeact=True, keep_instances=True).to_config()["keep_instances"] is True
 
     @pytest.mark.parametrize(
         "script",
@@ -1276,11 +1276,11 @@ class TestAddImport:
         assert {"sqrt", "pi", "isoformat", "fromordinal"} <= box.attr_names
         assert "_exit" not in box.attr_names
 
-    def test_to_dict_lists_the_import_statements(self) -> None:
+    def test_to_config_lists_the_import_statements(self) -> None:
         box = _code_box()
         box.add_import("import math\nfrom datetime import date as d, time")
 
-        assert box.to_dict()["imports"] == ["import math", "from datetime import date as d, time"]
+        assert box.to_config()["imports"] == ["import math", "from datetime import date as d, time"]
 
     def test_the_render_lists_the_statements_sorted(self) -> None:
         box = _code_box()

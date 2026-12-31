@@ -34,7 +34,7 @@ _SECRET_KEY_FRAGMENTS = ("key", "token", "secret", "auth", "password", "credenti
 def _redact_secrets(value: Any) -> Any:
     """Return ``value`` with every secret-named dict entry replaced by ``"***"``.
 
-    ``to_dict`` uses it only to detect such entries.
+    ``to_config`` uses it only to detect such entries.
 
     A key is secret when its lowercased name contains one of
     ``_SECRET_KEY_FRAGMENTS``; the plural ``tokens`` is ignored so token-count
@@ -157,7 +157,7 @@ class LLMEngine(AtomicInvokable, ABC):
     set.
 
     Credentials belong in the client or client kwargs, not runtime
-    parameters; ``to_dict`` leaves out a secret-named runtime parameter.
+    parameters; ``to_config`` leaves out a secret-named runtime parameter.
     """
 
     result_cls: ClassVar[type[LLMResult]] = LLMResult

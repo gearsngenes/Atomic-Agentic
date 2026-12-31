@@ -116,8 +116,8 @@ class TestParameters:
     def test_tool_schema_key_is_composed(self) -> None:
         tool = Tool(function=_add, name=DEC, description="Adds.")
         assert tool.name == COMP
-        assert COMP in json.dumps(tool.to_dict(), ensure_ascii=False)
-        assert DEC not in json.dumps(tool.to_dict(), ensure_ascii=False)
+        assert COMP in json.dumps(tool.to_config(), ensure_ascii=False)
+        assert DEC not in json.dumps(tool.to_config(), ensure_ascii=False)
 
 
 class TestGraphState:

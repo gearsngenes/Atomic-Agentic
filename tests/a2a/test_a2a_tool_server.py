@@ -368,10 +368,10 @@ class TestSkillMode:
         finally:
             hub.close()
 
-    def test_to_dict(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_to_config(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            data = A2ATool(hub, "add").to_dict()
+            data = A2ATool(hub, "add").to_config()
             assert data["remote_name"] == "add"
             assert "client_hub" in data
         finally:

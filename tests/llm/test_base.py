@@ -15,7 +15,7 @@ class TestLLMEngineConstruction:
         engine = FakeLLMEngine()
 
         assert engine.name == "FakeLLMEngine"
-        assert engine.to_dict()["description"] == "LLM Engine"
+        assert engine.to_config()["description"] == "LLM Engine"
         assert engine.description == (
             "LLM Engine\n\n"
             "- messages: A non-empty list of chat-message mappings. Each "
@@ -39,7 +39,7 @@ class TestLLMEngineConstruction:
             description="Fake test engine.",
         )
 
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert engine.name == "fake_engine"
         assert data["description"] == "Fake test engine."
@@ -439,16 +439,16 @@ class TestLLMEngineRuntimeParameters:
 
         assert engine.runtime_parameters == {"thinking": {"type": "adaptive", "x": [1]}}
 
-    def test_to_dict_is_a_deep_copy(self) -> None:
+    def test_to_config_is_a_deep_copy(self) -> None:
         engine = FakeLLMEngine()
         engine.update_runtime_parameters(thinking={"type": "adaptive"})
 
-        data = engine.to_dict()
+        data = engine.to_config()
         data["runtime_parameters"]["thinking"]["type"] = "off"
 
         assert engine.runtime_parameters == {"thinking": {"type": "adaptive"}}
 
-    def test_to_dict_withholds_secret_and_non_json_parameters(self) -> None:
+    def test_to_config_withholds_secret_and_non_json_parameters(self) -> None:
         engine = FakeLLMEngine()
         engine.update_runtime_parameters(
             temperature=0.2,
@@ -459,7 +459,7 @@ class TestLLMEngineRuntimeParameters:
             stop=object(),
         )
 
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["runtime_parameters"] == {"temperature": 0.2, "max_tokens": 64}
         assert data["needs"] == [
@@ -473,7 +473,7 @@ class TestLLMEngineRuntimeParameters:
         assert engine.runtime_parameters["extra_body"] == {"nested": {"api_key": "k2"}}
 
     def test_nothing_withheld_gives_no_needs(self) -> None:
-        assert "needs" not in FakeLLMEngine().to_dict()
+        assert "needs" not in FakeLLMEngine().to_config()
 
 
 class TestLLMEngineModelData:

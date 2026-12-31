@@ -623,32 +623,32 @@ class TestBasicAgentResponseSchema:
 
 
 class TestBasicAgentSerialization:
-    def test_to_dict_nests_the_instructions_dict(self) -> None:
+    def test_to_config_nests_the_instructions_dict(self) -> None:
         agent = make_basic_agent(instructions="Custom.")
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         entry = data["components"][data["instructions"]["ref"]]
-        assert entry == agent.instructions.to_dict()
+        assert entry == agent.instructions.to_config()
         assert entry["template"] == "Custom."
         assert "role_prompt" not in data
 
-    def test_to_dict_type_is_basic_agent(self) -> None:
+    def test_to_config_type_is_basic_agent(self) -> None:
         agent = make_basic_agent()
 
-        assert agent.to_dict()["type"] == "BasicAgent"
+        assert agent.to_config()["type"] == "BasicAgent"
 
-    def test_to_dict_reports_instructions_not_a_prompt_registry(self) -> None:
+    def test_to_config_reports_instructions_not_a_prompt_registry(self) -> None:
         agent = make_basic_agent(instructions="My role.")
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
         assert data["components"][data["instructions"]["ref"]]["template"] == "My role."
         assert "system_prompts" not in data
 
-    def test_to_dict_omits_extra_context_properties_key(self) -> None:
+    def test_to_config_omits_extra_context_properties_key(self) -> None:
         agent = make_basic_agent()
-        data = agent.to_dict()
+        data = agent.to_config()
         assert "extra_context_properties" not in data
 
 
@@ -913,12 +913,12 @@ class TestBasicAgentDefaultRenderMode:
 
 class TestResponseSchemaEntry:
     def test_the_schema_is_written(self) -> None:
-        assert make_basic_agent().to_dict()["response_schema"] is None
+        assert make_basic_agent().to_config()["response_schema"] is None
         schema = {"type": "object"}
-        assert make_basic_agent(response_schema=schema).to_dict()["response_schema"] == schema
+        assert make_basic_agent(response_schema=schema).to_config()["response_schema"] == schema
 
     def test_a_schema_that_is_not_json_raises(self) -> None:
         agent = make_basic_agent(response_schema={"type": str})
 
         with pytest.raises(ValueError, match="response_schema cannot be written"):
-            agent.to_dict()
+            agent.to_config()

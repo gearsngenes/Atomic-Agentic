@@ -663,9 +663,9 @@ class TestAnthropicEngine:
         assert md.provider == "anthropic"
         assert md.model_name == "claude-opus-4-8"
 
-    # -- to_dict ---------------------------------------------------------------
+    # -- to_config -------------------------------------------------------------
 
-    def test_to_dict(
+    def test_to_config(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
@@ -674,7 +674,7 @@ class TestAnthropicEngine:
             max_tokens=1024, extra_body={"temperature": 0.3}, stop_sequences=["END"]
         )
         engine.block_separator = "---"
-        d = engine.to_dict()
+        d = engine.to_config()
         assert d["type"] == "AnthropicEngine"
         assert d["model"] == "claude-opus-4-8"
         assert d["runtime_parameters"] == {

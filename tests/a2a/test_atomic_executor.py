@@ -227,17 +227,6 @@ class TestMetadataPropagation:
         assert "extra_description" not in raw["described"]
 
 
-class TestToDict:
-    def test_executor_to_dict(self) -> None:
-        executor = A2AtomicExecutor([make_add_invokable("add"), make_failing_invokable("boom")])
-
-        assert executor.to_dict() == {
-            "type": "A2AtomicExecutor",
-            "invokable_names": ["add", "boom"],
-            "invokable_count": 2,
-        }
-
-
 # --------------------------------------------------------------------------- #
 # cancel() -- unit-level, no live server needed
 # --------------------------------------------------------------------------- #
@@ -507,14 +496,14 @@ class TestHubNameFiltering:
                 exclude_names=["add"],
             )
 
-    def test_to_dict_reports_include_and_exclude_names(
+    def test_to_config_reports_include_and_exclude_names(
         self, fixture_server: FixtureServer
     ) -> None:
         hub = A2AClientHub(
             fixture_server.http_url, TRANSPORT_JSON_RPC, include_names=["add"]
         )
         try:
-            data = hub.to_dict()
+            data = hub.to_config()
             assert data["include_names"] == ["add"]
             assert data["exclude_names"] is None
         finally:

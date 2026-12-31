@@ -83,7 +83,7 @@ class ThinkingAgent(BasicAgent):
     # A concrete strategy stores its slot as ``self._thinking_instructions`` (an
     # ``AtomicInvokable`` from ``self._slot``, with its own default text) before
     # ``super().__init__()``. The base owns the rest: the property, the signature
-    # source, the render step and the ``to_dict`` key. A bare strategy with no
+    # source, the render step and the ``to_config`` key. A bare strategy with no
     # slot leaves it ``None`` and renders its thinking prompt another way.
     _thinking_instructions: AtomicInvokable | None = None
 

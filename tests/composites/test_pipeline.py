@@ -174,11 +174,11 @@ class TestConstruction:
 
     def test_empty_intermediate_state_map_is_allowed(self) -> None:
         pipe = build([add_one, triple], state_maps={0: {}})
-        assert pipe.to_dict()["state_maps"] == [[0, []]]
+        assert pipe.to_config()["state_maps"] == [[0, []]]
 
     def test_negative_index_resolves_from_the_end(self) -> None:
         pipe = build([make_ab, take_a, triple], state_maps={-3: ["a"]})
-        assert pipe.to_dict()["state_maps"] == [[0, [["a", "a"]]]]
+        assert pipe.to_config()["state_maps"] == [[0, [["a", "a"]]]]
 
     def test_rejects_invalid_name(self) -> None:
         with pytest.raises(ValueError):
@@ -353,21 +353,21 @@ class TestAsync:
 
 
 class TestSerialization:
-    def test_to_dict_carries_state_maps_as_index_pairs(self) -> None:
+    def test_to_config_carries_state_maps_as_index_pairs(self) -> None:
         pipe = build([add_one, make_ab, triple], state_maps={1: {"a": "x"}, 0: "k"})
-        data = pipe.to_dict()
+        data = pipe.to_config()
         assert "step_count" not in data
         assert data["state_maps"] == [[0, "k"], [1, [["a", "x"]]]]
         assert data["components"][data["steps"][0]["ref"]]["name"] == "pipe_0"
         assert "return_index" not in data
 
-    def test_to_dict_without_state_maps(self) -> None:
-        assert build([add_one, double]).to_dict()["state_maps"] == []
+    def test_to_config_without_state_maps(self) -> None:
+        assert build([add_one, double]).to_config()["state_maps"] == []
 
 
 class TestEntry:
     def test_exact_keys_and_default_parameters(self) -> None:
-        data = build([add_one, double]).to_dict()
+        data = build([add_one, double]).to_config()
 
         assert list(data) == [
             "type", "name", "description", "steps", "state_maps", "parameters", "components",
@@ -378,29 +378,29 @@ class TestEntry:
         params = [Param(name="x", index=0, kind=Param.KEYWORD_ONLY, type=("int",))]
         pipe = Pipeline("p", "Test pipeline.", [add_one, double], parameters=params)
 
-        assert pipe.to_dict()["parameters"] == [params[0].to_dict()]
+        assert pipe.to_config()["parameters"] == [params[0].to_dict()]
 
     def test_a_shared_step_is_one_component(self) -> None:
         step = to_tool(add_one, name="inc", description="Add one.")
-        data = Pipeline("p", "Test pipeline.", [step, step]).to_dict()
+        data = Pipeline("p", "Test pipeline.", [step, step]).to_config()
 
         assert data["steps"] == [{"ref": "inc"}, {"ref": "inc"}] and list(data["components"]) == ["inc"]
 
     def test_a_lambda_step_needs_its_function(self) -> None:
-        data = Pipeline("p", "Test pipeline.", [lambda x: x]).to_dict()
+        data = Pipeline("p", "Test pipeline.", [lambda x: x]).to_config()
 
         assert data["components"]["p_0"]["needs"] == ["function"]
 
     def test_an_int_binding_source_stays_an_int(self) -> None:
         pipe = Pipeline("p", "Test pipeline.", [make_ab, double], state_maps={0: {0: "x"}})
 
-        assert pipe.to_dict()["state_maps"] == [[0, [[0, "x"]]]]
+        assert pipe.to_config()["state_maps"] == [[0, [[0, "x"]]]]
 
     def test_a_binding_source_that_is_not_json_raises(self) -> None:
         pipe = Pipeline("p", "Test pipeline.", [make_ab, double], state_maps={0: {(1, 2): "x"}})
 
         with pytest.raises(ValueError, match="cannot be written as JSON"):
-            pipe.to_dict()
+            pipe.to_config()
 
 
 class TestSurface:

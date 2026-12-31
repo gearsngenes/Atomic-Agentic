@@ -498,11 +498,11 @@ class TestInvariants:
         graph = abc_graph()
         graph.add_nodes({"me": graph})
 
-        data = graph.to_dict()
+        data = graph.to_config()
 
         assert data["nodes"]["me"] == {"ref": graph.name} and data["parameters"] is None
 
-    def test_to_dict_reflects_current_state(self) -> None:
+    def test_to_config_reflects_current_state(self) -> None:
         graph = abc_graph()
         graph.add_nodes({"x": abc})
         graph.set_state_maps({"x": "k"})
@@ -510,7 +510,7 @@ class TestInvariants:
         graph.set_start(["c"])
         graph.set_returns("k")
         graph.max_traversal_depth = 9
-        data = graph.to_dict()
+        data = graph.to_config()
         assert list(data["nodes"]) == ["a", "b", "c", "x"]
         assert data["state_maps"] == {"x": "k"}
         assert ["c", "x"] in data["edges"]

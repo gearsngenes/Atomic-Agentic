@@ -82,11 +82,11 @@ class LiteLLMEngine(LLMEngine):
         **kwargs:
             Per-call litellm settings merged into every call: ``api_key``,
             ``base_url``, ``api_version``, ``timeout``, ``num_retries``, ...
-            Kept private; ``to_dict`` leaves out ``api_key``, ``base_url``,
+            Kept private; ``to_config`` leaves out ``api_key``, ``base_url``,
             ``api_base`` and secret-looking ones. The
             engine-owned keys (``model``, ``messages``, ``response_format``,
             ``stream``) are rejected. Credentials belong here,
-            not in runtime parameters; ``to_dict`` leaves out
+            not in runtime parameters; ``to_config`` leaves out
             a secret-named runtime parameter.
 
         1. SDK presence check.
