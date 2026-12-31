@@ -1211,7 +1211,40 @@ class TestToolAgentToDict:
 
         d = agent.to_dict()
 
-        assert d["sandbox"]["tools"] == [{"ref": "add"}] and set(d["sandbox"]["components"]) == {"add"}
+        entry = d["components"][d["sandbox"]["ref"]]
+        assert entry["type"] == "Sandbox" and entry["tools"] == [{"ref": "add"}] and "add" in d["components"]
+
+    def test_to_dict_writes_the_tool_agent_settings(self) -> None:
+        d = make_stub_tool_agent(regeneration_limit=2, trace_tool_calls=False).to_dict()
+
+        assert d["instructions"] is None and d["sandbox"] == {"ref": "Sandbox"}
+        assert (d["regeneration_limit"], d["trace_tool_calls"]) == (2, False)
+
+    def test_instructions_are_a_ref(self) -> None:
+        d = make_stub_tool_agent(instructions="Be brief.").to_dict()
+
+        assert d["components"][d["instructions"]["ref"]]["template"] == "Be brief."
+
+    def test_a_shared_sandbox_is_one_component(self) -> None:
+        box = Sandbox([add])
+        first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
+        first.sandbox.register_tool(second)
+
+        d = first.to_dict()
+
+        assert [k for k, v in d["components"].items() if v["type"] == "Sandbox"] == ["Sandbox"]
+        assert d["components"][second.name]["sandbox"] == d["sandbox"]
+
+    def test_a_self_registered_agent_dumps_from_either_end(self) -> None:
+        agent = make_stub_tool_agent()
+        agent.sandbox.register_tool(agent)
+
+        from_agent = agent.to_dict()
+        from_box = agent.sandbox.to_dict()
+
+        assert from_agent["components"]["Sandbox"]["tools"] == [{"ref": agent.name}]
+        assert from_box["tools"] == [{"ref": agent.name}]
+        assert from_box["components"][agent.name]["sandbox"] == {"ref": "Sandbox"}
 
     def test_to_dict_has_no_constants_key(self) -> None:
         assert "constants" not in make_stub_tool_agent().to_dict()
@@ -1276,12 +1309,12 @@ class TestSandboxArgument:
 
     def test_to_dict_reports_the_sandbox_and_follows_a_change(self) -> None:
         agent = make_stub_tool_agent()
-        assert agent.to_dict()["sandbox"]["builtin_level"] == "standard"
+        assert agent.to_dict()["components"]["Sandbox"]["builtin_level"] == "standard"
         assert "toolbox" not in agent.to_dict()
 
         agent.sandbox.builtin_level = "file"
 
-        assert agent.to_dict()["sandbox"]["builtin_level"] == "file"
+        assert agent.to_dict()["components"]["Sandbox"]["builtin_level"] == "file"
 
     def test_a_change_reaches_only_its_own_sandbox_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()

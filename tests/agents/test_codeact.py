@@ -119,6 +119,10 @@ class TestSurface:
         with pytest.raises(error, match=setting):
             setattr(make(), setting, value)
 
+    def test_an_infinite_timeout_cannot_be_written(self) -> None:
+        with pytest.raises(ValueError, match="timeout=inf"):
+            make(timeout=float("inf")).to_dict()
+
     def test_to_dict_reports_the_settings(self) -> None:
         snapshot = make(rewrite_limit=2, timeout=None, stdout_hint_limit=None, trace_tool_calls=False).to_dict()
 

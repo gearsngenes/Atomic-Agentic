@@ -587,18 +587,12 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict[str, Any]:
-        """Return a diagnostic snapshot of this ToolAgent.
-
-        Extends the base Agent snapshot with tool/knob diagnostics.
-        """
-        d = super().to_dict()
-        d.update({
-            "regeneration_limit": self.regeneration_limit,
-            "trace_tool_calls": self._trace_tool_calls,
-            "instructions": (
-                None if self._instructions is None else self._instructions.to_dict()
-            ),
-            "sandbox": self._sandbox.to_dict(),
-        })
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base entry plus ``instructions``, ``sandbox`` (each a ref), ``regeneration_limit``
+        and ``trace_tool_calls``."""
+        d = super()._to_entry(ref)
+        d["instructions"] = None if self._instructions is None else ref(self._instructions)
+        d["sandbox"] = ref(self._sandbox)
+        d["regeneration_limit"] = self._regeneration_limit
+        d["trace_tool_calls"] = self._trace_tool_calls
         return d
