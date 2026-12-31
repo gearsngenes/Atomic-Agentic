@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
 from .atomic import AtomicResult
 
 __all__ = ["ToolResult", "MCPToolResult", "A2AToolResult"]
@@ -51,17 +49,6 @@ class MCPToolResult(ToolResult):
         object.__setattr__(self, "location", self.location.strip())
         AtomicResult.__post_init__(self)
 
-    def to_dict(self) -> dict[str, Any]:
-        data = AtomicResult.to_dict(self)
-        data.update(
-            {
-                "transport_mode": self.transport_mode,
-                "remote_name": self.remote_name,
-                "location": self.location,
-            }
-        )
-        return data
-
 
 @dataclass(frozen=True, slots=True)
 class A2AToolResult(ToolResult):
@@ -96,14 +83,3 @@ class A2AToolResult(ToolResult):
         object.__setattr__(self, "transport_mode", self.transport_mode.strip())
         object.__setattr__(self, "location", self.location.strip())
         AtomicResult.__post_init__(self)
-
-    def to_dict(self) -> dict[str, Any]:
-        data = AtomicResult.to_dict(self)
-        data.update(
-            {
-                "transport_mode": self.transport_mode,
-                "location": self.location,
-                "remote_name": self.remote_name,
-            }
-        )
-        return data

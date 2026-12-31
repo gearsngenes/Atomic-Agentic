@@ -52,13 +52,6 @@ class ToolUsageRecord:
                 f"got {self.call_count!r}."
             )
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return {
-            "tool_name": self.tool_name,
-            "call_count": self.call_count,
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class ToolUsageReport:
@@ -123,14 +116,6 @@ class ToolUsageReport:
                 f"got {self.total_failed!r}."
             )
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return {
-            "by_tool": [r.to_dict() for r in self.by_tool],
-            "total_dispatched": self.total_dispatched,
-            "total_failed": self.total_failed,
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class AgentResult(AtomicResult):
@@ -191,18 +176,6 @@ class AgentResult(AtomicResult):
                 )
         return normalized
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        data = AtomicResult.to_dict(self)
-        data.update(
-            {
-                "run_id": self.run_id,
-                "llm_token_usage": [None if u is None else u.to_dict() for u in self.llm_token_usage],
-                "llm_model_data": self.llm_model_data.to_dict(),
-            }
-        )
-        return data
-
 
 @dataclass(frozen=True, slots=True)
 class ToolAgentResult(AgentResult):
@@ -233,13 +206,6 @@ class ToolAgentResult(AgentResult):
             )
         AgentResult.__post_init__(self)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        data = AgentResult.to_dict(self)
-        data["usage_report"] = None if self.usage_report is None else self.usage_report.to_dict()
-        data["regenerations_used"] = self.regenerations_used
-        return data
-
 
 @dataclass(frozen=True, slots=True)
 class ToolStatementAgentResult(ToolAgentResult):
@@ -257,14 +223,6 @@ class ToolStatementAgentResult(ToolAgentResult):
     """
 
     failed_call_count: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        """``ToolAgentResult.to_dict()`` plus ``failed_call_count``."""
-        # Explicit two-argument super() -- slotted-dataclass gotcha, see
-        # PlanActAgentResult.to_dict.
-        data = super(ToolStatementAgentResult, self).to_dict()
-        data["failed_call_count"] = self.failed_call_count
-        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,20 +244,6 @@ class PlanActAgentResult(ToolStatementAgentResult):
 
     repair_rounds_used: int = 0
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation --
-        extends the inherited ``ToolAgentResult.to_dict()`` (already
-        includes ``usage_report``/``failed_call_count``/``regenerations_used``)
-        with just ``repair_rounds_used``."""
-        # Explicit two-argument super() -- @dataclass(slots=True) rebuilds
-        # the class object to add __slots__, which invalidates the
-        # zero-arg super()'s implicit __class__ closure cell (the same
-        # slotted-dataclass-subclass gotcha records.py's own __post_init__
-        # methods already document and work around).
-        data = super(PlanActAgentResult, self).to_dict()
-        data["repair_rounds_used"] = self.repair_rounds_used
-        return data
-
 
 @dataclass(frozen=True, slots=True)
 class CodeActAgentResult(ToolAgentResult):
@@ -313,12 +257,6 @@ class CodeActAgentResult(ToolAgentResult):
     """
 
     rewrites_used: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        """``ToolAgentResult.to_dict()`` plus ``rewrites_used``."""
-        data = ToolAgentResult.to_dict(self)
-        data["rewrites_used"] = self.rewrites_used
-        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,9 +284,3 @@ class ThinkingAgentResult(AgentResult):
     """
 
     thoughts_produced: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        data = AgentResult.to_dict(self)
-        data["thoughts_produced"] = self.thoughts_produced
-        return data

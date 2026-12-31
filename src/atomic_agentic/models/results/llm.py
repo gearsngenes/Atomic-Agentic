@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
-from ...utils.core import dataclass_record_to_dict
 from .atomic import AtomicResult
 
 __all__ = [
@@ -96,10 +93,6 @@ class TokenUsage:
                 "response_tokens must not exceed generated_tokens; "
                 f"got {self.response_tokens} > {self.generated_tokens}."
             )
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return dataclass_record_to_dict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,10 +255,6 @@ class LLMModelData:
             self._normalize_required_string("provider", self.provider),
         )
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return dataclass_record_to_dict(self)
-
 
 @dataclass(frozen=True, slots=True)
 class RemoteLLMModelData(LLMModelData):
@@ -343,14 +332,3 @@ class LLMResult(AtomicResult):
             )
 
         AtomicResult.__post_init__(self)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        data = AtomicResult.to_dict(self)
-        data.update(
-            {
-                "token_usage": None if self.token_usage is None else self.token_usage.to_dict(),
-                "model_data": self.model_data.to_dict(),
-            }
-        )
-        return data

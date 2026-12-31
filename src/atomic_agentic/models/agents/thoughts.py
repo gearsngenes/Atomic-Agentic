@@ -23,7 +23,3 @@ class QAThought:
 
     question: str
     answer: str
-
-    def to_dict(self) -> dict[str, str]:
-        """Debugging/observability snapshot; never used to rebuild a thought."""
-        return {"question": self.question, "answer": self.answer}

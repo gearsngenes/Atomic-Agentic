@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from typing import Any
 
 from ..results.agents import ToolUsageReport
 from ..results.llm import LLMResult
@@ -82,13 +82,6 @@ class LLMRecord:
                 "LLMRecord.llm_result must be an LLMResult instance, "
                 f"got {type(self.llm_result).__name__}."
             )
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return {
-            "messages": list(self.messages),
-            "llm_result": self.llm_result.to_dict(),
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,20 +192,6 @@ class AgentRecord:
             )
         object.__setattr__(self, "llm_records", tuple(self.llm_records))
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return {
-            "user_prompt": self.user_prompt,
-            "inputs": self.inputs,
-            "generated_response": self.generated_response,
-            "run_id": self.run_id,
-            "agent_name": self.agent_name,
-            "llm_records": [r.to_dict() for r in self.llm_records],
-            "prev_run_id": self.prev.run_id if self.prev is not None else None,
-            "child_ids": [c.run_id for c in self.children],
-            "summary": self.summary,
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class ToolAgentRecord(AgentRecord):
@@ -257,13 +236,6 @@ class ToolAgentRecord(AgentRecord):
                     f"ScriptAttempt instance; got {type(attempt).__name__!r}."
                 )
         object.__setattr__(self, "attempts", tuple(value))
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        d = super(ToolAgentRecord, self).to_dict()
-        d["regenerations_used"] = self.regenerations_used
-        d["attempts"] = [a.to_dict() for a in self.attempts]
-        return d
 
     def usage_report(self) -> ToolUsageReport:
         """
@@ -326,17 +298,6 @@ class PlanActAgentRecord(ToolStatementAgentRecord):
         # attempts, inherited unchanged.
         super(PlanActAgentRecord, self).__post_init__()
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation --
-        extends the inherited ``ToolStatementAgentRecord.to_dict()`` (already
-        includes ``attempts``/``regenerations_used``)
-        with just ``repair_rounds_used``."""
-        # Explicit two-argument super() -- same slotted-dataclass gotcha
-        # __post_init__ documents above; bare super() raises here too.
-        d = super(PlanActAgentRecord, self).to_dict()
-        d["repair_rounds_used"] = self.repair_rounds_used
-        return d
-
 
 @dataclass(frozen=True, slots=True)
 class CodeActAgentRecord(ToolAgentRecord):
@@ -351,12 +312,6 @@ class CodeActAgentRecord(ToolAgentRecord):
     def rewrites_used(self) -> int:
         """Attempts after the first."""
         return max(len(self.attempts) - 1, 0)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        d = super(CodeActAgentRecord, self).to_dict()
-        d["rewrites_used"] = self.rewrites_used
-        return d
 
     def render_as_code(self) -> str:
         """The last attempt's script; ``""`` with no attempts."""
@@ -375,8 +330,6 @@ class ThinkingAgentRecord(AgentRecord):
     ``AgentRecord.llm_records``'s own pattern (the full artifact lives on the
     record, not a span into some agent-level accumulator). The tuple is
     shallow: the thought values are shared with the task, not copied.
-    ``to_dict`` serializes each thought through its own ``to_dict`` when it has
-    one (``QAThought``); any other thought is left as is.
     """
 
     thoughts: tuple[Any, ...] = ()
@@ -395,9 +348,3 @@ class ThinkingAgentRecord(AgentRecord):
                 f"got {type(self.thoughts).__name__}."
             )
         object.__setattr__(self, "thoughts", tuple(self.thoughts))
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        d = super(ThinkingAgentRecord, self).to_dict()
-        d["thoughts"] = [t.to_dict() if hasattr(t, "to_dict") else t for t in self.thoughts]
-        return d

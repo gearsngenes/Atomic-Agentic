@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import asyncio
 import copy
 import keyword
@@ -10,7 +9,6 @@ import sys
 import threading
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Iterator, Mapping
-from dataclasses import fields
 from importlib import metadata
 from types import MappingProxyType
 from typing import Any
@@ -24,7 +22,6 @@ __all__ = [
     "best_effort_copy",
     "check_text",
     "check_text_list",
-    "dataclass_record_to_dict",
     "find_callable",
     "find_non_data",
     "format_missing_dependency",
@@ -33,7 +30,6 @@ __all__ = [
     "normalize_headers",
     "normalize_name_key",
     "normalize_timeout_seconds",
-    "render_value",
     "run_coro_async",
     "run_coro_sync",
     "start_background_loop",
@@ -86,11 +82,6 @@ def is_json_value(value: Any) -> bool:
     return False
 
 
-def render_value(value: Any) -> Any:
-    """``ast.unparse`` of an ``ast.expr``; any other value unchanged."""
-    return ast.unparse(value) if isinstance(value, ast.expr) else value
-
-
 _SCALAR_TYPES = frozenset({str, bytes, int, float, bool, complex, type(None)})
 
 
@@ -132,19 +123,6 @@ def find_non_data(value: Any) -> str | None:
                     stack.extend(base.__iter__(item))
                 break
     return None
-
-
-def dataclass_record_to_dict(record: Any) -> dict[str, Any]:
-    """
-    Serialize a dataclass record into a plain dict, tagged with its concrete
-    class name.
-
-    Generic leaf serializer for frozen dataclass records across the package
-    (e.g. token-usage and model-identity records). Assumes ``record`` is a
-    dataclass instance; this is not a validation boundary.
-    """
-    data = {field.name: getattr(record, field.name) for field in fields(record)}
-    return {"type": type(record).__name__, **data}
 
 
 def format_missing_dependency(

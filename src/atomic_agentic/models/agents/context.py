@@ -127,22 +127,6 @@ class ContextVariable:
         """
         return type(self.value).__name__
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return a dictionary representation of this context variable.
-
-        Built explicitly rather than via ``dataclasses.asdict`` -- that
-        helper only sees real dataclass fields, and ``type`` is a property.
-        """
-        return {
-            "name": self.name,
-            "value": self.value,
-            "description": self.description,
-            "readonly": self.readonly,
-            "render_mode": self.render_mode,
-            "preview_limit": self.preview_limit,
-            "type": self.type,
-        }
-
 
 _FIELDS = ("name", "value", "description", "readonly", "render_mode", "preview_limit")
 
