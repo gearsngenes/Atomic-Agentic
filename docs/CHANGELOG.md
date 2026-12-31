@@ -5,6 +5,39 @@ All notable changes to Atomic-Agentic are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Atomic-Agentic's v2 line is currently pre-1.0 alpha (`2.0.0aN`).
 
+## [2.0.0a40] - 2026-12-31
+
+Saving and rebuilding (Stage 13). Invokables, client hubs and `Sandbox` now write their configuration with `to_config()`, and `atomic_agentic.factories.build_from` builds a working object back from it, with secrets and live objects supplied by the caller. MCP and A2A tools leave the `Tool` hierarchy, `Tool` moves to `invokables/`, and the sandbox's public surface is simplified so it can be saved. This release carries many breaking changes, including the removal of `to_dict()` from almost every class.
+
+### Added
+
+- `to_config()` on invokables, client hubs and `Sandbox` returns the object's current configuration: one entry for the object and one top-level `components` map for everything under it, shared objects written once and referred to by `{"ref": key}`. Secrets and live objects are left out and listed under `needs`.
+- `atomic_agentic.factories.build_from(config, supply=None)` builds the object from that configuration. `supply` is keyed by component and gives the missing settings or a ready object; every problem is reported before anything is built, and hubs it built are closed if building fails. It builds AA's own classes only. Load only configs you trust: a config can name any importable function, and loading imports it.
+- A README section, "Saving and Rebuilding".
+
+### Changed
+
+- breaking: `atomic_agentic.tools` is removed; use `from atomic_agentic import Tool`.
+- breaking: `MCPProxyTool` is `MCPTool` and `A2AProxyTool` is `A2ATool`, imported from `atomic_agentic.mcp` and `atomic_agentic.a2a`. Neither subclasses `Tool`, so they have no `function`, `module`, `qualname`, `to_arg_kwarg`, `execute` or `async_execute`. Their `name` argument is `remote_name`, and `A2AProxyToolResult` is `A2AToolResult`.
+- breaking: `Tool` takes plain callables only. `to_tool` returns an invokable unchanged and raises `TypeError` for a `name` or `description` given with one. `Tool.module` and `Tool.qualname` are removed.
+- breaking: `to_dict()` is `to_config()` on invokables, client hubs and `Sandbox`. Records, results and other value models, and `A2AtomicExecutor`, no longer have `to_dict()`; only `Param` and `A2AtomicSkillMetadata` keep it. `dataclasses.asdict` raises `RecursionError` on the records of a conversation with two or more turns.
+- breaking: The configuration has a new shape: held components are refs into `components`, invokables no longer write `parameters` or `return_type`, hubs write rebuild settings and `needs` in place of the `has_*` and key-list fields, engines write `model`, flags and runtime parameters with no endpoint, secret-looking values are withheld instead of written as `"***"`, mappings are `[source, destination]` pairs and `Pipeline` drops `step_count`.
+- breaking: A `Tool` can be saved only if its function has a `module:qualname` path: for a lambda, nested function, instance method, `partial`, or a function defined in a notebook or a script run as `__main__`, `to_config()` raises `ValueError`.
+- breaking: `PlanAskAgent.questions_supplier` is a tuple of `str` for a fixed list, no longer an invokable.
+- breaking: `Sandbox.define`, `undefine`, `defined`, `defined_attrs` and `instance_level="retain"` are removed; give a script a class with `add_import`. A script can no longer set attributes on or subclass a host class, and no class source is shown to the model.
+- breaking: `Sandbox.allow` and `revoke` are `set_member_access(name, accept=|reject=)`, which takes an imported name or a builtin type name; calling it with neither list removes the declaration. Declarations no longer add up along a class hierarchy (the nearest declared class in the MRO decides alone), and `remove_import` can drop or hand down a declaration.
+- breaking: `Sandbox(instance_level=...)` is `keep_instances: bool`, default `False`.
+- breaking: `LLMEngine` requires `model`, so custom engine subclasses must pass it. `LiteLLMEngine` takes no `client`, and `to_llm` accepts no `litellm.Router`.
+- breaking: `LLMEngine.require_usage` is removed. A response with no usage object never raises, and `LLMResult.token_usage` and the entries of `AgentResult.llm_token_usage` may be `None`.
+- breaking: `AtomicInvokable._extra_description` and `A2AtomicSkillMetadata.extra_description` are removed (an older server's field is ignored). Generic `A2ATool` guidance is part of its default description, so replacing the description replaces it.
+- `Tool` lives in `atomic_agentic.invokables`, beside `PromptTemplate`.
+- Fallback descriptions of remote tools drop the word "proxy", and a rejected remote tool name is labelled "tool name".
+- The MCP and A2A tool examples are renamed to `04_MCPTool.py` and `05_A2ATool.py`, and `03_Tool_wrapping_test.py` is removed.
+
+### Fixed
+
+- A wrapping tool no longer prints parameter descriptions twice.
+
 ## [2.0.0a39.post4] - 2026-12-29
 
 Statement agents on `Sandbox.run`. `ReActAgent` and `PlanActAgent` now vet and run each statement through the same sandbox call as `CodeActAgent`, so the three tool agents share one vet, one attribute and builtin gate and one tool-call trace. The statement parser, hoisting, concurrency and the second gate module are gone. `PlanActAgent` runs its plan one statement at a time and both families share one `statements_limit` budget. `Sandbox.run` now returns a filtered namespace. This release carries breaking changes.
