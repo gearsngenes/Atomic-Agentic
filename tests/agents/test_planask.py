@@ -42,6 +42,10 @@ PLAN_ASK_END = "==== PLAN-ASK INSTRUCTIONS [END] ===="
 RESPONSES = ["a1", "a2", "REPLY"]
 
 
+def fixed_questions() -> list[str]:
+    return ["Q?"]
+
+
 class TestConstruction:
     def test_a_list_or_tuple_is_kept_as_a_tuple(self) -> None:
         agent = make_planask_agent(questions=["Q1?", " Q2? "])
@@ -125,10 +129,7 @@ class TestConstruction:
             make_planask_agent(questions_limit=3)
 
     def test_to_config_carries_both_slots(self) -> None:
-        def gen() -> list[str]:
-            return ["Q?"]
-
-        data = make_planask_agent(questions=gen).to_config()
+        data = make_planask_agent(questions=fixed_questions).to_config()
 
         assert data["thinking_instructions"] == {"ref": "tests_thinking_instructions"}
         assert data["questions_supplier"] == {"ref": "tests_questions_supplier"}

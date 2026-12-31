@@ -386,10 +386,9 @@ class TestEntry:
 
         assert data["steps"] == [{"ref": "inc"}, {"ref": "inc"}] and list(data["components"]) == ["inc"]
 
-    def test_a_lambda_step_needs_its_function(self) -> None:
-        data = Pipeline("p", "Test pipeline.", [lambda x: x]).to_config()
-
-        assert data["components"]["p_0"]["needs"] == ["function"]
+    def test_a_lambda_step_cannot_be_serialized(self) -> None:
+        with pytest.raises(ValueError, match="no import path"):
+            Pipeline("p", "Test pipeline.", [lambda x: x]).to_config()
 
     def test_an_int_binding_source_stays_an_int(self) -> None:
         pipe = Pipeline("p", "Test pipeline.", [make_ab, double], state_maps={0: {0: "x"}})

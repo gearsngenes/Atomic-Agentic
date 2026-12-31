@@ -53,6 +53,10 @@ def pick(a: int) -> str:
     return "big" if a > 1 else "small"
 
 
+def route(**state: Any) -> None:
+    return None
+
+
 def roundtrip(obj: Serializable, supply: dict[str, Any] | None = None) -> Any:
     """Build ``obj`` again from its config, through JSON, and check the config is unchanged."""
     config = json.loads(json.dumps(obj.to_config()))
@@ -74,11 +78,6 @@ class TestInvokables:
         rebuilt = roundtrip(Tool(add, name="adder", description="Adds."))
 
         assert rebuilt.invoke({"a": 2}).result == 3
-
-    def test_a_tool_with_no_path_takes_a_supplied_function(self) -> None:
-        tool = Tool(lambda a: a, name="same", description="Same.")
-
-        assert roundtrip(tool, {"same": {"function": lambda a: a}}).invoke({"a": 4}).result == 4
 
     def test_a_prompt_template(self) -> None:
         prompt = PromptTemplate(
@@ -222,18 +221,14 @@ class TestComposites:
         assert rebuilt.invoke({"a": 3}).result == original.invoke({"a": 3}).result
 
     def test_a_graph(self) -> None:
-        def route(**state: Any) -> None:
-            return None
-
         original = Graph(
             "g", "A graph.", {"one": add, "two": double}, [("one", "two")], "one",
             {"one": "result", "two": {}}, returns="result", max_traversal_depth=7,
             collision_handling_order=["two"],
         )
         original.add_edges([("two", route)])
-        router = original.nodes["two"].routers[0]
 
-        rebuilt = roundtrip(original, {router.name: {"function": route}})
+        rebuilt = roundtrip(original)
 
         assert rebuilt.invoke({"a": 2}).result == original.invoke({"a": 2}).result == 3
 
@@ -273,15 +268,15 @@ class TestProblems:
             build_from({}, [])  # type: ignore[arg-type]
 
     def test_every_problem_is_reported_at_once_and_nothing_is_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        config = Pipeline("p", "Two.", [Tool(lambda a: a, name="f", description="F."), add]).to_config()
+        config = Pipeline("p", "Two.", [add, double]).to_config()
         config["components"]["p_1"]["type"] = "Nope"
         monkeypatch.setattr(Tool, "__init__", lambda *a, **k: pytest.fail("built"))
 
         with pytest.raises(ValueError) as caught:
-            build_from(config, {"stray": {}})
+            build_from(config, {"stray": {}, "p_0": {"function": add}})
 
         message = str(caught.value)
-        assert "needs ['function']" in message and "unknown type 'Nope'" in message and "'stray'" in message
+        assert "does not need" in message and "unknown type 'Nope'" in message and "'stray'" in message
 
     @pytest.mark.parametrize(
         "change, supply, match",

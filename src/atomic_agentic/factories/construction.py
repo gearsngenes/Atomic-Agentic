@@ -215,14 +215,12 @@ def _binding(written: str | list[list[Any]]) -> Any:
 
 
 def _make_tool(cls: type, entry: Mapping[str, Any], get: Get, supplied: dict[str, Any]) -> Tool:
-    function = supplied.get("function")
-    if function is None:
-        module, _, qualname = entry["function"].partition(":")
-        function = importlib.import_module(module)
-        for part in qualname.split("."):
-            function = getattr(function, part)
-        if isinstance(function, Tool):  # ``@to_tool`` puts a Tool where the function was
-            function = function.function
+    module, _, qualname = entry["function"].partition(":")
+    function = importlib.import_module(module)
+    for part in qualname.split("."):
+        function = getattr(function, part)
+    if isinstance(function, Tool):  # ``@to_tool`` puts a Tool where the function was
+        function = function.function
     return cls(function, name=entry["name"], description=entry["description"])
 
 

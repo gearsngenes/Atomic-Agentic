@@ -614,20 +614,20 @@ class TestToolFunctionPath:
         assert _path_of(Maker.build) == f"{__name__}:Maker.build"
         assert "needs" not in Tool(Maker.build).to_config()
 
-    def test_functions_with_no_path_give_none(self) -> None:
+    def test_functions_with_no_path_raise(self) -> None:
         def nested(a: int) -> int:
             return a
 
         for function in (lambda a: a, nested, MAKER.method):
-            data = Tool(function, "t", "T.").to_config()
-            assert data["function"] is None
-            assert data["needs"] == ["function"]
+            with pytest.raises(ValueError, match="no import path"):
+                _path_of(function)
 
-    def test_a_rebound_name_gives_none(self, monkeypatch) -> None:
+    def test_a_rebound_name_raises(self, monkeypatch) -> None:
         original = rebound
         monkeypatch.setattr(sys.modules[__name__], "rebound", with_default)
 
-        assert _path_of(original) is None
+        with pytest.raises(ValueError, match="no import path"):
+            _path_of(original)
 
     @pytest.mark.parametrize(
         "spec_name, expected",
@@ -644,7 +644,11 @@ class TestToolFunctionPath:
         main.script_function = script_function
         monkeypatch.setitem(sys.modules, "__main__", main)
 
-        assert _path_of(script_function) == expected
+        if expected is None:
+            with pytest.raises(ValueError, match="no import path"):
+                _path_of(script_function)
+        else:
+            assert _path_of(script_function) == expected
 
     def test_dumping_imports_nothing(self) -> None:
         def orphan(a: int) -> int:
@@ -654,6 +658,7 @@ class TestToolFunctionPath:
         tool = Tool(orphan, "t", "T.")
         before = set(sys.modules)
 
-        assert tool.to_config()["function"] is None
+        with pytest.raises(ValueError, match="no import path"):
+            tool.to_config()
         assert set(sys.modules) == before
 

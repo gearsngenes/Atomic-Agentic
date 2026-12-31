@@ -247,25 +247,26 @@ class Tool(AtomicInvokable):
     # Serialization
     # ------------------------------------------------------------------ #
     def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
-        """The base settings plus ``function``.
+        """The base settings plus ``function``, a ``"module:qualname"`` path
+        that leads back to this function (or to a ``Tool`` of it).
 
-        ``function`` is a ``"module:qualname"`` path that leads back to this
-        function (or to a ``Tool`` of it), else ``None``, which ``needs`` then
-        names. The schema comes from
-        the function, so a ``set_defaults`` or ``remove_defaults`` made after
-        construction is not written.
+        A function with no such path raises ``ValueError``: a lambda, a nested
+        function, an instance method, a ``partial``, or anything defined in a
+        notebook or a script run directly. The schema comes from the function,
+        so a ``set_defaults`` or ``remove_defaults`` made after construction is
+        not written.
         """
         d = super()._to_entry(ref)
 
-        path = None
         found = find_callable(self._function)
         if found is not None:
-            path_name, target = found
+            path, target = found
             if isinstance(target, Tool):
                 target = target.function
             if target == self._function:
-                path = path_name
-        d["function"] = path
-        if path is None:
-            d["needs"] = ["function"]
-        return d
+                d["function"] = path
+                return d
+        raise ValueError(
+            f"{type(self).__name__}.{self.name}: cannot be serialized, its function has no "
+            "import path. Define it with 'def' at the top level of an importable module."
+        )

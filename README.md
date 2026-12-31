@@ -770,7 +770,6 @@ Path("agent.json").write_text(json.dumps(agent.to_config()))
 config = json.loads(Path("agent.json").read_text())
 agent = build_from(config, supply={
     "OpenAIEngine": {"client": client},  # settings for one component
-    "shout": {"function": shout},        # a function with no import path
 })
 ```
 
@@ -779,6 +778,11 @@ headers. `supply` is keyed by component name; each value is a dict of those
 settings, or a ready object used instead of building one. Only an engine's
 `client` may be left out, in which case the engine creates its own. Every
 problem is reported together, before anything is built.
+
+A tool can be saved only if its function has an import path: define it with
+`def` at the top level of a module you import. For a lambda, a nested function,
+an instance method, or a function in a notebook or the script you run,
+`to_config()` raises.
 
 Conversations, records and attachments are not part of a config, and only
 AA's own classes are built (supply an object for your own). **Load only

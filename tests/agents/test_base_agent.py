@@ -27,6 +27,11 @@ from .conftest import param_source
 
 ROLE_PROMPT = "You are a deterministic test writer."
 
+
+def post_resp(resp: Any) -> Any:
+    return resp
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Minimal concrete Agent fixture (for abstract-API tests)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -4409,10 +4414,7 @@ class TestAgentEntry:
         assert data["context_map"] == [[0, "first"]]
 
     def test_a_mapping_response_to_post_is_written_as_pairs(self) -> None:
-        def post(resp: Any) -> Any:
-            return resp
-
-        agent = make_value_agent("r", post_invoke=post, response_to_post={0: "resp"})
+        agent = make_value_agent("r", post_invoke=post_resp, response_to_post={0: "resp"})
 
         assert agent.to_config()["response_to_post"] == [[0, "resp"]]
 

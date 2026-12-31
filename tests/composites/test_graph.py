@@ -507,11 +507,15 @@ class TestResultAndModes:
         assert all(r.levelno == logging.DEBUG for r in records)
 
 
+def route_nowhere(**kwargs: Any) -> None:
+    return None
+
+
 class TestSerialization:
     def test_to_config(self) -> None:
         graph = build(
             {"a": abc, "b": echo},
-            [("a", "b"), ("a", router_returning(None))],
+            [("a", "b"), ("a", route_nowhere)],
             ["a"],
             state_maps={"a": {"a": "x"}},
             returns=["x"],
