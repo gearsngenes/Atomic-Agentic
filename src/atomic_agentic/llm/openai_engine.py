@@ -12,6 +12,7 @@ except ImportError as _exc:
     _SDK_IMPORT_ERROR = _exc
 import os
 from typing import (
+    Callable,
     Any,
     Dict,
     List,
@@ -110,8 +111,7 @@ class OpenAIEngine(LLMEngine):
     valid). ``strict`` is the one AA behavior attribute: a validated, settable
     bool that only shapes the structured-output envelope. Timeout and retry are
     the SDK client's own settings (``timeout``, ``max_retries``), passed through
-    ``client_kwargs``. ``require_usage`` (base) controls a response with no
-    usage object.
+    ``client_kwargs``.
     """
 
     _RESERVED_RUNTIME_KEYS = frozenset({"model", "input", "instructions", "stream"})
@@ -163,12 +163,11 @@ class OpenAIEngine(LLMEngine):
             )
 
         # 3. Base init, then engine state.
-        super().__init__(name=name, description=description or "OpenAI LLM Engine")
+        super().__init__(model=model, name=name, description=description or "OpenAI LLM Engine")
         self._attachments: Dict[str, Mapping[str, Any]] = {}
         self._client: OpenAI | AsyncOpenAI = (
             client if client is not None else OpenAI(**client_kwargs)
         )
-        self.model = model
         self.strict = True
 
     # ------------------------------------------------------------------ #
@@ -348,7 +347,7 @@ class OpenAIEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract OpenAI Responses API token usage into an OpenAITokenUsage record.
 
@@ -371,16 +370,12 @@ class OpenAIEngine(LLMEngine):
         ``cache_write_tokens`` both default to ``None`` (not reported).
 
         ``response_tokens`` is derived as ``output_tokens - reasoning_tokens``.
-        A response with no usage object raises unless ``require_usage`` is
-        ``False``, which yields an all-zero record.
+        A response with no usage object
+        gives ``None``.
         """
         usage = response.usage
         if usage is None:
-            if not self.require_usage:
-                return OpenAITokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError("OpenAI response did not include usage.")
+            return None
 
         output_details = usage.output_tokens_details
         reasoning_tokens = output_details.reasoning_tokens if output_details is not None else 0
@@ -489,17 +484,9 @@ class OpenAIEngine(LLMEngine):
     # Introspection
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Diagnostic snapshot for OpenAIEngine, without secrets.
-
-        Includes model and the strict flag in addition to
-        base engine info (which carries the runtime parameters). Does not expose ``client_kwargs`` contents (which may
-        include API keys).
-        """
-        base = super().to_dict()
-        base.update({
-            "model": self.model,
-            "strict": self.strict,
-        })
-        return base
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``strict``; ``needs`` leads with ``client``."""
+        d = super()._to_entry(ref)
+        d["strict"] = self.strict
+        d["needs"] = ["client", *d.get("needs", [])]
+        return d

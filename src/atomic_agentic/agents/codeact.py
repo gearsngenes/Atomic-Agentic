@@ -43,7 +43,7 @@ from ..models.agents.records import CodeActAgentRecord, LLMRecord
 from ..models.agents.tasks import CodeActTask
 from ..models.results.agents import CodeActAgentResult
 from ..utils.agents import strip_code_fence
-from ..utils.core import best_effort_copy, find_non_data
+from ..utils.core import best_effort_copy, find_non_data, is_json_value
 from ..utils.codeact import render_script_failure
 
 logger = logging.getLogger(__name__)
@@ -184,10 +184,12 @@ class CodeActAgent(ToolAgent):
             )
         self._stdout_hint_limit = value
 
-    def to_dict(self) -> dict[str, Any]:
-        """``ToolAgent.to_dict()`` plus the three settings."""
-        d = super().to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """``ToolAgent``'s entry plus the three settings (``ValueError`` for an infinite ``timeout``)."""
+        d = super()._to_entry(ref)
         d["rewrite_limit"] = self._rewrite_limit
+        if not is_json_value(self._timeout):
+            raise ValueError(f"{self.full_name}: timeout={self._timeout!r} cannot be written as JSON.")
         d["timeout"] = self._timeout
         d["stdout_hint_limit"] = self._stdout_hint_limit
         return d
@@ -313,7 +315,7 @@ class CodeActAgent(ToolAgent):
     def _commit(self, task: CodeActTask, namespace: dict[str, Any]) -> None:
         """Write the script's data variables, leaving out ``__result__``;
         readonly ones are skipped by the write. The namespace ``Sandbox.run``
-        returned already lacks the sandbox's own names (tools, defined classes,
+        returned already lacks the sandbox's own names (tools,
         imports and dunders).
 
         Each value is copied (``copy.deepcopy``, one memo) before it is

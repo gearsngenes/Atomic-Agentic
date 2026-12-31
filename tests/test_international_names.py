@@ -18,7 +18,7 @@ from atomic_agentic.agents.react import ReActAgent
 from atomic_agentic.composites.pipeline import Pipeline
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 from .fake_engines import FakeLLMEngine
 
@@ -116,8 +116,8 @@ class TestParameters:
     def test_tool_schema_key_is_composed(self) -> None:
         tool = Tool(function=_add, name=DEC, description="Adds.")
         assert tool.name == COMP
-        assert COMP in json.dumps(tool.to_dict(), ensure_ascii=False)
-        assert DEC not in json.dumps(tool.to_dict(), ensure_ascii=False)
+        assert COMP in json.dumps(tool.to_config(), ensure_ascii=False)
+        assert DEC not in json.dumps(tool.to_config(), ensure_ascii=False)
 
 
 class TestGraphState:

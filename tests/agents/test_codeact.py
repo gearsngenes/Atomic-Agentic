@@ -23,6 +23,8 @@ from atomic_agentic.models.results.agents import CodeActAgentResult
 
 from ..fake_engines import FakeLLMEngine
 
+from ..sandbox_helpers import import_class
+
 MODES = ("sync", "async")
 
 
@@ -117,8 +119,12 @@ class TestSurface:
         with pytest.raises(error, match=setting):
             setattr(make(), setting, value)
 
-    def test_to_dict_reports_the_settings(self) -> None:
-        snapshot = make(rewrite_limit=2, timeout=None, stdout_hint_limit=None, trace_tool_calls=False).to_dict()
+    def test_an_infinite_timeout_cannot_be_written(self) -> None:
+        with pytest.raises(ValueError, match="timeout=inf"):
+            make(timeout=float("inf")).to_config()
+
+    def test_to_config_reports_the_settings(self) -> None:
+        snapshot = make(rewrite_limit=2, timeout=None, stdout_hint_limit=None, trace_tool_calls=False).to_config()
 
         assert snapshot["rewrite_limit"] == 2 and snapshot["timeout"] is None
         assert snapshot["stdout_hint_limit"] is None and snapshot["trace_tool_calls"] is False
@@ -274,7 +280,6 @@ class TestAct:
         assert [a.status for a in record.attempts] == ["failed", "done"]
         assert record.attempts[0].source == "price_of('muffin')"
         assert len(record.attempts[1].calls) == 1
-        record.to_dict()
 
     def test_without_tracing_there_is_no_report(self) -> None:
         agent = make("__result__ = price_of('tea')", trace_tool_calls=False)
@@ -325,7 +330,7 @@ class TestContext:
 
     def test_a_saved_class_instance_is_a_copy_of_the_namespaces(self) -> None:
         script = "class Box:\n    pass\nbox = Box()\nbox.items = [1]\n__result__ = box"
-        agent = make(script, tools=Sandbox([price_of], is_codeact=True, instance_level="remember"), context_map=["box"])
+        agent = make(script, tools=Sandbox([price_of], is_codeact=True, keep_instances=True), context_map=["box"])
         remember(agent, ContextVariable(name="box", value=0))
 
         result = agent.invoke({"prompt": "go"}).result
@@ -387,7 +392,7 @@ class TestContext:
     def test_instances_of_script_classes_are_written(self) -> None:
         agent = make(
             "class A:\n    pass\nitem = A()",
-            tools=Sandbox([price_of], is_codeact=True, instance_level="remember"), context_map=["item"],
+            tools=Sandbox([price_of], is_codeact=True, keep_instances=True), context_map=["item"],
         )
         remember(agent, ContextVariable(name="item", value=None))
 
@@ -407,22 +412,7 @@ class TestContext:
         assert result.result == 7
         first = agent.get_conversation().records[-1].attempts[0]
         assert type(first.error).__name__ == "ScriptContainmentError"
-        assert "instance_level='forget'" in str(first.error)
-
-    def test_a_retained_instance_is_usable_in_a_later_invoke(self) -> None:
-        first = (
-            "class Cart:\n    def __init__(self, items):\n        self.items = items\n"
-            "    def total(self):\n        return sum([price_of(i) for i in self.items])\n"
-            "cart = Cart(['tea', 'tea'])"
-        )
-        agent = make(
-            first, "__result__ = cart.total()",
-            tools=Sandbox([price_of], is_codeact=True, instance_level="retain"), context_map=["cart"],
-        )
-        remember(agent, ContextVariable(name="cart", value=None))
-        agent.invoke({"prompt": "go"})
-
-        assert agent.invoke({"prompt": "go"}).result == 6
+        assert "keep_instances=False" in str(first.error)
 
     def test_a_class_a_script_defines_is_not_saved(self) -> None:
         agent = make(
@@ -438,7 +428,7 @@ class TestContext:
 
     def test_a_variable_that_cannot_be_copied_is_skipped_with_a_warning(self, caplog) -> None:
         sandbox = Sandbox([price_of], is_codeact=True)
-        sandbox.define(_NoCopy)
+        import_class(sandbox, _NoCopy)
         agent = make("kept = [1]\nbad = _NoCopy()", tools=sandbox, context_map=["kept", "bad"])
         remember(agent, ContextVariable(name="kept", value=None), ContextVariable(name="bad", value=None))
 

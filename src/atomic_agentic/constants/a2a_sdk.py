@@ -72,11 +72,11 @@ ATOMIC_RESULT_KEY = "__atomic_result__"
 
 
 # =============================================================================
-# A2AProxyTool generic-mode Part<->dict key vocabulary
+# A2ATool generic-mode Part<->dict key vocabulary
 # =============================================================================
 # Used by:
 # - utils/a2a.py: _dict_to_part/_part_to_dict conversion
-# - tools/a2a_sdk.py: A2AProxyTool generic-mode signature description
+# - a2a/a2a_tool.py: A2ATool generic-mode signature description
 #
 # Each generic-mode `parts` item is a plain dict describing exactly one
 # a2a-sdk Part. PART_CONTENT_KEYS names the four mutually-exclusive content
@@ -98,10 +98,10 @@ PART_CONTENT_KEYS: tuple[str, ...] = (
 
 
 # =============================================================================
-# A2AProxyTool generic-mode Param descriptions
+# A2ATool generic-mode Param descriptions
 # =============================================================================
 # Used by:
-# - tools/a2a_sdk.py: A2AProxyTool._build_tool_signature's generic-mode
+# - a2a/a2a_tool.py: A2ATool._signature's generic-mode
 #   "parts"/"metadata" Params
 #
 # Spelled out in full (every key, its type, when to set it) rather than a

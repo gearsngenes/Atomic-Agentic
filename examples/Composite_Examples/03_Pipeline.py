@@ -8,7 +8,7 @@ Demonstrates:
 - state_maps={step_index: map}: store, filter or rename a step's response; the
   last step takes none, its raw response is the result (a final callable reshapes it)
 - the optional parameters= override for an input only a later step declares
-- a Pipeline used as a step of another Pipeline, and to_dict()
+- a Pipeline used as a step of another Pipeline, and to_config()
 
 Run from the repo root:
     python examples/Composite_Examples/03_Pipeline.py
@@ -140,9 +140,9 @@ def nesting_demo() -> None:
         state_maps={0: "message"},
     )
     print("result:", outer.invoke({"a": 3, "b": 4}).result)
-    data = outer.to_dict()
-    print("to_dict keys :", sorted(data))
-    print("outer steps  :", [step["name"] for step in data["steps"]])
+    data = outer.to_config()
+    print("to_config keys:", sorted(data))
+    print("outer steps  :", [data["components"][step["ref"]]["name"] for step in data["steps"]])
     print("state_maps   :", data["state_maps"])
 
 

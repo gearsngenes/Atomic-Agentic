@@ -55,13 +55,10 @@ class TestQAThought:
         assert QAThought("q", "a") != QAThought("q", "b")
         assert hash(QAThought("q", "a")) == hash(QAThought("q", "a"))
 
-    def test_to_dict_returns_the_two_fields(self) -> None:
-        assert QAThought("q", "a").to_dict() == {"question": "q", "answer": "a"}
-
     def test_no_validation(self) -> None:
         thought = QAThought(5, None)  # type: ignore[arg-type]
 
-        assert thought.to_dict() == {"question": 5, "answer": None}
+        assert (thought.question, thought.answer) == (5, None)
 
 
 class TestAskTasks:
@@ -86,24 +83,21 @@ class TestAskTasks:
         assert task.thoughts == []
 
 
-class TestThinkingRecordSerialization:
-    def test_qa_thoughts_serialize_through_their_to_dict(self) -> None:
+class TestThinkingRecordThoughts:
+    def test_the_record_keeps_qa_thoughts(self) -> None:
         agent = _qa_agent(["a0", "a1", "REPLY"])
 
         agent.invoke({"prompt": "hi"})
-        data = agent.get_conversation().records[-1].to_dict()
+        thoughts = agent.get_conversation().records[-1].thoughts
 
-        assert data["thoughts"] == [
-            {"question": "Q0", "answer": "a0"},
-            {"question": "Q1", "answer": "a1"},
-        ]
+        assert [(t.question, t.answer) for t in thoughts] == [("Q0", "a0"), ("Q1", "a1")]
 
-    def test_string_thoughts_pass_through_unchanged(self) -> None:
+    def test_string_thoughts_are_kept_unchanged(self) -> None:
         agent = make_stub_thinker(["t0", "REPLY"], done_after=1, record_enabled=True)
 
         agent.invoke({"prompt": "hi"})
 
-        assert agent.get_conversation().records[-1].to_dict()["thoughts"] == ["t0"]
+        assert agent.get_conversation().records[-1].thoughts == ("t0",)
 
     def test_thoughts_stay_objects_on_the_record_itself(self) -> None:
         agent = _qa_agent(["a0", "a1", "REPLY"])

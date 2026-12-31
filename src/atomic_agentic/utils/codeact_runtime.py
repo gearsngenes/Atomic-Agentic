@@ -129,8 +129,8 @@ def _make_gates(
 ) -> tuple[Callable[..., Any], Callable[..., type], type]:
     """
     The attribute gate, the class-creation hook and the ``type`` of one namespace.
-    They share its script-class registry ``script`` (the classes built this run) and the sandbox's defined
-    classes; an object of either kind is "own".
+    They share its script-class registry ``script`` (the classes built this run); an object of one
+    is "own".
     """
     table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
     base_types = [
@@ -139,19 +139,27 @@ def _make_gates(
     ]
 
     base_type_ids = {id(t) for t in base_types} | {id(object)}
-    defined = {id(record.cls): record.cls for record in sandbox.defined.values()}
     trusted = {id(cls) for clause in sandbox.imports for cls in clause.classes}  # what the imports vouch for
 
     def is_script(cls: type) -> bool:
         return script.get(id(cls)) is cls
 
     def is_own(cls: type) -> bool:
-        return is_script(cls) or defined.get(id(cls)) is cls
+        return is_script(cls)
+
+    def declaration(cls: type) -> type | None:
+        """The first class along ``cls``'s MRO declared with ``set_member_access``, else ``None``."""
+        return next((c for c in _mro(cls) if isinstance(table.get(id(c)), TypeAccess)), None)
 
     def listing(cls: type, name: str) -> tuple[type | None, bool]:
         """The first class along ``cls``'s MRO whose entry lists ``name`` (else ``None``), and
-        whether any class along it has an entry. The entries of every class along the MRO count."""
-        chain = [c for c in _mro(cls) if id(c) in table]
+        whether any class along it has an entry. Every level-table entry counts; of the
+        declarations only the nearest does."""
+        nearest = declaration(cls)
+        chain = [
+            c for c in _mro(cls)
+            if id(c) in table and (c is nearest or not isinstance(table[id(c)], TypeAccess))
+        ]
         return next((c for c in chain if name in table[id(c)]), None), bool(chain)
 
     def is_trusted(cls: type) -> bool:
@@ -159,8 +167,8 @@ def _make_gates(
         return any(id(c) in trusted for c in _mro(cls))
 
     def declared(cls: type) -> bool:
-        """Whether some class along ``cls``'s MRO was declared with ``allow`` (a ``TypeAccess`` rule, not a level table)."""
-        return any(isinstance(table[id(c)], TypeAccess) for c in _mro(cls) if id(c) in table)
+        """Whether a declaration applies to ``cls``."""
+        return declaration(cls) is not None
 
     def imported(obj: Any, name: str, is_class: bool) -> Any:
         """
@@ -239,8 +247,7 @@ def _make_gates(
         chain = (*_mro(obj), *_mro(type(obj))) if is_class else _mro(owner)
 
         if write:
-            # a defined class is the developer's own object: scripts may write its instances, never the class
-            if not own or dunder or hidden(chain, name) or (is_class and defined.get(id(obj)) is obj):
+            if not own or dunder or hidden(chain, name):
                 _refuse(f"assigning {what}")
             return obj
 
@@ -269,7 +276,7 @@ def _make_gates(
             return members[name]
 
         # 4. A class itself (str.upper, Cart.from_list), taken from the listed class; an imported
-        #    class, when allow has not declared it, by its public names
+        #    class, when no declaration applies to it, by its public names
         if is_class:
             listed_by = listing(obj, name)[0]
             if listed_by is not None:
@@ -278,7 +285,7 @@ def _make_gates(
                 return imported(obj, name, True)
 
         # 5. Any other object: its type's entries along the MRO; an instance of an imported class,
-        #    when allow has not declared its type, by its public names
+        #    when no declaration applies to its type, by its public names
         base, has_entry = listing(type(obj), name)
         if base is None:
             if not is_class and not declared(owner) and is_trusted(owner) and not name.startswith("_"):
@@ -298,7 +305,7 @@ def _make_gates(
         for base in bases:
             if isinstance(base, type) and issubclass(base, BaseException):
                 _refuse(f"an exception class as a base of class {name!r}")
-            # a defined class with a metaclass would bring that metaclass in implicitly
+            # a base with a metaclass would bring that metaclass in implicitly
             if not (any(base is t for t in base_types) or (is_own(base) and type(base) is type)):
                 _refuse(f"a base of class {name!r}")
 
@@ -392,8 +399,6 @@ def build_namespace(
     for name, tool in tools.items():
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
-    for name, record in sandbox.defined.items():  # a plain class: not wrapped, not traced
-        namespace[name] = record.cls
     for clause in sandbox.imports:  # a registered import is not traced either
         namespace.update(bind_import(clause))
     return namespace
@@ -466,7 +471,7 @@ def execute_script(
 _CONTAINERS = (dict, list, tuple, set, frozenset)
 
 
-def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: Container[int]) -> Iterator[Any]:
+def find_script_instances(value: Any, script: Mapping[int, type], trusted_ids: Container[int]) -> Iterator[Any]:
     """
     Yield each instance, found in ``value``, of a class the script wrote
     (``script[id(cls)] is cls``). Never runs script code.
@@ -478,7 +483,7 @@ def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: C
     4. A builtin exception is read through its ``args``, ``__cause__`` and
        ``__context__``.
     4b. A bound method is read through its receiver (``MethodType``'s descriptor).
-    5. An instance of a defined class (one along its MRO, read through ``type``'s
+    5. An instance of an imported class (one along its MRO, read through ``type``'s
        descriptor) is read through its raw instance dictionary,
        ``object.__getattribute__(item, "__dict__")``, so no attribute hook runs.
        Nothing else is read: not ``__slots__``, properties or C-level state.
@@ -512,7 +517,7 @@ def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: C
                     stack.extend(base.__iter__(item))
                 break
         else:
-            if any(id(c) in defined_ids for c in _mro(cls)):
+            if any(id(c) in trusted_ids for c in _mro(cls)):
                 try:
                     fields = object.__getattribute__(item, "__dict__")
                 except AttributeError:
@@ -521,7 +526,7 @@ def find_script_instances(value: Any, script: Mapping[int, type], defined_ids: C
                     stack.extend(dict.values(fields))
 
 
-def scrub_error(error: BaseException, script: Mapping[int, type], defined_ids: Container[int]) -> None:
+def scrub_error(error: BaseException, script: Mapping[int, type], trusted_ids: Container[int]) -> None:
     """
     Make ``error`` safe to print or log: rewrite, in place, every ``args`` entry
     that is or holds an instance of a script-written class, in ``error``, its
@@ -542,7 +547,7 @@ def scrub_error(error: BaseException, script: Mapping[int, type], defined_ids: C
         args = BaseException.__getattribute__(current, "args")
         replaced = []
         for entry in args:
-            found = next(find_script_instances(entry, script, defined_ids), None)
+            found = next(find_script_instances(entry, script, trusted_ids), None)
             if found is None:
                 replaced.append(entry)
                 continue

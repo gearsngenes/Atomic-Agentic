@@ -9,6 +9,7 @@ from ..invokables.atomic_invokable import AtomicInvokable
 from ..llm.base import LLMEngine
 from ..models.agents.records import LLMRecord
 from ..models.agents.tasks import AgentTask
+from ..utils.core import is_json_value
 from .base import Agent
 
 
@@ -263,9 +264,12 @@ class BasicAgent(Agent):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict:
-        """Return a diagnostic snapshot including the instructions."""
-        d = super().to_dict()
-        d["instructions"] = self._instructions.to_dict()
-        d["response_schema"] = self.response_schema
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base entry plus ``instructions`` and ``response_schema`` (``ValueError`` if not JSON)."""
+        d = super()._to_entry(ref)
+        d["instructions"] = ref(self.instructions)
+        schema = None if self.response_schema is None else dict(self.response_schema)
+        if not is_json_value(schema):
+            raise ValueError(f"{self.full_name}: response_schema cannot be written as JSON.")
+        d["response_schema"] = schema
         return d

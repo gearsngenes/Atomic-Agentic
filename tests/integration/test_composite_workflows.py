@@ -9,7 +9,7 @@ import pytest
 from atomic_agentic.composites import Graph, Pipeline, Router
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult, RouterResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 
 pytestmark = [pytest.mark.integration]

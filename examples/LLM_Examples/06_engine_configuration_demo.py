@@ -14,8 +14,8 @@ load_dotenv()
 # OpenAIEngine; runtime-parameter names are each provider's own, so another
 # engine takes its own names. `strict` exists on OpenAIEngine and MistralEngine
 # only; attach/detach exist on the OpenAI, Anthropic, Gemini and Mistral
-# engines only. `update_runtime_parameters` and `require_usage` are on every
-# engine (Anthropic always reports usage).
+# engines only. `update_runtime_parameters` is on every
+# engine.
 api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
     raise SystemExit("Set OPENAI_API_KEY to run this demo.")
@@ -64,13 +64,6 @@ result = engine.invoke({
     "output_structure": schema,
 })
 print("structured result:", result.result)
-
-# --- require_usage: tolerate providers that omit usage ---
-# With False, a response that has no usage object reports all-zero token usage
-# instead of raising. This response does report usage, so the counts are real.
-engine.require_usage = False
-result = engine.invoke({"messages": [{"role": "user", "content": "Say hi."}]})
-print("token usage:", result.token_usage)
 
 # --- attach: a file rides along on every later call ---
 with tempfile.TemporaryDirectory() as folder:

@@ -7,8 +7,10 @@ import pytest
 
 from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import MCPToolResult
+from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
-from atomic_agentic.tools.mcp import MCPProxyTool
+from atomic_agentic.utils.serialization import Serializable
+from atomic_agentic import Tool
 from atomic_agentic.utils.core import normalize_name_key
 
 def param(
@@ -91,6 +93,9 @@ class FakeMCPClientHub(MCPClientHub):
     def name(self) -> str | None:
         return self._hub_name
 
+    def _to_entry(self, ref: Any) -> dict[str, Any]:
+        return {"type": type(self).__name__, "name": self.name}
+
     def list_tools(self) -> dict[str, dict[str, Any]]:
         return dict(self._tools)
 
@@ -106,22 +111,16 @@ class FakeMCPClientHub(MCPClientHub):
             raise self.async_error
         return self.async_result if self.async_result is not None else self.result
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "transport_mode": self.transport_mode,
-            "location": self.location,
-        }
-
 
 def make_tool(
     *,
     hub: FakeMCPClientHub | None = None,
     remote_name: str = "search",
-) -> MCPProxyTool:
-    return MCPProxyTool(hub or FakeMCPClientHub(), remote_name)
+) -> MCPTool:
+    return MCPTool(hub or FakeMCPClientHub(), remote_name)
 
 
-class TestMCPProxyToolConstruction:
+class TestMCPToolConstruction:
     def test_valid_construction_with_existing_hub(self) -> None:
         hub = FakeMCPClientHub()
         tool = make_tool(hub=hub)
@@ -130,7 +129,7 @@ class TestMCPProxyToolConstruction:
         assert tool.remote_name == "search"
         assert tool.name == "search"
         assert tool.description == "Remote search tool."
-        assert tool.full_name == "MCPProxyTool.search"
+        assert tool.full_name == "MCPTool.search"
 
     def test_description_is_replaceable_through_setter(self) -> None:
         tool = make_tool()
@@ -148,7 +147,7 @@ class TestMCPProxyToolConstruction:
 
         tool = make_tool(hub=hub)
 
-        assert tool.description == "MCP proxy tool 'search'"
+        assert tool.description == "MCP tool 'search'"
 
     def test_blank_remote_name_raises_hub_not_found(self) -> None:
         with pytest.raises(KeyError, match="not found"):
@@ -158,9 +157,9 @@ class TestMCPProxyToolConstruction:
         hub = FakeMCPClientHub()
 
         with pytest.raises(TypeError):
-            MCPProxyTool(hub, "search", "local_search")  # type: ignore[call-arg]
+            MCPTool(hub, "search", "local_search")  # type: ignore[call-arg]
         with pytest.raises(TypeError):
-            MCPProxyTool(hub, "search", description="x")  # type: ignore[call-arg]
+            MCPTool(hub, "search", description="x")  # type: ignore[call-arg]
 
     def test_missing_remote_tool_raises(self) -> None:
         hub = FakeMCPClientHub(tools={})
@@ -169,7 +168,7 @@ class TestMCPProxyToolConstruction:
             make_tool(hub=hub)
 
 
-class TestMCPProxyToolSignatureAndMetadata:
+class TestMCPToolSignatureAndMetadata:
     def test_parameters_and_return_type_come_from_mcp_metadata(self) -> None:
         tool = make_tool()
 
@@ -222,7 +221,7 @@ class TestMCPProxyToolSignatureAndMetadata:
             make_tool(hub=hub)
 
 
-class TestMCPProxyToolInvocation:
+class TestMCPToolInvocation:
     def test_extract_result_mode_returns_structured_result(self) -> None:
         hub = FakeMCPClientHub(
             result={
@@ -330,34 +329,33 @@ class TestMCPProxyToolInvocation:
         with pytest.raises(RuntimeError, match="isError=True"):
             tool.invoke({"query": "hello"})
 
-    def test_execute_lets_a_hub_failure_propagate(self) -> None:
+    def test_invoke_lets_a_hub_failure_propagate(self) -> None:
         hub = FakeMCPClientHub(error=RuntimeError("transport boom"))
         tool = make_tool(hub=hub)
 
         with pytest.raises(RuntimeError, match="transport boom"):
             tool.invoke({"query": "hello"})
 
-    def test_execute_propagates_the_hubs_own_exception_type(self) -> None:
+    def test_invoke_propagates_the_hubs_own_exception_type(self) -> None:
         hub = FakeMCPClientHub(error=ConnectionError("known failure"))
         tool = make_tool(hub=hub)
 
         with pytest.raises(ConnectionError, match="known failure"):
             tool.invoke({"query": "hello"})
 
-    def test_to_arg_kwarg_returns_empty_args_and_copy_of_kwargs(self) -> None:
+    def test_arguments_returns_a_copy_of_the_inputs(self) -> None:
         tool = make_tool()
         inputs = {"query": "hello"}
 
-        args, kwargs = tool.to_arg_kwarg(inputs)
+        arguments = tool._arguments(inputs)
 
-        assert args == ()
-        assert kwargs == {"query": "hello"}
-        assert kwargs is not inputs
+        assert arguments == {"query": "hello"}
+        assert arguments is not inputs
 
 
-class TestMCPProxyToolAsync:
+class TestMCPToolAsync:
     @staticmethod
-    def _limit_tool(hub_cls: Any = FakeMCPClientHub) -> tuple[Any, MCPProxyTool]:
+    def _limit_tool(hub_cls: Any = FakeMCPClientHub) -> tuple[Any, MCPTool]:
         metadata = search_metadata()
         metadata["parameters"] = [
             param("query", 0, type_="str"),
@@ -402,14 +400,14 @@ class TestMCPProxyToolAsync:
         assert result.result == "async answer"
         assert hub.async_calls == [("search", {"query": "hello", "top_k": 5})]
 
-    def test_async_execute_lets_a_hub_failure_propagate(self) -> None:
+    def test_async_invoke_lets_a_hub_failure_propagate(self) -> None:
         hub = FakeMCPClientHub(async_error=RuntimeError("transport boom"))
         tool = make_tool(hub=hub)
 
         with pytest.raises(RuntimeError, match="transport boom"):
             asyncio.run(tool.async_invoke({"query": "hello"}))
 
-    def test_async_execute_propagates_the_hubs_own_exception_type(self) -> None:
+    def test_async_invoke_propagates_the_hubs_own_exception_type(self) -> None:
         hub = FakeMCPClientHub(async_error=ConnectionError("known failure"))
         tool = make_tool(hub=hub)
 
@@ -417,7 +415,7 @@ class TestMCPProxyToolAsync:
             asyncio.run(tool.async_invoke({"query": "hello"}))
 
 
-class TestMCPProxyToolMakeResult:
+class TestMCPToolMakeResult:
     def test_invoke_returns_mcp_tool_result(self) -> None:
         tool = make_tool()
 
@@ -446,16 +444,16 @@ class TestMCPProxyToolMakeResult:
 
         assert result.location == "python"
 
-    def test_to_dict_includes_transport_fields(self) -> None:
+    def test_result_carries_transport_fields(self) -> None:
         tool = make_tool()
 
-        data = tool.invoke({"query": "hello"}).to_dict()
+        result = tool.invoke({"query": "hello"})
 
-        assert data["transport_mode"] == "stdio"
-        assert data["remote_name"] == "search"
-        assert data["location"] == "python"
-        assert "endpoint" not in data
-        assert "command" not in data
+        assert result.transport_mode == "stdio"
+        assert result.remote_name == "search"
+        assert result.location == "python"
+        assert not hasattr(result, "endpoint")
+        assert not hasattr(result, "command")
 
     def test_async_invoke_also_returns_mcp_tool_result(self) -> None:
         hub = FakeMCPClientHub(
@@ -473,32 +471,7 @@ class TestMCPProxyToolMakeResult:
         assert result.remote_name == "search"
 
 
-class TestMCPProxyToolResultHook:
-    def test_execute_returns_payload_with_transport_fields(self) -> None:
-        tool = make_tool()
-
-        payload = tool.execute((), {"query": "hello"})
-
-        assert set(payload) == {"transport_mode", "remote_name", "location", "result"}
-        assert payload["transport_mode"] == "stdio"
-        assert payload["remote_name"] == tool.remote_name
-        assert payload["location"] == "python"
-
-    def test_async_execute_returns_payload_with_transport_fields(self) -> None:
-        hub = FakeMCPClientHub(
-            async_result={"structuredContent": {"result": "x"}, "isError": False}
-        )
-        tool = make_tool(hub=hub)
-
-        payload = asyncio.run(tool.async_execute((), {"query": "hello"}))
-
-        assert payload == {
-            "transport_mode": "stdio",
-            "remote_name": tool.remote_name,
-            "location": "python",
-            "result": "x",
-        }
-
+class TestMCPToolResultHook:
     def test_invoke_populates_transport_fields(self) -> None:
         tool = make_tool()
 
@@ -520,13 +493,14 @@ class TestMCPProxyToolResultHook:
         assert type(result) is MCPToolResult
         assert result.transport_mode == "stdio"
         assert result.remote_name == tool.remote_name
+        assert result.location == "python"
 
-    def test_no_make_result_and_no_hook_overrides(self) -> None:
+    def test_is_not_a_function_backed_tool(self) -> None:
         tool = make_tool()
 
-        assert not hasattr(tool, "make_result")
-        assert "_invoke_impl" not in MCPProxyTool.__dict__
-        assert "_async_invoke_impl" not in MCPProxyTool.__dict__
+        assert not isinstance(tool, Tool)
+        for attr in ("function", "module", "qualname", "to_arg_kwarg", "execute", "async_execute"):
+            assert not hasattr(tool, attr)
 
 
 class TestNaming:
@@ -564,7 +538,7 @@ class TestNaming:
             hub_name="files", tools={"search": search_metadata(description="")}
         )
         tool = make_tool(hub=hub)
-        assert tool.description == "MCP proxy tool 'files_search'"
+        assert tool.description == "MCP tool 'files_search'"
 
         tool.description = "Replaced."
         assert tool.description == "Replaced."
@@ -586,17 +560,49 @@ class TestNaming:
             assert not hasattr(tool, attr)
 
 
-class TestMCPProxyToolHeadersAndSerialization:
-    def test_to_dict_includes_remote_and_client_metadata(self) -> None:
+class TestMCPToolHeadersAndSerialization:
+    def test_to_config_refers_to_the_hub_in_components(self) -> None:
         tool = make_tool()
 
-        data = tool.to_dict()
+        data = tool.to_config()
 
-        assert data["type"] == "MCPProxyTool"
-        assert data["name"] == "search"
-        assert data["remote_name"] == "search"
-        assert data["raw_metadata"] == {"title": "Search"}
-        assert data["client_hub"]["transport_mode"] == "stdio"
+        assert data == {
+            "type": "MCPTool",
+            "name": "search",
+            "description": tool.description,
+            "remote_name": "search",
+            "client_hub": {"ref": "FakeMCPClientHub"},
+            "components": {"FakeMCPClientHub": {"type": "FakeMCPClientHub", "name": None}},
+        }
+
+    def test_a_hub_shared_by_two_tools_has_one_entry(self) -> None:
+        hub = FakeMCPClientHub(tools={"search": search_metadata(), "fetch": search_metadata()}, hub_name="docs")
+
+        tools = [MCPTool(hub, "search"), MCPTool(hub, "fetch")]
+
+        class Holder(Serializable):
+            name = "holder"
+
+            def _to_entry(self, ref):
+                return {"tools": [ref(tool) for tool in tools]}
+
+        data = Holder().to_config()
+
+        assert list(data["components"]) == ["docs", "docs_search", "docs_fetch"]
+        assert data["components"]["docs_fetch"]["client_hub"] == {"ref": "docs"}
+
+    def test_a_real_hub_is_written_without_connecting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(MCPClientHub, "_fetch_tools", lambda self: {"search": search_metadata()})
+        hub = MCPClientHub("python", "stdio", name="docs")
+
+        def _refuse(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("to_dict must not connect")
+
+        monkeypatch.setattr(MCPClientHub, "_connect_session", _refuse)
+
+        data = MCPTool(hub, "search").to_config()
+
+        assert data["components"] == {"docs": hub.to_config()}
 
 
 class TestPackage:
@@ -624,9 +630,9 @@ COMP = "\u0c15\u0c48"
 DEC = "\u0c15\u0c46\u0c56"
 
 
-class TestProxyNameNormalization:
+class TestToolNameNormalization:
     def test_joined_name_is_normalized_and_remote_name_stays_raw(self) -> None:
         hub = FakeMCPClientHub(tools={DEC: search_metadata()}, hub_name=DEC)
-        tool = MCPProxyTool(hub, DEC)
+        tool = MCPTool(hub, DEC)
         assert tool.name == normalize_name_key(f"{COMP}_{COMP}")
         assert tool.remote_name == DEC

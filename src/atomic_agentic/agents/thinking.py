@@ -10,6 +10,7 @@ ceiling; those are strategy decisions made inside the hooks.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from .basic import BasicAgent
@@ -82,7 +83,7 @@ class ThinkingAgent(BasicAgent):
     # A concrete strategy stores its slot as ``self._thinking_instructions`` (an
     # ``AtomicInvokable`` from ``self._slot``, with its own default text) before
     # ``super().__init__()``. The base owns the rest: the property, the signature
-    # source, the render step and the ``to_dict`` key. A bare strategy with no
+    # source, the render step and the ``to_config`` key. A bare strategy with no
     # slot leaves it ``None`` and renders its thinking prompt another way.
     _thinking_instructions: AtomicInvokable | None = None
 
@@ -124,11 +125,11 @@ class ThinkingAgent(BasicAgent):
             )
         task.thinking_instructions = text
 
-    def to_dict(self) -> dict:
-        """Diagnostic snapshot including the thinking instructions."""
-        d = super().to_dict()
-        if self._thinking_instructions is not None:
-            d["thinking_instructions"] = self._thinking_instructions.to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The ``BasicAgent`` entry plus ``thinking_instructions``."""
+        d = super()._to_entry(ref)
+        thinking = self.thinking_instructions
+        d["thinking_instructions"] = None if thinking is None else ref(thinking)
         return d
 
     # ------------------------------------------------------------------ #

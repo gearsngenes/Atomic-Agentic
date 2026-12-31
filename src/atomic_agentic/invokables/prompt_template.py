@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..models.parameters import Param
 from ..utils.core import normalize_name_key
+from ..utils.serialization import write_parameters
 from ..utils.parameters import _normalize_prompt_template
 from .atomic_invokable import AtomicInvokable
 
@@ -134,8 +135,12 @@ class PromptTemplate(AtomicInvokable):
         """Pure CPU, so no thread offload."""
         return self._invoke_impl(inputs)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Standard invokable metadata plus the normalized ``template``."""
-        d = super().to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base settings plus the normalized ``template`` and its ``parameters``.
+
+        A parameter default that is not JSON raises ``ValueError``.
+        """
+        d = super()._to_entry(ref)
         d["template"] = self._template
+        d["parameters"] = write_parameters(self.parameters, label=self.full_name)
         return d

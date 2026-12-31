@@ -12,8 +12,9 @@ from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
 from ..models.results import GraphResult
 from ..adapters import to_tool
-from ..utils.binding import Binding, normalize_binding, slice_response
+from ..utils.binding import Binding, normalize_binding, slice_response, write_binding
 from ..utils.core import normalize_name_key, run_coro_sync, validate_name
+from ..utils.serialization import write_parameters
 
 logger = logging.getLogger(__name__)
 
@@ -160,9 +161,7 @@ class Graph(AtomicInvokable):
 
         # 4. base init
         if parameters is None:
-            parameters = [
-                Param(name="kwargs", index=0, kind=Param.VAR_KEYWORD, type=("Any",))
-            ]
+            parameters = self._default_parameters()
         super().__init__(
             name=name,
             description=description,
@@ -185,6 +184,11 @@ class Graph(AtomicInvokable):
         self._returns = returns_value
         self._max_traversal_depth = depth
         self._collision_handling_order = order_value
+
+    @staticmethod
+    def _default_parameters() -> list[Param]:
+        """The signature of a graph given none: a single ``**kwargs``."""
+        return [Param(name="kwargs", index=0, kind=Param.VAR_KEYWORD, type=("Any",))]
 
     # ---------------------------------------------------------------- #
     # Shared validators (constructor and mutators)
@@ -763,35 +767,29 @@ class Graph(AtomicInvokable):
     # ---------------------------------------------------------------- #
     # Serialization
     # ---------------------------------------------------------------- #
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize the graph's nodes, state maps, edges and knobs."""
-        data = super().to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base entry plus the current topology (``nodes`` and routers as refs), the
+        knobs and ``parameters`` (``None`` when they are the single ``**kwargs``)."""
+        d = super()._to_entry(ref)
         edges: list[list[Any]] = []
         for node_name, node in self._nodes.items():
             edges.extend([node_name, target] for target in node.outgoing)
-            edges.extend([node_name, router.to_dict()] for router in node.routers)
-        data.update(
-            {
-                "nodes": {
-                    node_name: node.invokable.to_dict()
-                    for node_name, node in self._nodes.items()
-                },
-                "state_maps": {
-                    node_name: dict(node.state_map)
-                    if isinstance(node.state_map, dict)
-                    else node.state_map
-                    for node_name, node in self._nodes.items()
-                    if node.state_map is not None
-                },
-                "edges": edges,
-                "start": list(self._start),
-                "returns": list(self._returns)
-                if isinstance(self._returns, tuple)
-                else self._returns,
-                "max_traversal_depth": self._max_traversal_depth,
-                "collision_handling_order": list(self._collision_handling_order)
-                if self._collision_handling_order is not None
-                else None,
-            }
+            edges.extend([node_name, ref(router)] for router in node.routers)
+        d["nodes"] = {node_name: ref(node.invokable) for node_name, node in self._nodes.items()}
+        d["state_maps"] = {
+            node_name: write_binding(node.state_map, label=f"{self.full_name} node {node_name!r}")
+            for node_name, node in self._nodes.items()
+            if node.state_map is not None
+        }
+        d["edges"] = edges
+        d["start"] = list(self._start)
+        d["returns"] = list(self._returns) if isinstance(self._returns, tuple) else self._returns
+        d["max_traversal_depth"] = self._max_traversal_depth
+        d["collision_handling_order"] = (
+            None if self._collision_handling_order is None else list(self._collision_handling_order)
         )
-        return data
+        d["parameters"] = (
+            None if self.parameters == self._default_parameters()
+            else write_parameters(self.parameters, label=self.full_name)
+        )
+        return d

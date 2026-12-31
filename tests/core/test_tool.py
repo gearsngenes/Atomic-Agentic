@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import sys
+import types
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,7 +12,8 @@ import pytest
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results.tools import ToolResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
+from atomic_agentic.adapters import to_tool
 
 
 def add(a: int, b: int) -> int:
@@ -100,17 +104,6 @@ def make_param(
     return OptionalParam(**fields, default=default)
 
 
-class _ExtraDescriptionTool(Tool):
-    """Tool whose _extra_description is a fixed string, for flow/Tool chaining tests."""
-
-    def __init__(self, *args: Any, extra: str, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._extra = extra
-
-    def _extra_description(self) -> str:
-        return self._extra
-
-
 class TestToolConstruction:
     def test_valid_construction_from_callable(self) -> None:
         tool = Tool(
@@ -123,8 +116,6 @@ class TestToolConstruction:
         assert tool.description == "Add values."
         assert tool.full_name == "Tool.add"
         assert tool.function is add
-        assert tool.module == add.__module__
-        assert tool.qualname == add.__qualname__
 
     def test_inferred_metadata(self) -> None:
         tool = Tool(function=add)
@@ -166,38 +157,20 @@ class TestToolConstruction:
         ]
         assert tool.return_type == ("str",)
 
-    def test_to_dict_includes_tool_metadata(self) -> None:
+    def test_to_config_includes_tool_metadata(self) -> None:
         tool = Tool(
             function=add,
             name="add",
             description="Add values.",
         )
 
-        data = tool.to_dict()
+        data = tool.to_config()
 
         assert data["type"] == "Tool"
         assert data["name"] == "add"
         assert data["description"] == "Add values."
-        assert data["module"] == add.__module__
-        assert data["qualname"] == add.__qualname__
-        assert data["return_type"] == ["int"]
-
-
-class TestToolExtraDescription:
-    def test_plain_callable_backed_tool_has_no_extra_description(self) -> None:
-        tool = Tool(function=add, name="add")
-
-        assert tool._extra_description() == ""
-        assert tool.description == tool._description
-
-    def test_invokable_backed_tool_chains_wrapped_extra_description(self) -> None:
-        inner = _ExtraDescriptionTool(
-            function=add, name="add_extra", extra="inner extra"
-        )
-        tool = Tool(function=inner, name="chained_add")
-
-        assert tool._extra_description() == "inner extra"
-
+        assert data["function"] == f"{__name__}:add"
+        assert "module" not in data and "qualname" not in data
 
 
 class TestToolBindingBasic:
@@ -477,7 +450,7 @@ class TestToolExecutionEdgeCases:
 
 
 class AddInvokable(AtomicInvokable):
-    """Small AtomicInvokable test double for natural-callable Tool wrapping."""
+    """Small AtomicInvokable test double for the refusal tests."""
 
     def __init__(self, *, name: str = "add_invokable") -> None:
         super().__init__(
@@ -497,52 +470,22 @@ class AddInvokable(AtomicInvokable):
         return self._invoke_impl(inputs)
 
 
-class TestToolNaturalAtomicInvokableWrapping:
-    def test_construction_infers_name_and_description_from_invokable(self) -> None:
-        invokable = AddInvokable(name="add_invokable")
-        tool = Tool(function=invokable)
+class TestToolRefusesInvokables:
+    @pytest.mark.parametrize("overrides", [{}, {"name": "custom", "description": "Custom."}])
+    def test_an_invokable_raises(self, overrides: dict[str, str]) -> None:
+        with pytest.raises(TypeError, match="already invokable"):
+            Tool(function=AddInvokable(), **overrides)
 
-        assert tool.name == "add_invokable"
-        assert tool.description == "Add invokable."
-        assert tool.function is invokable
+    def test_a_tool_raises(self) -> None:
+        with pytest.raises(TypeError, match="already invokable"):
+            Tool(Tool(add, "add", "Add."), "again")
 
-    def test_schema_reuses_invokable_declared_parameters(self) -> None:
-        tool = Tool(function=AddInvokable())
-
-        assert [(p.name, p.kind, getattr(p, "default", "<required>")) for p in tool.parameters] == [
-            ("a", Param.POSITIONAL_OR_KEYWORD, "<required>"),
-            ("b", Param.POSITIONAL_OR_KEYWORD, 0),
-        ]
-        assert tool.return_type == ("int",)
-
-    def test_sync_invoke_returns_unwrapped_result(self) -> None:
-        tool = Tool(function=AddInvokable())
-
-        assert tool.invoke({"a": 2, "b": 3}).result == 5
-
-    def test_async_invoke_dispatches_through_invokable_async_call(self) -> None:
-        tool = Tool(function=AddInvokable())
-
-        result = asyncio.run(tool.async_invoke({"a": 2, "b": 3}))
-
-        assert result.result == 5
-
-    def test_explicit_name_and_description_override_invokable_inference(self) -> None:
-        tool = Tool(function=AddInvokable(), name="custom", description="Custom.")
-
-        assert tool.name == "custom"
-        assert tool.description == "Custom."
-
-    def test_set_defaults_on_wrapper_tool_does_not_change_wrapped_invokable(self) -> None:
+    def test_a_bound_invoke_method_is_a_plain_callable(self) -> None:
         inner = AddInvokable()
-        tool = Tool(function=inner)
-        before = inner.parameters
 
-        tool.set_defaults({"a": 10})
+        tool = Tool(function=inner.invoke, name="bound", description="Bound.")
 
-        assert tool.parameters_map["a"].default == 10
-        assert inner.parameters == before
-        assert not inner.parameters_map["a"].has_default
+        assert tool.function == inner.invoke
 
 
 class TestToolInvokeHook:
@@ -569,7 +512,7 @@ class TestToolInvokeHook:
         assert seen == [((1,), {"flag": True})]
 
     def test_async_invoke_returns_tool_result_for_each_target_kind(self) -> None:
-        for fn in (add, async_add, AddInvokable()):
+        for fn in (add, async_add):
             tool = Tool(function=fn, name="t", description="T.")
             result = asyncio.run(tool.async_invoke({"a": 2, "b": 3}))
             assert isinstance(result, ToolResult)
@@ -620,3 +563,102 @@ class TestToolInvokeHook:
 
     def test_no_result_fields_hook(self) -> None:
         assert not hasattr(Tool, "_result_fields")
+
+
+def test_the_old_tools_package_is_gone() -> None:
+    assert importlib.util.find_spec("atomic_agentic.tools") is None
+
+
+@to_tool
+def decorated_add(a: int, b: int) -> int:
+    """Add two integers."""
+    return a + b
+
+
+def with_default(a: int, b: int = 2) -> int:
+    """Add two integers."""
+    return a + b
+
+
+def rebound(a: int) -> int:
+    """Return a."""
+    return a
+
+
+class Maker:
+    def method(self, a: int) -> int:
+        """Return a."""
+        return a
+
+    @classmethod
+    def build(cls, a: int) -> int:
+        """Return a."""
+        return a
+
+
+MAKER = Maker()
+
+
+def _path_of(function) -> str | None:
+    return Tool(function, "t", "T.").to_config()["function"]
+
+
+class TestToolFunctionPath:
+    def test_to_tool_decorated_function_gives_its_path(self) -> None:
+        data = Tool(decorated_add.function, "t", "T.").to_config()
+
+        assert data["function"] == f"{__name__}:decorated_add"
+        assert decorated_add.to_config()["function"] == f"{__name__}:decorated_add"
+
+    def test_classmethod_gives_its_path(self) -> None:
+        assert _path_of(Maker.build) == f"{__name__}:Maker.build"
+        assert "needs" not in Tool(Maker.build).to_config()
+
+    def test_functions_with_no_path_raise(self) -> None:
+        def nested(a: int) -> int:
+            return a
+
+        for function in (lambda a: a, nested, MAKER.method):
+            with pytest.raises(ValueError, match="no import path"):
+                _path_of(function)
+
+    def test_a_rebound_name_raises(self, monkeypatch) -> None:
+        original = rebound
+        monkeypatch.setattr(sys.modules[__name__], "rebound", with_default)
+
+        with pytest.raises(ValueError, match="no import path"):
+            _path_of(original)
+
+    @pytest.mark.parametrize(
+        "spec_name, expected",
+        [("jobs.report", "jobs.report:script_function"), ("jobs.__main__", None), (None, None)],
+    )
+    def test_main_module_uses_the_name_it_was_run_as(self, monkeypatch, spec_name, expected) -> None:
+        def script_function(a: int) -> int:
+            return a
+
+        script_function.__module__ = "__main__"
+        script_function.__qualname__ = "script_function"
+        main = types.ModuleType("__main__")
+        main.__spec__ = None if spec_name is None else types.SimpleNamespace(name=spec_name)
+        main.script_function = script_function
+        monkeypatch.setitem(sys.modules, "__main__", main)
+
+        if expected is None:
+            with pytest.raises(ValueError, match="no import path"):
+                _path_of(script_function)
+        else:
+            assert _path_of(script_function) == expected
+
+    def test_dumping_imports_nothing(self) -> None:
+        def orphan(a: int) -> int:
+            return a
+
+        orphan.__module__ = "not_imported_module"
+        tool = Tool(orphan, "t", "T.")
+        before = set(sys.modules)
+
+        with pytest.raises(ValueError, match="no import path"):
+            tool.to_config()
+        assert set(sys.modules) == before
+

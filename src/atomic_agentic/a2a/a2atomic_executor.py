@@ -34,7 +34,7 @@ class A2AtomicExecutor(AgentExecutor):
     SKILL_ROUTING_KEY entry fails the task the same way an unknown skill id
     does. There is no natural-language/generic fallback here -- reachability
     for a foreign, non-AA-aware caller is a registration-time choice (wrap
-    the capability in an Agent/JsonToolAgent instead of a bare Tool), not new
+    the capability in an Agent instead of a bare Tool), not new
     executor logic.
     """
 
@@ -96,14 +96,13 @@ class A2AtomicExecutor(AgentExecutor):
     def _build_skill_metadata(remote_name: str, invokable: AtomicInvokable) -> A2AtomicSkillMetadata:
         """
         The one place AtomicInvokable-awareness meets A2AtomicSkillMetadata --
-        raw `_description` (not the rendered getter) and `_extra_description()`
-        called directly, so the receiving proxy builds its own parameter-
-        bullet block from `params` without duplicating it.
+        raw `_description` (not the rendered getter), so the receiving side
+        builds its own parameter-bullet block from `params` without
+        duplicating it.
         """
         return A2AtomicSkillMetadata(
             remote_name=remote_name,
             description=invokable._description,
-            extra_description=invokable._extra_description(),
             params=tuple(invokable.parameters),
             return_type=invokable.return_type,
         )
@@ -271,13 +270,3 @@ class A2AtomicExecutor(AgentExecutor):
         """
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
         await updater.cancel()
-
-    # ------------------------------------------------------------------ #
-    # Serialization
-    # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "type": type(self).__name__,
-            "invokable_names": list(self._invokables.keys()),
-            "invokable_count": len(self._invokables),
-        }

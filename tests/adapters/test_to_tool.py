@@ -9,11 +9,11 @@ from atomic_agentic.a2a.a2a_client_hub import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import OptionalParam, Param
+from atomic_agentic.mcp import MCPTool
 from atomic_agentic.mcp.mcp_client_hub import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
-from atomic_agentic.tools.a2a_sdk import A2AProxyTool
-from atomic_agentic.tools.base import Tool
-from atomic_agentic.tools.mcp import MCPProxyTool
+from atomic_agentic.a2a import A2ATool
+from atomic_agentic import Tool
 
 from ..agents.conftest import make_stub_tool_agent
 
@@ -153,12 +153,6 @@ class FakeMCPClientHub(MCPClientHub):
         self.calls.append((remote_name, dict(inputs)))
         return self.result
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "transport_mode": self.transport_mode,
-            "location": self.location,
-        }
-
 
 def a2a_sdk_skill_metadata(
     *,
@@ -168,7 +162,6 @@ def a2a_sdk_skill_metadata(
     return A2AtomicSkillMetadata(
         remote_name=remote_name,
         description=description,
-        extra_description="",
         params=(
             make_param("a", 0, type_="int"),
             make_param("b", 1, type_="int"),
@@ -298,32 +291,14 @@ class TestToToolExistingTool:
 
         assert result is original
 
-    def test_existing_tool_with_overrides_returns_wrapper_without_mutating_original(self) -> None:
-        original = Tool(
-            function=add,
-            name="add",
-            description="Add values.",
-        )
+    def test_existing_tool_with_overrides_raises_without_mutating_original(self) -> None:
+        original = Tool(function=add, name="add", description="Add values.")
 
-        result = to_tool(
-            original,
-            name="sum_values",
-            description="Sum values.",
-        )
-
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-
-        assert result.name == "sum_values"
-        assert result.description == "Sum values."
-        assert result.full_name == "Tool.sum_values"
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="sum_values", description="Sum values.")
 
         assert original.name == "add"
         assert original.description == "Add values."
-        assert original.full_name == "Tool.add"
-
-        assert result.invoke({"a": 2, "b": 3}).result == 5
 
     def test_existing_tool_without_overrides_preserves_metadata(self) -> None:
         original = Tool(
@@ -338,22 +313,13 @@ class TestToToolExistingTool:
         assert original.name == "add"
         assert original.description == "Add values."
 
-    def test_existing_tool_wrapper_preserves_omitted_metadata(self) -> None:
-        original = Tool(
-            function=add,
-            name="add",
-            description="Add values.",
-        )
+    def test_description_alone_on_an_invokable_raises(self) -> None:
+        original = EchoInvokable()
 
-        result = to_tool(original, name="sum_values")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, description="Other.")
 
-        assert result is not original
-        assert result.function is original
-        assert result.name == "sum_values"
-        assert result.description == "Add values."
-
-        assert original.name == "add"
-        assert original.description == "Add values."
+        assert original.description == "Echo invokable."
 
     def test_existing_tool_rejects_remote_name_keyword(self) -> None:
         original = Tool(function=add, name="add", description="Add values.")
@@ -374,94 +340,96 @@ class TestToToolPositionalOverrides:
         assert tool.name == "adder"
         assert tool.description == "Adds two ints."
 
-    def test_existing_tool_accepts_positional_name(self) -> None:
+    def test_positional_name_on_an_invokable_raises(self) -> None:
         def add(a: int, b: int) -> int:
             return a + b
 
         original = to_tool(add)
 
-        renamed = to_tool(original, "renamed")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, "renamed")
 
-        assert renamed is not original
-        assert renamed.name == "renamed"
-        assert renamed.function is original
+        assert original.name == "add"
 
     def test_no_fourth_positional_parameter(self) -> None:
         with pytest.raises(TypeError):
             to_tool(FakeMCPClientHub(), None, None, "search")  # type: ignore[misc]
 
 
-class TestToToolExistingProxyTool:
+class TestToToolExistingRemoteTool:
     """`to_tool()`'s route 1 ("already a Tool") must work uniformly across
-    plain `Tool` and every proxy-tool subtype (`MCPProxyTool`,
-    `A2AProxyTool` in both skill and generic mode) --
+    `Tool`, `MCPTool` and `A2ATool` (in both skill and generic
+    mode) --
     an explicit Pass 4 checklist item that was previously unverified."""
 
-    def test_mcp_proxy_tool_without_overrides_returned_unchanged(self) -> None:
-        original = MCPProxyTool(FakeMCPClientHub(), "search")
+    def test_mcp_tool_without_overrides_returned_unchanged(self) -> None:
+        original = MCPTool(FakeMCPClientHub(), "search")
 
         result = to_tool(original)
 
         assert result is original
 
-    def test_mcp_proxy_tool_with_overrides_wraps_by_reference(self) -> None:
-        original = MCPProxyTool(FakeMCPClientHub(), "search")
+    def test_to_tools_does_not_wrap_an_mcp_tool(self) -> None:
+        original = MCPTool(FakeMCPClientHub(), "search")
 
-        result = to_tool(original, name="local_search")
+        result = to_tools([original])
 
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-        assert result.name == "local_search"
-        assert result.invoke({"query": "hello"}).result == "mcp result"
+        assert result[0] is original
 
-    def test_a2a_proxy_tool_skill_mode_without_overrides_returned_unchanged(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub(), "add")
+    def test_mcp_tool_with_overrides_raises(self) -> None:
+        original = MCPTool(FakeMCPClientHub(), "search")
+        before = original.name
 
-        result = to_tool(original)
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="local_search")
 
-        assert result is original
+        assert original.name == before
 
-    def test_a2a_proxy_tool_skill_mode_with_overrides_wraps_by_reference(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub(), "add")
+    def test_to_tools_does_not_wrap_an_a2a_tool(self) -> None:
+        original = A2ATool(FakeA2AClientHub(), "add")
 
-        result = to_tool(original, name="local_add")
+        result = to_tools([original])
 
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-        assert result.name == "local_add"
-        assert result.invoke({"a": 1, "b": 2}).result == 42
+        assert result[0] is original
 
-    def test_a2a_proxy_tool_generic_mode_without_overrides_returned_unchanged(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub())
+    def test_a2a_tool_skill_mode_without_overrides_returned_unchanged(self) -> None:
+        original = A2ATool(FakeA2AClientHub(), "add")
 
         result = to_tool(original)
 
         assert result is original
 
-    def test_a2a_proxy_tool_generic_mode_with_overrides_wraps_by_reference(self) -> None:
-        original = A2AProxyTool(FakeA2AClientHub())
+    def test_a2a_tool_skill_mode_with_overrides_raises(self) -> None:
+        original = A2ATool(FakeA2AClientHub(), "add")
+        before = original.name
 
-        result = to_tool(original, name="local_send")
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="local_add")
 
-        assert result is not original
-        assert type(result) is Tool
-        assert result.function is original
-        assert result.name == "local_send"
+        assert original.name == before
+
+    def test_a2a_tool_generic_mode_without_overrides_returned_unchanged(self) -> None:
+        original = A2ATool(FakeA2AClientHub())
+
+        result = to_tool(original)
+
+        assert result is original
+
+    def test_a2a_tool_generic_mode_with_overrides_raises(self) -> None:
+        original = A2ATool(FakeA2AClientHub())
+        before = original.name
+
+        with pytest.raises(TypeError, match="already invokable"):
+            to_tool(original, name="local_send")
+
+        assert original.name == before
 
 
-class TestToToolAtomicInvokableWrapping:
-    def test_non_tool_atomic_invokable_wraps_by_reference(self) -> None:
+class TestToToolAtomicInvokablePassThrough:
+    def test_non_tool_atomic_invokable_is_returned_unchanged(self) -> None:
         invokable = EchoInvokable()
 
-        tool = to_tool(invokable)
-
-        assert type(tool) is Tool
-        assert tool.function is invokable
-        assert tool.name == "echo_invokable"
-        assert tool.description == "Echo invokable."
-        assert tool.invoke({"value": 123}).result == {"value": 123}
+        assert to_tool(invokable) is invokable
 
 
 class TestToToolMCPClientHub:
@@ -469,26 +437,26 @@ class TestToToolMCPClientHub:
         with pytest.raises(KeyError, match="not found"):
             to_tool(FakeMCPClientHub())
 
-    def test_mcp_client_hub_becomes_mcp_proxy_tool(self) -> None:
+    def test_mcp_client_hub_becomes_mcp_tool(self) -> None:
         hub = FakeMCPClientHub()
 
         tool = to_tool(hub, "search")
 
-        assert isinstance(tool, MCPProxyTool)
+        assert isinstance(tool, MCPTool)
         assert tool.remote_name == "search"
         assert tool.name == "search"
 
-    def test_named_hub_prefixes_proxy_name(self) -> None:
+    def test_named_hub_prefixes_tool_name(self) -> None:
         tool = to_tool(FakeMCPClientHub(hub_name="files"), name="search")
 
-        assert type(tool) is MCPProxyTool
+        assert type(tool) is MCPTool
         assert tool.name == "files_search"
         assert tool.remote_name == "search"
 
-    def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
+    def test_description_applied_through_setter_keeps_tool_class(self) -> None:
         tool = to_tool(FakeMCPClientHub(), name="search", description="Local search.")
 
-        assert type(tool) is MCPProxyTool
+        assert type(tool) is MCPTool
         assert tool.name == "search"
         assert tool.description == "Local search."
 
@@ -504,7 +472,7 @@ class TestToToolMCPClientHub:
         with pytest.raises(KeyError):
             to_tool(FakeMCPClientHub(), name="")
 
-    def test_mcp_proxy_tool_invokes_fake_hub(self) -> None:
+    def test_mcp_tool_invokes_fake_hub(self) -> None:
         hub = FakeMCPClientHub(result={"structuredContent": {"result": "ok"}})
         tool = to_tool(hub, name="search")
 
@@ -518,7 +486,7 @@ class TestToToolA2AClientHub:
 
         tool = to_tool(hub, name="add")
 
-        assert isinstance(tool, A2AProxyTool)
+        assert isinstance(tool, A2ATool)
         assert tool.remote_name == "add"
         assert tool.name == "add"
 
@@ -533,7 +501,7 @@ class TestToToolA2AClientHub:
 
         tool = to_tool(hub)
 
-        assert isinstance(tool, A2AProxyTool)
+        assert isinstance(tool, A2ATool)
         assert tool.remote_name is None
         assert tool.name == "send_parts"
 
@@ -552,10 +520,10 @@ class TestToToolA2AClientHub:
         with pytest.raises(KeyError, match="not found"):
             to_tool(hub, name="does_not_exist")
 
-    def test_description_applied_through_setter_keeps_proxy_class(self) -> None:
+    def test_description_applied_through_setter_keeps_tool_class(self) -> None:
         tool = to_tool(FakeA2AClientHub(), name="add", description="Local add.")
 
-        assert type(tool) is A2AProxyTool
+        assert type(tool) is A2ATool
         assert tool.name == "add"
         assert tool.description == "Local add."
 
@@ -677,29 +645,14 @@ class TestToToolsLocalSources:
             "Tool.multiply",
         ]
 
-    def test_to_tools_wraps_non_tool_atomic_invokable(self) -> None:
+    def test_to_tools_returns_non_tool_atomic_invokable_unchanged(self) -> None:
         invokable = EchoInvokable()
 
         tools = to_tools([add, invokable])
 
         assert len(tools) == 2
         assert type(tools[0]) is Tool
-        assert type(tools[1]) is Tool
-        assert tools[1].function is invokable
-        assert tools[0].full_name == "Tool.add"
-        assert tools[1].full_name == "Tool.echo_invokable"
-
-    def test_to_tools_returns_existing_tool_unchanged(self) -> None:
-        original = Tool(
-            function=add,
-            name="add",
-            description="Add values.",
-        )
-
-        tools = to_tools([original])
-
-        assert tools == [original]
-        assert tools[0] is original
+        assert tools[1] is invokable
 
 
 class TestToToolsRemoteExpansion:
@@ -709,7 +662,7 @@ class TestToToolsRemoteExpansion:
         tools = to_tools([hub])
 
         assert len(tools) == 2
-        assert all(isinstance(tool, MCPProxyTool) for tool in tools)
+        assert all(isinstance(tool, MCPTool) for tool in tools)
         assert [tool.remote_name for tool in tools] == ["search", "summarize"]
 
     def test_to_tools_keeps_names_and_prefixes_for_mcp_hub(self) -> None:
@@ -762,8 +715,8 @@ class TestToToolsRemoteExpansion:
 
         assert [type(tool) for tool in tools] == [
             Tool,
-            MCPProxyTool,
-            MCPProxyTool,
+            MCPTool,
+            MCPTool,
             Tool,
         ]
         assert [tool.name for tool in tools] == [
@@ -818,7 +771,7 @@ class TestToToolsA2AClientHub:
         tools = to_tools([hub])
 
         assert len(tools) == 3
-        assert all(isinstance(tool, A2AProxyTool) for tool in tools)
+        assert all(isinstance(tool, A2ATool) for tool in tools)
         assert [tool.remote_name for tool in tools] == ["add", "multiply", None]
         assert tools[-1].name == "send_parts"
 
@@ -838,5 +791,5 @@ class TestToToolsA2AClientHub:
 
         tools = to_tools([add, hub])
 
-        assert [type(tool) for tool in tools] == [Tool, A2AProxyTool, A2AProxyTool]
+        assert [type(tool) for tool in tools] == [Tool, A2ATool, A2ATool]
         assert [tool.name for tool in tools] == ["add", "add", "send_parts"]

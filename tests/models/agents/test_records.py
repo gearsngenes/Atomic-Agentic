@@ -77,22 +77,15 @@ class TestContextVariable:
 
         assert spec.description is None
 
-    def test_to_dict_includes_value_metadata_and_derived_type(self) -> None:
+    def test_derives_its_type(self) -> None:
         spec = ContextVariable(
             name="THRESHOLD",
             value=0.75,
             description="Decision threshold.",
         )
 
-        assert spec.to_dict() == {
-            "name": "THRESHOLD",
-            "value": 0.75,
-            "description": "Decision threshold.",
-            "readonly": False,
-            "render_mode": "s",
-            "preview_limit": None,
-            "type": "float",
-        }
+        assert spec.type == "float"
+        assert (spec.readonly, spec.render_mode, spec.preview_limit) == (False, "s", None)
 
     def test_render_mode_defaults_to_str(self) -> None:
         assert ContextVariable(name="V", value=1).render_mode == "s"
@@ -105,7 +98,6 @@ class TestContextVariable:
 
         assert spec.render_mode == mode
         assert replace(spec, value=2).render_mode == mode
-        assert spec.to_dict()["render_mode"] == mode
 
     @pytest.mark.parametrize("mode", ["x", "S", "", 1, ["s"], None])
     def test_render_mode_rejects_invalid_values(self, mode: Any) -> None:
@@ -123,7 +115,6 @@ class TestContextVariable:
 
         assert spec.preview_limit == limit
         assert replace(spec, value=2).preview_limit == limit
-        assert spec.to_dict()["preview_limit"] == limit
 
     @pytest.mark.parametrize("limit", [-1, True, False, 1.5, "5"])
     def test_preview_limit_rejects_invalid_values(self, limit: Any) -> None:
@@ -173,11 +164,10 @@ class TestContextVariable:
             with pytest.raises(TypeError, match="readonly"):
                 ContextVariable(name="X", value=1, readonly=bad)  # type: ignore[arg-type]
 
-    def test_readonly_survives_replace_and_appears_in_to_dict_and_equality(self) -> None:
+    def test_readonly_survives_replace_and_counts_for_equality(self) -> None:
         spec = ContextVariable(name="X", value=1, readonly=True)
 
         assert replace(spec, value=2).readonly is True
-        assert spec.to_dict()["readonly"] is True
         assert spec != ContextVariable(name="X", value=1)
 
 
@@ -359,19 +349,9 @@ class TestLLMRecord:
         record = LLMRecord(messages=msgs, llm_result=make_llm_result())
         assert record.messages == tuple(msgs)
 
-    def test_to_dict_serializes_messages_as_list(self) -> None:
-        llm_result = make_llm_result(text="hello world")
-        msgs = [{"role": "user", "content": "say hello"}]
-        record = LLMRecord(messages=msgs, llm_result=llm_result)
-        assert record.to_dict() == {
-            "messages": msgs,
-            "llm_result": llm_result.to_dict(),
-        }
-
     def test_has_no_system_prompt_name(self) -> None:
         record = make_llm_record()
         assert not hasattr(record, "system_prompt_name")
-        assert "system_prompt_name" not in record.to_dict()
 
     def test_rejects_string_as_messages(self) -> None:
         with pytest.raises(TypeError, match="messages"):
@@ -433,43 +413,23 @@ class TestAgentRecord:
         record = AgentRecord(run_id="run-3", user_prompt="x", generated_response="y")
         assert record.agent_name is None
 
-    def test_agent_name_is_keyword_only_and_serialized(self) -> None:
+    def test_agent_name_is_keyword_only(self) -> None:
         record = AgentRecord(run_id="run-4", user_prompt="x", generated_response="y", agent_name="ns.a;123")
         assert record.agent_name == "ns.a;123"
-        assert record.to_dict()["agent_name"] == "ns.a;123"
 
     def test_llm_records_rejects_str(self) -> None:
         with pytest.raises(TypeError, match="llm_records"):
             AgentRecord(run_id="run-5", user_prompt="x", generated_response="y", llm_records="abc")  # type: ignore[arg-type]
 
-    def test_to_dict_has_no_final_result_key(self) -> None:
-        record = AgentRecord(
-            run_id="run-6",
-            user_prompt="run",
-            generated_response="raw",
-        )
-        d = record.to_dict()
-        assert "final_result" not in d
-        assert d == {
-            "user_prompt": "run",
-            "inputs": {},
-            "generated_response": "raw",
-            "run_id": record.run_id,
-            "agent_name": None,
-            "llm_records": [],
-            "prev_run_id": None,
-            "child_ids": [],
-            "summary": None,
-        }
-
-    def test_to_dict_includes_inputs_field(self) -> None:
+    def test_keeps_inputs(self) -> None:
         record = AgentRecord(
             run_id="run-7",
             user_prompt="run",
             generated_response="raw",
             inputs={"lang": "English"},
         )
-        assert record.to_dict()["inputs"] == {"lang": "English"}
+
+        assert record.inputs == {"lang": "English"}
 
     def test_inputs_shallow_copied_on_construction(self) -> None:
         ctx = {"key": "val"}
@@ -514,19 +474,6 @@ class TestAgentRecord:
         )
         assert isinstance(record.llm_records, tuple)
 
-    def test_to_dict_includes_llm_records(self) -> None:
-        llm_rec = make_llm_record()
-        record = AgentRecord(
-            run_id="run-15",
-            user_prompt="hi",
-            generated_response="there",
-            llm_records=(llm_rec,),
-        )
-        d = record.to_dict()
-        assert "llm_records" in d
-        assert isinstance(d["llm_records"], list)
-        assert d["llm_records"] == [llm_rec.to_dict()]
-
     def test_prev_defaults_to_none(self) -> None:
         record = AgentRecord(run_id="run-16", user_prompt="x", generated_response="y")
         assert record.prev is None
@@ -539,19 +486,6 @@ class TestAgentRecord:
         )
         record = AgentRecord(run_id="run-18", user_prompt="second", generated_response="r2", prev=completed)
         assert record.prev is completed
-
-    def test_to_dict_prev_run_id_is_none_when_no_prev(self) -> None:
-        record = AgentRecord(run_id="run-19", user_prompt="x", generated_response="y")
-        assert record.to_dict()["prev_run_id"] is None
-
-    def test_to_dict_prev_run_id_matches_prev_run_id(self) -> None:
-        prev_record = AgentRecord(
-            run_id="run-20",
-            user_prompt="first",
-            generated_response="r1",
-        )
-        record = AgentRecord(run_id="run-21", user_prompt="second", generated_response="r2", prev=prev_record)
-        assert record.to_dict()["prev_run_id"] == prev_record.run_id
 
     def test_children_defaults_to_empty_list(self) -> None:
         record = AgentRecord(run_id="run-22", user_prompt="x", generated_response="y")
@@ -570,11 +504,6 @@ class TestAgentRecord:
         assert isinstance(record.children, list)
         record.children.append(AgentRecord(run_id="run-26", user_prompt="c", generated_response="r"))
         assert len(record.children) == 1
-
-    def test_to_dict_child_ids_reflects_current_children(self) -> None:
-        child = AgentRecord(run_id="run-27", user_prompt="child", generated_response="r")
-        record = AgentRecord(run_id="run-28", user_prompt="x", generated_response="y", children=[child])
-        assert record.to_dict()["child_ids"] == [child.run_id]
 
 
 def _call(tool: str = "add", *, status: str = "ran", error: Exception | None = None) -> Step:
@@ -628,19 +557,15 @@ class TestToolAgentRecord:
                 user_prompt="run", generated_response=1, attempts=("not an attempt",),  # type: ignore[arg-type]
             )
 
-    def test_to_dict_includes_attempts_and_regenerations_used(self) -> None:
+    def test_keeps_attempts_and_regenerations_used(self) -> None:
         attempts = (_attempt(), _attempt("b = boom()", error=ValueError("bad")))
         record = ToolAgentRecord(
             run_id="run-34",
             user_prompt="run tools", generated_response=42, attempts=attempts, regenerations_used=1,
         )
 
-        d = record.to_dict()
-
-        assert d["attempts"] == [a.to_dict() for a in attempts]
-        assert d["attempts"][1]["error"] == repr(ValueError("bad"))
-        assert d["regenerations_used"] == 1
-        assert "statements" not in d and "failed_statements" not in d
+        assert record.attempts == attempts
+        assert record.regenerations_used == 1
 
     def test_inherits_agent_record_validation(self) -> None:
         with pytest.raises(TypeError, match="user_prompt"):
@@ -708,7 +633,6 @@ class TestToolStatementAgentRecord:
 
         assert isinstance(record, ToolAgentRecord)
         assert record.attempts == attempts
-        assert record.to_dict()["attempts"] == [a.to_dict() for a in attempts]
         assert record.usage_report().total_dispatched == 0
 
     def test_is_frozen(self) -> None:
@@ -755,17 +679,15 @@ class TestCodeActAgentRecord:
         assert record.rewrites_used == 2
         assert CodeActAgentRecord(run_id="run-37e", user_prompt="x", generated_response=1).rewrites_used == 0
 
-    def test_to_dict_adds_rewrites_used_to_the_shared_fields(self) -> None:
+    def test_derives_rewrites_used(self) -> None:
         record = CodeActAgentRecord(
             run_id="run-37f", user_prompt="x", generated_response=2,
             attempts=(_attempt(), _attempt()), regenerations_used=1,
         )
 
-        d = record.to_dict()
-
-        assert d["rewrites_used"] == 1
-        assert d["regenerations_used"] == 1
-        assert len(d["attempts"]) == 2
+        assert record.rewrites_used == 1
+        assert record.regenerations_used == 1
+        assert len(record.attempts) == 2
 
     def test_render_as_code_is_the_last_attempts_script(self) -> None:
         record = CodeActAgentRecord(
@@ -815,27 +737,15 @@ class TestThinkingAgentRecord:
                 thoughts="not a sequence",  # type: ignore[arg-type]
             )
 
-    def test_to_dict_includes_thoughts(self) -> None:
+    def test_keeps_thoughts_as_a_tuple(self) -> None:
         record = ThinkingAgentRecord(
             run_id="run-45",
             user_prompt="write a poem",
             generated_response="a poem",
             thoughts=["a thought", {"k": "v"}, 3],
         )
-        d = record.to_dict()
-        assert "final_result" not in d
-        assert d == {
-            "user_prompt": "write a poem",
-            "inputs": {},
-            "generated_response": "a poem",
-            "run_id": record.run_id,
-            "agent_name": None,
-            "llm_records": [],
-            "prev_run_id": None,
-            "child_ids": [],
-            "summary": None,
-            "thoughts": ["a thought", {"k": "v"}, 3],
-        }
+
+        assert record.thoughts == ("a thought", {"k": "v"}, 3)
 
     def test_inherits_agent_record_validation(self) -> None:
         with pytest.raises(TypeError, match="user_prompt"):
@@ -859,7 +769,9 @@ class TestPlanActAgentRecord:
         assert record.repair_rounds_used == 2
         assert PlanActAgentRecord(run_id="run-48b", user_prompt="x", generated_response=1).repair_rounds_used == 0
 
-    def test_to_dict_extends_the_inherited_dict_with_repair_rounds(self) -> None:
+    def test_adds_repair_rounds_to_the_inherited_fields(self) -> None:
+        # Regression guard for the documented slots=True-under-inheritance
+        # super() gotcha across the three-level record chain.
         # Regression guard for the documented slots=True-under-inheritance
         # super() gotcha across the three-level record chain.
         attempts = (
@@ -873,22 +785,19 @@ class TestPlanActAgentRecord:
             regenerations_used=1, repair_rounds_used=1,
         )
 
-        d = record.to_dict()
-
-        assert len(d["attempts"]) == 3
-        assert d["attempts"][2]["error"] == repr(ValueError("boom"))
-        assert d["regenerations_used"] == 1
-        assert d["repair_rounds_used"] == 1
+        assert record.attempts == attempts
+        assert record.regenerations_used == 1
+        assert record.repair_rounds_used == 1
         assert record.usage_report().total_failed == 1
 
 
 class TestRecordSummary:
-    def test_a_record_has_no_summary_by_default_and_to_dict_carries_it(self) -> None:
+    def test_a_record_has_no_summary_by_default(self) -> None:
         record = AgentRecord(user_prompt="p", generated_response="r", run_id="a")
-        assert record.summary is None and record.to_dict()["summary"] is None
+        assert record.summary is None
 
         kept = AgentRecord(user_prompt="p", generated_response="r", run_id="b", summary="so far")
-        assert kept.to_dict()["summary"] == "so far"
+        assert kept.summary == "so far"
 
     @pytest.mark.parametrize("value", ["", "  ", 5])
     def test_a_summary_is_a_non_empty_str_or_none(self, value: object) -> None:

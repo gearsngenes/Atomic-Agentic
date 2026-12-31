@@ -5,7 +5,7 @@ import base64
 import json
 import mimetypes
 import os
-from typing import Any, ClassVar, Dict, List, Mapping, Optional
+from typing import Any, Callable, ClassVar, Dict, List, Mapping, Optional
 
 try:
     from anthropic import Anthropic, AsyncAnthropic
@@ -89,8 +89,7 @@ class AnthropicEngine(LLMEngine):
     them. Timeout and retry are the SDK client's own settings through
     ``client_kwargs``. ``block_separator`` (default ``""``) is the string
     inserted between multiple response ``text`` blocks (e.g. with citations);
-    it is a validated, settable attribute, not a runtime parameter. Anthropic
-    always reports usage, so ``require_usage`` has no effect here.
+    it is a validated, settable attribute, not a runtime parameter.
 
     Result extraction
     -----------------
@@ -160,7 +159,7 @@ class AnthropicEngine(LLMEngine):
 
         # 3. Base init, then engine state
         super().__init__(
-            name=name,
+            model=model, name=name,
             description=description or "Anthropic Claude language model engine.",
         )
         self._attachments: Dict[str, Dict[str, Any]] = {}
@@ -168,7 +167,6 @@ class AnthropicEngine(LLMEngine):
         self._client: Anthropic | AsyncAnthropic = (
             client if client is not None else Anthropic(**client_kwargs)
         )
-        self.model = model
         self.block_separator = ""
 
     @property
@@ -316,7 +314,7 @@ class AnthropicEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> AnthropicTokenUsage:
+    def _extract_token_usage(self, response: Any) -> AnthropicTokenUsage | None:
         """
         Map ``response.usage`` to ``AnthropicTokenUsage``.
 
@@ -327,6 +325,8 @@ class AnthropicEngine(LLMEngine):
         ``None``.
         """
         u = response.usage
+        if u is None:
+            return None
         inp = u.input_tokens
         gen = u.output_tokens
 
@@ -397,10 +397,9 @@ class AnthropicEngine(LLMEngine):
     # Serialization
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> dict[str, Any]:
-        d = super().to_dict()
-        d.update({
-            "model": self.model,
-            "block_separator": self.block_separator,
-        })
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``block_separator``; ``needs`` leads with ``client``."""
+        d = super()._to_entry(ref)
+        d["block_separator"] = self.block_separator
+        d["needs"] = ["client", *d.get("needs", [])]
         return d

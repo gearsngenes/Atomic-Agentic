@@ -5,7 +5,8 @@ from typing import Any, Callable
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
 from ..adapters import to_tool
-from ..utils.binding import Binding, normalize_binding
+from ..utils.binding import Binding, normalize_binding, write_binding
+from ..utils.serialization import write_parameters
 from .graph import Graph
 
 __all__ = ["Pipeline"]
@@ -155,17 +156,17 @@ class Pipeline(AtomicInvokable):
         """Async twin of ``_invoke_impl``."""
         return {"result": (await self._graph.async_invoke(inputs)).result}
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize the pipeline with its steps and their state maps."""
-        data = super().to_dict()
-        data.update(
-            {
-                "steps": [step.to_dict() for step in self._steps],
-                "state_maps": [
-                    [index, dict(binding) if isinstance(binding, dict) else binding]
-                    for index, binding in self._state_maps.items()
-                ],
-                "step_count": len(self._steps),
-            }
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base entry plus ``steps`` (refs), ``state_maps`` as ``[index, binding]``
+        and ``parameters`` (``None`` when they are step 0's)."""
+        d = super()._to_entry(ref)
+        d["steps"] = [ref(step) for step in self._steps]
+        d["state_maps"] = [
+            [index, write_binding(binding, label=f"{self.full_name} step {index}")]
+            for index, binding in self._state_maps.items()
+        ]
+        d["parameters"] = (
+            None if self.parameters == self._steps[0].parameters
+            else write_parameters(self.parameters, label=self.full_name)
         )
-        return data
+        return d

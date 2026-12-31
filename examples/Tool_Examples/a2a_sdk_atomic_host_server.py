@@ -47,7 +47,7 @@ def main() -> None:
         name="a2a_sdk_atomic_host",
         description=(
             "A2AtomicExecutor host exposing math Tools as Atomic skills. "
-            "Reachable through A2AProxyTool's skill mode (name=<skill name>) "
+            "Reachable through A2ATool's skill mode (name=<skill name>) "
             "as well as its generic mode (name=None), provided the caller "
             "supplies the skill_id routing metadata by hand."
         ),

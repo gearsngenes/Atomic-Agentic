@@ -53,10 +53,6 @@ class TestToolUsageRecord:
         assert rec.tool_name == "Tool.add"
         assert rec.call_count == 3
 
-    def test_to_dict(self) -> None:
-        rec = ToolUsageRecord(tool_name="Tool.add", call_count=2)
-        assert rec.to_dict() == {"tool_name": "Tool.add", "call_count": 2}
-
     def test_rejects_empty_tool_name(self) -> None:
         with pytest.raises(TypeError, match="tool_name"):
             ToolUsageRecord(tool_name="", call_count=1)
@@ -116,14 +112,6 @@ class TestAgentResult:
         )
         assert isinstance(result.llm_token_usage, tuple)
 
-    def test_to_dict_includes_llm_token_usage_and_model_data(self) -> None:
-        result = make_agent_result()
-        d = result.to_dict()
-        assert "llm_token_usage" in d
-        assert isinstance(d["llm_token_usage"], list)
-        assert "llm_model_data" in d
-        assert "llm_records" not in d
-
     def test_empty_llm_token_usage_is_valid(self) -> None:
         started_at = datetime.now(timezone.utc)
         result = AgentResult(
@@ -149,6 +137,20 @@ class TestAgentResult:
                 llm_token_usage=42,  # type: ignore[arg-type]
                 llm_model_data=make_model_data(),
             )
+
+    def test_an_unknown_call_keeps_its_place_as_none(self) -> None:
+        started_at = datetime.now(timezone.utc)
+        result = AgentResult(
+            result="out",
+            invoker_id="agent-1",
+            run_id="run-1",
+            started_at=started_at,
+            ended_at=started_at + timedelta(seconds=1),
+            llm_token_usage=(None,),
+            llm_model_data=make_model_data(),
+        )
+
+        assert result.llm_token_usage == (None,)
 
     def test_rejects_non_token_usage_item(self) -> None:
         started_at = datetime.now(timezone.utc)
@@ -200,12 +202,6 @@ class TestAgentResult:
             llm_model_data=make_model_data(),
         )
         assert result.run_id is None
-        assert result.to_dict()["run_id"] is None
-
-    def test_run_id_round_trips_in_to_dict(self) -> None:
-        result = make_agent_result()
-        assert result.run_id == "run-1"
-        assert result.to_dict()["run_id"] == "run-1"
 
     def test_is_frozen(self) -> None:
         result = make_agent_result()
@@ -235,13 +231,12 @@ class TestToolStatementAgentResult:
     def test_failed_call_count_defaults_to_zero(self) -> None:
         assert self._make().failed_call_count == 0
 
-    def test_failed_call_count_stored_and_serialized(self) -> None:
+    def test_failed_call_count_is_stored(self) -> None:
         result = self._make(failed_call_count=3, regenerations_used=1)
-        d = result.to_dict()
+
         assert result.failed_call_count == 3
-        assert d["failed_call_count"] == 3
-        assert d["regenerations_used"] == 1
-        assert d["usage_report"] is None
+        assert result.regenerations_used == 1
+        assert result.usage_report is None
 
 
 # ── TestToolAgentResult ───────────────────────────────────────────────────────
@@ -283,20 +278,6 @@ class TestToolAgentResult:
         result = self._make_result(usage_report=report)
         assert result.usage_report is report
 
-    def test_to_dict_includes_usage_report(self) -> None:
-        rec = ToolUsageRecord(tool_name="Tool.x", call_count=1)
-        report = ToolUsageReport(by_tool=(rec,), total_dispatched=1, total_failed=0)
-        result = self._make_result(usage_report=report, regenerations_used=2)
-        d = result.to_dict()
-        assert d["usage_report"] == {
-            "by_tool": [{"tool_name": "Tool.x", "call_count": 1}],
-            "total_dispatched": 1,
-            "total_failed": 0,
-        }
-        assert "llm_token_usage" in d
-        assert "failed_call_count" not in d
-        assert d["regenerations_used"] == 2
-
     def _make_bare_result(self) -> ToolAgentResult:
         started_at = datetime.now(timezone.utc)
         return ToolAgentResult(
@@ -312,10 +293,11 @@ class TestToolAgentResult:
     def test_usage_report_defaults_to_none(self) -> None:
         assert self._make_bare_result().usage_report is None
 
-    def test_to_dict_emits_none_when_usage_report_is_none(self) -> None:
-        d = self._make_bare_result().to_dict()
-        assert d["usage_report"] is None
-        assert d["regenerations_used"] == 0
+    def test_usage_report_and_regenerations_default_to_empty(self) -> None:
+        result = self._make_bare_result()
+
+        assert result.usage_report is None
+        assert result.regenerations_used == 0
 
     def test_rejects_non_usage_report(self) -> None:
         started_at = datetime.now(timezone.utc)
@@ -380,15 +362,11 @@ class TestThinkingAgentResult:
         result = self._make_result()
         assert not hasattr(result, "thinking_rounds_used")
 
-    def test_to_dict_includes_thoughts_produced(self) -> None:
+    def test_keeps_thoughts_produced(self) -> None:
         result = self._make_result(thoughts_produced=5)
-        d = result.to_dict()
-        assert d["thoughts_produced"] == 5
-        assert "thinking_rounds_used" not in d
-        assert "llm_token_usage" in d
-        assert "thoughts_start" not in d
-        assert "thoughts_end" not in d
-        assert "thoughts" not in d
+
+        assert result.thoughts_produced == 5
+        assert not hasattr(result, "thoughts")
 
     def test_is_frozen(self) -> None:
         result = self._make_result()

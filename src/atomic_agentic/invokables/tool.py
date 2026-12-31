@@ -11,11 +11,13 @@ from typing import (
     Optional,
 )
 
-from ..invokables.atomic_invokable import AtomicInvokable
+from .atomic_invokable import AtomicInvokable
 from ..models.parameters import Param
-from ..utils.core import run_coro_sync
+from ..utils.core import find_callable, run_coro_sync
 from ..utils.parameters import extract_io
 from ..models.results.tools import ToolResult
+
+__all__ = ["Tool"]
 
 
 # ───────────────────────────────────────────────────────────────────────────────
@@ -25,27 +27,18 @@ class Tool(AtomicInvokable):
     """Concrete base Tool primitive.
 
     ``Tool`` provides a dict-first invocation interface around a plain
-    Python callable *or* an ``AtomicInvokable``. It implements the template
-    method::
+    Python callable. It implements the template method::
 
         ``invoke(inputs)`` (inherited template) -> ``_invoke_impl`` -> ``to_arg_kwarg`` -> ``execute`` -> ``ToolResult``
 
-    Schema comes from the wrapped target: an ``AtomicInvokable`` contributes
-    its declared ``parameters``/``return_type``, and any other callable is
-    introspected through ``extract_io(...)``. Name/description inference reads ``__name__``/``__doc__`` off
-    the wrapped target — for an ``AtomicInvokable`` these are kept in sync
-    with ``.name``/``.description`` by the base class itself, so no special
-    handling is needed here. ``Tool`` stays otherwise blind to what kind of
-    callable it wraps, with one narrow, deliberate exception: `async_execute`
-    dispatches to `async_call` for an ``AtomicInvokable`` target, since a
-    plain `iscoroutinefunction` check would miss it and silently thread-offload
-    the *sync* ``__call__`` instead of awaiting the real async path.
+    The schema is introspected from the callable through ``extract_io(...)``,
+    and the name and description default to its ``__name__`` and ``__doc__``.
+    An ``AtomicInvokable`` is refused: it is already invokable.
 
     Subclasses may override ``_build_tool_signature()`` to customize how
-    parameter and return type schemas are built, such as from MCP metadata or
-    remote agent metadata. They may also override ``to_arg_kwarg()``,
-    ``execute()``, or ``async_execute()`` to customize transport or invocation
-    semantics. The public ``invoke()`` method should not be overridden.
+    parameter and return type schemas are built, and ``to_arg_kwarg()``,
+    ``execute()``, or ``async_execute()`` to customize invocation semantics.
+    The public ``invoke()`` method should not be overridden.
 
     Schema
     ------
@@ -68,12 +61,12 @@ class Tool(AtomicInvokable):
     ``(*args, **kwargs)`` before calling the stored callable.
 
     ``execute(...)`` and ``async_execute(...)`` return the result payload dict
-    (``{"result": <value>}``; proxies add their fixed transport fields).
+    (``{"result": <value>}``).
     Public ``invoke(...)`` and ``async_invoke(...)`` wrap that payload in a
     ``ToolResult`` whose ``.result`` field contains the caller-facing value.
 
-    Subclasses select their result class with ``result_cls``; proxy subclasses
-    also put their fixed transport fields in the dict their ``execute`` returns.
+    Subclasses select their result class with ``result_cls`` and put any extra
+    fields it needs in the dict their ``execute`` returns.
     """
 
     result_cls: ClassVar[type[ToolResult]] = ToolResult
@@ -83,36 +76,35 @@ class Tool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     def __init__(
         self,
-        function: AtomicInvokable | Callable[..., Any],
+        function: Callable[..., Any],
         name: Optional[str] = None,
         description: Optional[str] = None,
     ) -> None:
-        """Initialize a Tool from a plain callable or an AtomicInvokable.
+        """Initialize a Tool from a plain callable.
 
         Parameters
         ----------
         function:
-            Plain callable or ``AtomicInvokable`` to expose as a Tool.
-            A plain callable is introspected with ``extract_io(...)``.
+            Plain callable to expose as a Tool, introspected with
+            ``extract_io(...)``. An ``AtomicInvokable`` raises ``TypeError``.
 
         name:
-            Optional Tool name override. If omitted, an ``AtomicInvokable``
-            source supplies its own ``name`` and a plain callable its
-            ``__name__``; if neither resolves, ``ValueError`` is
-            raised.
+            Optional Tool name override. If omitted, the callable's
+            ``__name__``; if it has none, ``ValueError`` is raised.
 
         description:
-            Optional Tool description override. If omitted, an
-            ``AtomicInvokable`` source supplies its own ``description`` and a
-            plain callable its docstring, falling back to
-            ``"No description available."``.
+            Optional Tool description override. If omitted, the callable's
+            docstring, falling back to ``"No description available."``.
         """
+        if isinstance(function, AtomicInvokable):
+            raise TypeError(
+                f"Tool wraps plain callables; {type(function).__name__} is already invokable."
+            )
         if not callable(function):
             raise TypeError(f"Tool function must be callable, got {type(function)!r}")
 
-        # Underlying callable or AtomicInvokable execution target and identity.
-        self._function: AtomicInvokable | Callable[..., Any] = function
-        self._module, self._qualname = self._get_mod_qual(function)
+        # Underlying callable.
+        self._function: Callable[..., Any] = function
 
         inferred_name = name if isinstance(name, str) and name.strip() else None
         inferred_description = (
@@ -123,12 +115,8 @@ class Tool(AtomicInvokable):
 
         # Prepare name and description. AtomicInvokable parent validation
         # requires both to resolve to non-empty strings.
-        if isinstance(function, AtomicInvokable):
-            source_name = function.name
-            source_doc = function.description
-        else:
-            source_name = getattr(function, "__name__", None)
-            source_doc = getattr(function, "__doc__", None)
+        source_name = getattr(function, "__name__", None)
+        source_doc = getattr(function, "__doc__", None)
 
         inferred_name = inferred_name or (
             source_name if isinstance(source_name, str) and source_name.strip() else None
@@ -159,30 +147,9 @@ class Tool(AtomicInvokable):
     # Tool Properties
     # ------------------------------------------------------------------ #
     @property
-    def function(self) -> AtomicInvokable | Callable[..., Any]:
-        """Underlying plain callable or AtomicInvokable execution target."""
+    def function(self) -> Callable[..., Any]:
+        """Underlying plain callable."""
         return self._function
-
-    @property
-    def module(self) -> Optional[str]:
-        """Best-effort module identity for the wrapped callable."""
-        return self._module
-
-    @property
-    def qualname(self) -> Optional[str]:
-        """Best-effort qualified-name identity for the wrapped callable."""
-        return self._qualname
-
-    def _extra_description(self) -> str:
-        """Chain into the wrapped invokable's own extra description.
-
-        AtomicInvokable-backed tools surface `self._function`'s own
-        `_extra_description()` verbatim. Plain callable-backed tools have no
-        wrapped instance to chain to, so this returns `""`.
-        """
-        if isinstance(self._function, AtomicInvokable):
-            return self._function._extra_description()
-        return ""
 
     # ------------------------------------------------------------------ #
     # Signature Building (Template Method)
@@ -190,47 +157,29 @@ class Tool(AtomicInvokable):
     def _build_tool_signature(self) -> tuple[list[Param], tuple[str, ...]]:
         """Build this Tool's parameter and return schema.
 
-        An ``AtomicInvokable`` contributes its own declared ``parameters``
-        and ``return_type``; any other callable is introspected through
-        ``extract_io(...)``.
+        The callable is introspected through ``extract_io(...)``.
 
         Subclasses can override this template hook to build signatures from
-        alternative metadata sources, such as MCP schemas or remote agent
-        metadata.
+        another metadata source.
 
         Returns
         -------
         tuple[list[Param], tuple[str, ...]]
             Ordered parameter specs and the return type tuple.
         """
-        if isinstance(self._function, AtomicInvokable):
-            return self._function.parameters, self._function.return_type
         return extract_io(self._function)
 
     # ------------------------------------------------------------------ #
     # Tool Helpers
     # ------------------------------------------------------------------ #
-    def _get_mod_qual(
-        self,
-        function: Callable[..., Any],
-    ) -> tuple[Optional[str], Optional[str]]:
-        """Determine ``(module, qualname)`` for a callable-backed tool.
-
-        Subclasses that do not use Python import identity, such as
-        MCP-backed tools, should override this method.
-        """
-        module = getattr(function, "__module__", None)
-        qualname = getattr(function, "__qualname__", None)
-        return module, qualname
-
     def to_arg_kwarg(self, inputs: Mapping[str, Any]) -> tuple[tuple[Any, ...], Dict[str, Any]]:
         """Map filtered dict-first inputs into execution arguments.
 
         Binds inputs into normal Python call-style ``(*args, **kwargs)``
         using ``AtomicInvokable._dict_to_args_kwargs()``.
 
-        Subclasses may override this method when their execution transport has
-        a different binding shape, such as MCP-backed or A2A-backed proxy tools.
+        Subclasses may override this method when their execution needs a
+        different binding shape.
 
         Raises
         ------
@@ -246,8 +195,7 @@ class Tool(AtomicInvokable):
 
         Calls the stored callable directly with ``(*args, **kwargs)``.
 
-        Subclasses may override this to change *how* a tool is executed, such
-        as by making a remote MCP call or invoking a transport client.
+        Subclasses may override this to change *how* a tool is executed.
 
         If the target returns an awaitable, the sync path runs it to completion
         using the shared sync-over-async bridge. The target's own exception
@@ -268,14 +216,11 @@ class Tool(AtomicInvokable):
 
         Execution dispatch:
 
-        - AtomicInvokable targets use their own native async_call.
         - Native async callables are awaited directly.
         - Sync callables are offloaded to a worker thread.
         - Awaitable results are awaited before returning.
         """
-        if isinstance(self._function, AtomicInvokable):
-            result = await self._function.async_call(*args, **kwargs)
-        elif inspect.iscoroutinefunction(self._function):
+        if inspect.iscoroutinefunction(self._function):
             result = await self._function(*args, **kwargs)
         else:
             result = await asyncio.to_thread(self._function, *args, **kwargs)
@@ -301,15 +246,27 @@ class Tool(AtomicInvokable):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> Dict[str, Any]:
-        """Serialize this tool's metadata and argument schema.
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base settings plus ``function``, a ``"module:qualname"`` path
+        that leads back to this function (or to a ``Tool`` of it).
 
-        The base metadata includes identity, schema, and import-path hints.
-        This method does not guarantee that the Tool is reconstructable; reconstruction is left to future factory logic.
+        A function with no such path raises ``ValueError``: a lambda, a nested
+        function, an instance method, a ``partial``, or anything defined in a
+        notebook or a script run directly. The schema comes from the function,
+        so a ``set_defaults`` or ``remove_defaults`` made after construction is
+        not written.
         """
-        d = super().to_dict()
-        d.update({
-            "module": self.module,
-            "qualname": self.qualname,
-        })
-        return d
+        d = super()._to_entry(ref)
+
+        found = find_callable(self._function)
+        if found is not None:
+            path, target = found
+            if isinstance(target, Tool):
+                target = target.function
+            if target == self._function:
+                d["function"] = path
+                return d
+        raise ValueError(
+            f"{type(self).__name__}.{self.name}: cannot be serialized, its function has no "
+            "import path. Define it with 'def' at the top level of an importable module."
+        )

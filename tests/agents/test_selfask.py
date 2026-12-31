@@ -151,11 +151,11 @@ class TestConstruction:
         assert agent._final_output == SELF_ASK_FINAL_SCHEMA_TEMPLATE
         assert agent._final_output is not SELF_ASK_FINAL_SCHEMA_TEMPLATE
 
-    def test_to_dict_carries_the_slots_and_knobs(self) -> None:
-        data = make_selfask_agent(thinking_rounds=4, stop_early=True).to_dict()
+    def test_to_config_carries_the_slots_and_knobs(self) -> None:
+        data = make_selfask_agent(thinking_rounds=4, stop_early=True).to_config()
 
-        assert data["opening_question"]["name"] == "tests_opening_question"
-        assert data["thinking_instructions"]["name"] == "tests_thinking_instructions"
+        assert data["opening_question"] == {"ref": "tests_opening_question"}
+        assert data["thinking_instructions"] == {"ref": "tests_thinking_instructions"}
         assert data["thinking_rounds"] == 4
         assert data["stop_early"] is True
 
@@ -632,13 +632,6 @@ class TestRecordAndResult:
         agent.invoke({"prompt": "hi"})
 
         assert len(last_record(agent).llm_records) == 4
-
-    def test_the_record_serializes_the_thoughts_as_dicts(self) -> None:
-        agent = make_selfask_agent(three_rounds(), record_enabled=True)
-
-        agent.invoke({"prompt": "hi"})
-
-        assert last_record(agent).to_dict()["thoughts"][0] == {"question": "Open?", "answer": "a1"}
 
     def test_a_mapped_input_reaches_the_thinking_calls(self) -> None:
         def pre(prompt: str, codename: str = "") -> str:

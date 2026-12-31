@@ -408,7 +408,7 @@ class TestGeminiEngine:
         with pytest.raises(Exception, match="not_a_real_field"):
             engine._build_provider_payload([{"role": "user", "content": "Hi"}])
 
-    def test_gemini_to_dict_includes_non_secret_config(
+    def test_gemini_to_config_includes_non_secret_config(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(gemini_module, "genai", FakeGenAI)
@@ -417,7 +417,7 @@ class TestGeminiEngine:
             temperature=0.2, max_output_tokens=512,
             thinking_config={"thinking_budget": 100},
         )
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "GeminiEngine"
         assert data["model"] == "gemini-2.5-flash"
@@ -430,6 +430,7 @@ class TestGeminiEngine:
                         "timeout_seconds", "temperature"):
             assert removed not in data
         assert "secret" not in str(data)
+        assert data["needs"] == ["client"]
 
     def test_system_messages_are_joined_into_the_system_instruction(
         self, monkeypatch: pytest.MonkeyPatch
@@ -630,40 +631,14 @@ class TestGeminiTokenUsage:
 
         assert result.response_tokens == result.generated_tokens == 15
 
-    def test_extract_token_usage_none_raises(
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        engine = _make_engine(monkeypatch)
+        assert engine._extract_token_usage(SimpleNamespace(usage_metadata=None)) is None
+
+    def test_partial_usage_still_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        response = SimpleNamespace(usage_metadata=None)
-
-        with pytest.raises(ValueError, match="usage_metadata"):
-            engine._extract_token_usage(response)
-
-    def test_extract_token_usage_none_returns_zeros_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-        engine.require_usage = False
-
-        result = engine._extract_token_usage(SimpleNamespace(usage_metadata=None))
-
-        assert isinstance(result, GeminiTokenUsage)
-        assert (result.input_tokens, result.generated_tokens,
-                result.total_tokens, result.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = 0  # type: ignore[assignment]
-
-    def test_partial_usage_still_raises_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-        engine.require_usage = False
         usage = SimpleNamespace(
             prompt_token_count=None, total_token_count=5, candidates_token_count=None,
             thoughts_token_count=None, tool_use_prompt_token_count=None,

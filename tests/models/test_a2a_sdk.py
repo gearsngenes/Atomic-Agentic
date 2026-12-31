@@ -16,7 +16,6 @@ class TestConstruction:
         meta = A2AtomicSkillMetadata(
             remote_name="add",
             description="Adds two numbers.",
-            extra_description="",
             params=(param(),),
             return_type="int",
         )
@@ -31,14 +30,12 @@ class TestConstruction:
             A2AtomicSkillMetadata(
                 remote_name="  add  ",
                 description=None,
-                extra_description="",
                 params=(),
                 return_type="int",
             )
         meta = A2AtomicSkillMetadata(
             remote_name="add",
             description=None,
-            extra_description="",
             params=(),
             return_type="  int  ",
         )
@@ -48,7 +45,7 @@ class TestConstruction:
 
     def test_blank_description_normalizes_to_none(self) -> None:
         meta = A2AtomicSkillMetadata(
-            remote_name="add", description="   ", extra_description="", params=(), return_type="int"
+            remote_name="add", description="   ", params=(), return_type="int"
         )
 
         assert meta.description is None
@@ -56,43 +53,37 @@ class TestConstruction:
     def test_non_str_remote_name_raises(self) -> None:
         with pytest.raises(TypeError, match="remote_name"):
             A2AtomicSkillMetadata(
-                remote_name=123, description=None, extra_description="", params=(), return_type="int"  # type: ignore[arg-type]
+                remote_name=123, description=None, params=(), return_type="int"  # type: ignore[arg-type]
             )
 
     def test_empty_remote_name_raises(self) -> None:
         with pytest.raises(ValueError, match="remote_name"):
             A2AtomicSkillMetadata(
-                remote_name="   ", description=None, extra_description="", params=(), return_type="int"
+                remote_name="   ", description=None, params=(), return_type="int"
             )
 
     def test_non_str_description_raises(self) -> None:
         with pytest.raises(TypeError, match="description"):
             A2AtomicSkillMetadata(
-                remote_name="add", description=123, extra_description="", params=(), return_type="int"  # type: ignore[arg-type]
-            )
-
-    def test_non_str_extra_description_raises(self) -> None:
-        with pytest.raises(TypeError, match="extra_description"):
-            A2AtomicSkillMetadata(
-                remote_name="add", description=None, extra_description=None, params=(), return_type="int"  # type: ignore[arg-type]
+                remote_name="add", description=123, params=(), return_type="int"  # type: ignore[arg-type]
             )
 
     def test_non_tuple_params_raises(self) -> None:
         with pytest.raises(TypeError, match="params"):
             A2AtomicSkillMetadata(
-                remote_name="add", description=None, extra_description="", params=[param()], return_type="int"  # type: ignore[arg-type]
+                remote_name="add", description=None, params=[param()], return_type="int"  # type: ignore[arg-type]
             )
 
     def test_params_with_non_param_member_raises(self) -> None:
         with pytest.raises(TypeError, match="params"):
             A2AtomicSkillMetadata(
-                remote_name="add", description=None, extra_description="", params=(object(),), return_type="int"  # type: ignore[arg-type]
+                remote_name="add", description=None, params=(object(),), return_type="int"  # type: ignore[arg-type]
             )
 
     def test_empty_return_type_raises(self) -> None:
         with pytest.raises(ValueError, match="return_type"):
             A2AtomicSkillMetadata(
-                remote_name="add", description=None, extra_description="", params=(), return_type="   "
+                remote_name="add", description=None, params=(), return_type="   "
             )
 
 
@@ -101,7 +92,6 @@ class TestToDict:
         meta = A2AtomicSkillMetadata(
             remote_name="add",
             description="Adds two numbers.",
-            extra_description="extra",
             params=(param(name="a", index=0), param(name="b", index=1)),
             return_type="int",
         )
@@ -111,7 +101,6 @@ class TestToDict:
         assert d == {
             "remote_name": "add",
             "description": "Adds two numbers.",
-            "extra_description": "extra",
             "params": [param(name="a", index=0).to_dict(), param(name="b", index=1).to_dict()],
             "return_type": ["int"],
         }
@@ -121,7 +110,7 @@ class TestToDict:
 
     def test_omits_description_key_when_none(self) -> None:
         meta = A2AtomicSkillMetadata(
-            remote_name="add", description=None, extra_description="", params=(), return_type="int"
+            remote_name="add", description=None, params=(), return_type="int"
         )
 
         d = meta.to_dict()
@@ -160,13 +149,13 @@ class TestFromDict:
                 {"remote_name": "add", "return_type": "int", "params": ["not a mapping"]}
             )
 
-    def test_extra_description_defaults_to_empty_string(self) -> None:
+    def test_an_old_payloads_extra_description_is_ignored(self) -> None:
         meta = A2AtomicSkillMetadata.from_dict(
-            {"remote_name": "add", "return_type": "int", "params": []}
+            {"remote_name": "add", "return_type": "int", "params": [], "extra_description": "old"}
         )
 
-        assert meta.extra_description == ""
         assert meta.description is None
+        assert "extra_description" not in meta.to_dict()
 
 
 class TestProtobufIndexCoercion:
@@ -223,7 +212,7 @@ DEC = "\u0c15\u0c46\u0c56"
 class TestRemoteNameDoor:
     def _meta(self, name):
         return A2AtomicSkillMetadata(
-            remote_name=name, description=None, extra_description="", params=(), return_type="Any"
+            remote_name=name, description=None, params=(), return_type="Any"
         )
 
     def test_decomposed_remote_name_is_stored_composed(self) -> None:

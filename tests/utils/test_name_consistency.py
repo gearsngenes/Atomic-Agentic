@@ -23,13 +23,13 @@ from atomic_agentic.constants.a2a_sdk import SKILL_ROUTING_KEY
 from atomic_agentic.invokables.prompt_template import PromptTemplate
 from atomic_agentic.models.agents.conversations import Conversation
 from atomic_agentic.models.parameters import OptionalParam, Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.utils.core import normalize_name_key
 
 from ..agents.test_base_agent import make_agent
 from ..mcp.test_client_hub import FakeHub, FakeSession
-from ..tools.test_a2a_proxy_tool import _FakeHub as FakeA2AHub, _skill
-from ..tools.test_mcp_tool import FakeMCPClientHub, search_metadata
+from ..a2a.test_a2a_tool import _FakeHub as FakeA2AHub, _skill
+from ..mcp.test_mcp_tool import FakeMCPClientHub, search_metadata
 
 DEC = "కై"
 COMP = unicodedata.normalize("NFKC", DEC)
@@ -225,25 +225,25 @@ class TestToolNameStrip:
         assert Tool(add, description=" d ").description == "d"
 
 
-class TestProxyErrorWording:
-    def test_mcp_proxy_names_the_remote_tool_and_suggests_exclude(self) -> None:
-        from atomic_agentic.tools.mcp import MCPProxyTool
+class TestRemoteToolErrorWording:
+    def test_mcp_tool_names_the_remote_tool_and_suggests_exclude(self) -> None:
+        from atomic_agentic.mcp import MCPTool
 
         hub = FakeMCPClientHub(tools={"get-weather": search_metadata()})
 
         with pytest.raises(ValueError, match="'get-weather'") as info:
-            MCPProxyTool(hub, "get-weather")
+            MCPTool(hub, "get-weather")
         assert "exclude_names" in str(info.value)
 
-    def test_a2a_proxy_names_the_remote_skill_and_suggests_exclude(self) -> None:
-        from atomic_agentic.tools.a2a_sdk import A2AProxyTool
+    def test_a2a_tool_names_the_remote_skill_and_suggests_exclude(self) -> None:
+        from atomic_agentic.a2a import A2ATool
 
         # A2AtomicSkillMetadata validates its own name, so a real hub never holds
         # such a skill; the fake keys valid metadata under the bad name.
         hub = FakeA2AHub(skills={"get-weather": _skill("add")})
 
         with pytest.raises(ValueError, match="'get-weather'") as info:
-            A2AProxyTool(hub, "get-weather")
+            A2ATool(hub, "get-weather")
         assert "exclude_names" in str(info.value)
 
 

@@ -248,13 +248,13 @@ def test_llm_engine_rejects_invalid_messages_before_provider_call(
 
 
 @pytest.mark.parametrize("provider,build_engine", ENGINE_BUILDERS)
-def test_live_llm_engine_to_dict_exposes_non_secret_runtime_snapshot(
+def test_live_llm_engine_to_config_exposes_non_secret_runtime_snapshot(
     provider: str,
     build_engine: Callable[[], LLMEngine],
 ) -> None:
     engine = build_engine()
 
-    data = engine.to_dict()
+    data = engine.to_config()
 
     assert data["type"] == type(engine).__name__
     assert "runtime_parameters" in data

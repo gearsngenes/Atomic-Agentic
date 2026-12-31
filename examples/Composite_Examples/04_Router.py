@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from atomic_agentic.composites import Pipeline, Router
 from atomic_agentic.models.parameters import Param
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 
 # ---------------------------------------------------------------------

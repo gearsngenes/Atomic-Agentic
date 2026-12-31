@@ -5,13 +5,14 @@ from typing import Any, Mapping
 
 from dotenv import load_dotenv
 
+from atomic_agentic import AtomicInvokable
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.agents import BasicAgent
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.llm import OpenAIEngine
 from atomic_agentic.mcp import MCPClientHub
 from atomic_agentic.adapters import to_tools, to_tool
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 
 load_dotenv()
 
@@ -72,7 +73,7 @@ def _jsonable(value: Any) -> Any:
         return repr(value)
 
 
-def _jsonable_params(t: Tool) -> list[dict[str, Any]]:
+def _jsonable_params(t: AtomicInvokable) -> list[dict[str, Any]]:
     params: list[dict[str, Any]] = []
     for spec in t.parameters:
         item = spec.to_dict() if hasattr(spec, "to_dict") else dict(spec)
@@ -82,7 +83,7 @@ def _jsonable_params(t: Tool) -> list[dict[str, Any]]:
     return params
 
 
-def show_plan(t: Tool) -> None:
+def show_plan(t: AtomicInvokable) -> None:
     print("\n" + "=" * 72)
     print(f"Tool       : {t.full_name}")
     print(f"Description: {t.description}")
@@ -92,7 +93,7 @@ def show_plan(t: Tool) -> None:
     print(json.dumps(_jsonable_params(t), indent=2))
 
 
-def invoke_with_inputs(t: Tool, inputs: Mapping[str, Any] | None = None) -> None:
+def invoke_with_inputs(t: AtomicInvokable, inputs: Mapping[str, Any] | None = None) -> None:
     payload = dict(inputs or {})
 
     print("\nInputs:")
@@ -112,8 +113,9 @@ def invoke_with_inputs(t: Tool, inputs: Mapping[str, Any] | None = None) -> None
 
 
 def main() -> None:
-    print("\n[1] Agent -> Tool via to_tool(agent) — delegates by reference")
+    print("\n[1] to_tool(agent) returns the agent itself")
     agent_tool = to_tool(agent)
+    assert agent_tool is agent
     show_plan(agent_tool)
     invoke_with_inputs(
         agent_tool,
@@ -129,9 +131,10 @@ def main() -> None:
     show_plan(callable_tool)
     invoke_with_inputs(callable_tool, {"a": 2, "b": 3, "scale": 10})
 
-    print("\n[3] Tool -> new Tool instance wrapping the same function, with overrides applied")
+    print("\n[3] A new Tool from an existing Tool's function, with a new description")
     updated_tool = to_tool(
-        pre_wrapped_tool,
+        pre_wrapped_tool.function,
+        name=pre_wrapped_tool.name,
         description="Truncate text to a character limit with ellipsis.",
     )
     show_plan(updated_tool)
@@ -143,7 +146,7 @@ def main() -> None:
         },
     )
 
-    print("\n[4] MCPClientHub + name -> MCPProxyTool")
+    print("\n[4] MCPClientHub + name -> MCPTool")
     print("[MCP] Connecting to:", MCP_URL)
     try:
         mcp_hub = MCPClientHub(
@@ -176,7 +179,7 @@ def main() -> None:
     except Exception as exc:
         print("[MCP] Skipping MCP demo due to error:", exc)
 
-    print("\n[5] A2AClientHub + name -> A2AProxyTool (skill mode) via to_tool(hub, name=...)")
+    print("\n[5] A2AClientHub + name -> A2ATool (skill mode) via to_tool(hub, name=...)")
     print("[A2A-sdk] Connecting to:", A2A_SDK_ATOMIC_URL)
     try:
         atomic_hub = A2AClientHub(A2A_SDK_ATOMIC_URL, TRANSPORT_JSON_RPC, persistent=False)
@@ -192,7 +195,7 @@ def main() -> None:
     except Exception as exc:
         print("[A2A-sdk] Skipping skill-mode demo due to error:", exc)
 
-    print("\n[6] A2AClientHub, name omitted -> A2AProxyTool (generic mode) via to_tool(hub)")
+    print("\n[6] A2AClientHub, name omitted -> A2ATool (generic mode) via to_tool(hub)")
     print("[A2A-sdk] Connecting to:", A2A_SDK_FOREIGN_URL)
     try:
         foreign_hub = A2AClientHub(A2A_SDK_FOREIGN_URL, TRANSPORT_JSON_RPC, persistent=False)
@@ -213,7 +216,7 @@ def main() -> None:
     except Exception as exc:
         print("[A2A-sdk] Skipping generic-mode demo due to error:", exc)
 
-    print("\n[7] to_tools([A2AClientHub]) -> one proxy per Atomic skill + one trailing generic proxy")
+    print("\n[7] to_tools([A2AClientHub]) -> one tool per Atomic skill + one trailing generic tool")
     try:
         atomic_hub = A2AClientHub(A2A_SDK_ATOMIC_URL, TRANSPORT_JSON_RPC, persistent=False)
         a2a_sdk_tools = to_tools(

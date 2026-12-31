@@ -8,9 +8,9 @@ import pytest
 
 from atomic_agentic.composites import Graph, Pipeline, Router
 from atomic_agentic.invokables.prompt_template import PromptTemplate
-from atomic_agentic.models.parameters import Param
+from atomic_agentic.models.parameters import OptionalParam, Param
 from atomic_agentic.models.results import RouterResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 CALLS: list[str] = []
 
@@ -146,11 +146,28 @@ class TestConstruction:
         router = build(pick_kind_strict, {"a": left})
         assert router.invoke({"kind": "a", "x": 7}).result == "left0"
 
-    def test_to_dict(self) -> None:
-        data = build(pick_kind, {"a": left, 2: right}, name="r").to_dict()
-        assert data["selector"]["name"] == "r_select"
-        assert [r["key"] for r in data["routes"]] == ["a", 2]
-        assert data["routes"][1]["invokable"]["name"] == "r_route_1"
+    def test_to_config(self) -> None:
+        data = build(pick_kind, {"a": left, 2: right}, name="r").to_config()
+        assert list(data) == [
+            "type", "name", "description", "selector", "routes", "parameters", "components",
+        ]
+        assert data["components"][data["selector"]["ref"]]["name"] == "r_select"
+        assert [key for key, _ in data["routes"]] == ["a", 2]
+        assert data["components"][data["routes"][1][1]["ref"]]["name"] == "r_route_1"
+        assert data["parameters"] is None
+
+    def test_a_route_key_that_is_not_json_raises(self) -> None:
+        router = build(pick_kind, {("a", 1): left}, name="r")
+
+        with pytest.raises(ValueError, match="route key"):
+            router.to_config()
+
+    def test_overridden_parameters_are_written_and_a_default_not_json_raises(self) -> None:
+        params = [OptionalParam(name="kind", index=0, kind=Param.KEYWORD_ONLY, type=("str",), default=object())]
+        router = Router("r", "Test router.", pick_kind, {"a": left}, parameters=params)
+
+        with pytest.raises(ValueError, match="default of parameter 'kind'"):
+            router.to_config()
 
     def test_rejects_invalid_name(self) -> None:
         with pytest.raises(ValueError):

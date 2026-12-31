@@ -11,6 +11,7 @@ except ImportError as _exc:
     Llama = None
     _LLAMA_IMPORT_ERROR = _exc
 from typing import (
+    Callable,
     Any,
     Dict,
     Iterable,
@@ -20,7 +21,7 @@ from typing import (
 )
 
 from .base import LLMEngine
-from ..utils.core import format_missing_dependency
+from ..utils.core import format_missing_dependency, is_json_value
 from ..models.results.llm import (
     TokenUsage,
     LlamaCppTokenUsage,
@@ -76,8 +77,7 @@ class LlamaCppEngine(LLMEngine):
     as ``""``) and, on a structured call, parses it with ``json.loads`` (raw
     text on a parse failure, e.g. ``max_tokens`` truncation mid-structure).
     ``_extract_token_usage`` maps ``response["usage"]`` into
-    ``LlamaCppTokenUsage``; with no ``usage`` key it raises unless
-    ``require_usage`` is ``False``, which yields an all-zero record.
+    ``LlamaCppTokenUsage``; with no ``usage`` it is ``None``.
     ``_get_model_data`` returns the loaded model path.
 
     Structured-output schema policy
@@ -143,7 +143,11 @@ class LlamaCppEngine(LLMEngine):
             )
 
         # 4. Base init
-        super().__init__(name=name, description=description or "Llama.cpp LLM Engine")
+        super().__init__(
+            model=str(model) if model is not None else str(llm.model_path),
+            name=name,
+            description=description or "Llama.cpp LLM Engine",
+        )
 
         # 5. Load the model when given a path
         if model is not None:
@@ -153,7 +157,7 @@ class LlamaCppEngine(LLMEngine):
 
         # 6. Store state
         self._llm = llm
-        self._model_path = str(llm.model_path)
+        self._model = str(llm.model_path)
         # ``Llama`` is not thread-safe and holds one context; serialize calls.
         self._call_lock = threading.Lock()
 
@@ -189,8 +193,7 @@ class LlamaCppEngine(LLMEngine):
         1. SDK presence check (before any download).
         2. Load defaults (``n_ctx=2048``, ``verbose=False``) under the caller's kwargs.
         3. ``Llama.from_pretrained``; a missing ``huggingface-hub`` raises ``ImportError`` with the install hint.
-        4. Wrap the result through ``llm=``.
-        5. Record the client kwargs and return.
+        4. Wrap the result through ``llm=`` and return.
         """
         # 1. SDK presence check
         cls._require_sdk()
@@ -226,7 +229,7 @@ class LlamaCppEngine(LLMEngine):
     @property
     def model(self) -> str:
         """Concrete local path of the loaded model (``llm.model_path``); read-only."""
-        return self._model_path
+        return self._model
 
     def _validate_runtime_keys(self, keys: Iterable[str]) -> None:
         """
@@ -313,31 +316,26 @@ class LlamaCppEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract llama-cpp-python chat-completion usage into a LlamaCppTokenUsage
         record.
 
         The response is an OpenAI-compatible dict whose ``usage`` mapping holds
-        prompt, completion and total counts. A response with no ``usage`` key
-        raises unless ``require_usage`` is ``False``, which yields an all-zero
-        record; a present but malformed ``usage`` always raises.
+        prompt, completion and total counts. A response with no ``usage``
+        gives ``None``; a present but malformed one raises.
         """
         try:
             usage = response["usage"]
-        except KeyError as exc:
-            if not self.require_usage:
-                return LlamaCppTokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError(
-                "LlamaCppEngine._extract_token_usage: response missing usage."
-            ) from exc
+        except KeyError:
+            return None
         except (TypeError, AttributeError) as exc:
             raise ValueError(
                 "LlamaCppEngine._extract_token_usage: response missing usage."
             ) from exc
 
+        if usage is None:
+            return None
         if not isinstance(usage, Mapping):
             raise ValueError(
                 "LlamaCppEngine._extract_token_usage: usage must be a mapping."
@@ -363,18 +361,27 @@ class LlamaCppEngine(LLMEngine):
         """Return the llama.cpp model identity (the loaded local path)."""
         return LlamaCppModelData(
             provider="llama_cpp",
-            model_path=self._model_path,
+            model_path=self.model,
         )
 
     # ------------------------------------------------------------------ #
     # Introspection
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Diagnostic snapshot: the base fields plus ``model`` (the loaded path).
-        No client kwargs (live objects, credentials).
-        """
-        base = super().to_dict()
-        base.update({"model": self._model_path})
-        return base
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry plus ``llama_config``, the loaded ``Llama``'s own
+        construction config; a setting that is not JSON is named in ``needs``."""
+        d = super()._to_entry(ref)
+        config: Dict[str, Any] = {}
+        withheld: list[str] = []
+        for key, value in self._llm.__getstate__().items():
+            if key == "model_path":
+                continue
+            if is_json_value(value):
+                config[key] = value
+            else:
+                withheld.append(f"llama_config.{key}")
+        d["llama_config"] = config
+        if withheld:
+            d["needs"] = [*withheld, *d.get("needs", [])]
+        return d

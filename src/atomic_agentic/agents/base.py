@@ -39,7 +39,7 @@ from ..constants.prompts import (
     SUMMARY_FRAME_NAME,
     SUMMARY_REQUEST,
 )
-from ..utils.binding import Binding, normalize_binding, slice_response
+from ..utils.binding import Binding, normalize_binding, slice_response, write_binding
 from ..utils.core import best_effort_copy, find_non_data, is_reserved_name, normalize_name_key, validate_name
 from ..utils.parameters import (
     insert_by_category,
@@ -1388,20 +1388,30 @@ class Agent(AtomicInvokable, ABC):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> Dict[str, Any]:
-        """Return a minimal diagnostic snapshot of this agent."""
-        d = super().to_dict()
-        d.update({
-            "pre_invoke": self.pre_invoke.to_dict(),
-            "post_invoke": self.post_invoke.to_dict() if self.post_invoke is not None else None,
-            "context_map": self.context_map,
-            "response_to_post": self.response_to_post,
-            "llm": self._llm_engine.to_dict(),
-            "record_enabled": self.record_enabled,
-            "records_window": self.records_window,
-            "read_summaries": self.read_summaries,
-            "summary_instructions": (
-                None if self._summary_instructions is None else self._summary_instructions.to_dict()
-            ),
-        })
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """
+        The settings that rebuild this agent. No conversations or records.
+
+        1. the held components, each as a ref (``None`` for an unset one).
+        2. the bindings, a mapping as ``[source, destination]`` pairs.
+        3. the record settings.
+        """
+        d = super()._to_entry(ref)
+
+        # 1. Components.
+        d["llm_engine"] = ref(self.llm_engine)
+        d["pre_invoke"] = ref(self.pre_invoke)
+        d["post_invoke"] = None if self.post_invoke is None else ref(self.post_invoke)
+        d["summary_instructions"] = (
+            None if self._summary_instructions is None else ref(self._summary_instructions)
+        )
+
+        # 2. Bindings.
+        d["context_map"] = write_binding(self.context_map, label=self.full_name)
+        d["response_to_post"] = write_binding(self.response_to_post, label=self.full_name)
+
+        # 3. Record settings.
+        d["record_enabled"] = self.record_enabled
+        d["records_window"] = self.records_window
+        d["read_summaries"] = self.read_summaries
         return d

@@ -220,7 +220,7 @@ EMBEDDED_CODE_FENCE_PATTERN: re.Pattern[str] = re.compile(
 )
 
 # Matches a dunder-shaped attribute name (`__class__`, `__globals__`, ...).
-# Read by utils/codeact.py's vet check on dunder names and by Sandbox.define's
+# Read by utils/codeact.py's vet check on dunder names and by the sandbox's
 # name check; closes the classic attribute-chaining sandbox-escape class
 # (`().__class__.__bases__[0].__subclasses__()`-style).
 DUNDER_ATTRIBUTE_PATTERN: re.Pattern[str] = re.compile(r"^__.*__$")

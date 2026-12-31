@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import inspect
 import math
 import os
 import traceback
@@ -15,7 +14,6 @@ import pytest
 from atomic_agentic.agents.sandbox import Sandbox
 from atomic_agentic.constants.agents import ATTR_ALIAS
 from atomic_agentic.constants.sandbox import (
-    INSTANCE_LEVELS,
     MEMBER_LEVELS,
     BUILTIN_LEVELS,
     CODE_ATTRS,
@@ -28,9 +26,10 @@ from atomic_agentic.constants.sandbox import (
 from atomic_agentic.exceptions import ScriptContainmentError, ScriptTimeoutError
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.models.agents.script_models import ScriptAttempt
-from atomic_agentic.tools import Tool
-from atomic_agentic.utils.codeact import resolve_import
+from atomic_agentic import Tool
+from atomic_agentic.utils.codeact import resolve_import, type_attribute_names
 
+from ..sandbox_helpers import declare, import_class
 from .conftest import add, multiply
 
 
@@ -361,162 +360,232 @@ class TestSettersTakeEffect:
         assert box.builtins == STATEMENT_BUILTINS["standard"]
 
 
-def _allowed(box: Sandbox) -> dict:
-    """``to_dict``'s ``allowed`` entries keyed by the class that was declared."""
-    shown = box.to_dict()["allowed"]
-    keys = {
-        owner: owner.__qualname__ if owner.__module__ == "builtins" else f"{owner.__module__}.{owner.__qualname__}"
-        for owner in box.attr_rules
-    }
-    return {owner: shown[key] for owner, key in keys.items() if key in shown}
+def _declared(box: Sandbox) -> dict:
+    """``to_config``'s ``member_access`` entries keyed by the declared name."""
+    return {entry["type"]: {k: v for k, v in entry.items() if k != "type"} for entry in box.to_config()["member_access"]}
 
 
-class TestAllowLists:
+class _Ligature:
+    file = 1
+
+
+class _Cfg:
+    level = 2
+
+
+class _Child(_Widget):
+    extra = 1
+
+
+class _Base:
+    def keep(self) -> int:
+        return 1
+
+    def delete(self) -> int:
+        return 2
+
+
+class _Mid(_Base):
+    pass
+
+
+class _Leaf(_Mid):
+    pass
+
+
+def _importing(*classes: type) -> Sandbox:
+    box = Sandbox([add], is_codeact=True)
+    for cls in classes:
+        import_class(box, cls)
+    return box
+
+
+def _ok(box: Sandbox, script: str, context: dict) -> bool:
+    return box.run(script, context)[1].error is None
+
+
+class TestMemberAccess:
     def test_an_accept_list_adds_names_for_a_type(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accept=["grow", "size"])
-        box.allow(_Box, accept=["label"])
+        declare(box, _Widget, accept=["grow", "size"])
+        declare(box, _Box, accept=["label"])
 
         assert box.attr_rules[_Widget].known == {"grow", "size"}
         assert box.attr_rules[_Box].known == {"label"}
         assert {"grow", "size", "label"} <= box.attr_names
-        assert _allowed(box)[_Widget] == {"accept": ["grow", "size"]} and set(_allowed(box)) == {_Widget, _Box}
+        assert _declared(box) == {"_Widget": {"accept": ["grow", "size"]}, "_Box": {"accept": ["label"]}}
 
     def test_a_reject_list_allows_every_public_name_but_those(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, reject=["grow"])
+        declare(box, _Widget, reject=["grow"])
 
         rule = box.attr_rules[_Widget]
         assert "size" in rule and "grow" not in rule and "_x" not in rule
         assert rule.known == {"size"}
-        assert _allowed(box)[_Widget] == {"reject": ["grow"]}
-
-    def test_neither_list_allows_every_public_name_including_inherited_ones(self) -> None:
-        class _Child(_Widget):
-            extra = 1
-
-        box = Sandbox()
-        box.allow(_Child)
-
-        rule = box.attr_rules[_Child]
-        assert "grow" in rule and "extra" in rule and "anything_else" in rule and "_x" not in rule
-        assert {"grow", "extra", "size"} <= rule.known
-        assert _allowed(box)[_Child] == {"all": True}
+        assert _declared(box) == {"_Widget": {"reject": ["grow"]}}
 
     def test_the_lists_apply_at_every_level(self) -> None:
         box = Sandbox(builtin_level="none", member_level="none")
-        box.allow(_Widget, accept=["grow"])
+        declare(box, _Widget, accept=["grow"])
 
         assert set(box.attr_rules) == {_Widget} and box.attr_rules[_Widget].known == {"grow"}
 
-    def test_allow_survives_a_level_change(self) -> None:
+    def test_a_declaration_survives_a_level_change(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accept=["grow"])
+        declare(box, _Widget, accept=["grow"])
         box.member_level = "read_only"
 
         assert box.attr_rules[_Widget].known == {"grow"}
 
-    def test_a_builtin_accept_list_adds_to_the_level_and_a_revoke_takes_it_back(self) -> None:
+    def test_a_builtin_accept_list_adds_to_the_level_and_no_list_takes_it_back(self) -> None:
         box = Sandbox(member_level="none")
-        box.allow(str, accept=["zfill"])
+        box.set_member_access("str", accept=["zfill"])
 
-        assert box.attr_rules[str] == {"zfill"} and "zfill" in box.attr_rules[str]
+        assert box.attr_rules[str] == {"zfill"}
         box.member_level = "read_only"
         assert "zfill" in box.attr_rules[str] and "strip" in box.attr_rules[str]
-        box.revoke(str)
+        box.set_member_access("str")
         assert "zfill" not in box.attr_rules[str]
 
     @pytest.mark.parametrize("name", ["format", "format_map"])
     def test_a_builtin_accept_list_refuses_the_format_methods(self, name: str) -> None:
         with pytest.raises(ValueError, match="format string"):
-            Sandbox().allow(str, accept=[name])
+            Sandbox().set_member_access("str", accept=[name])
 
     @pytest.mark.parametrize(
-        "owner, kwargs, error, match",
+        "name, kwargs, error, match",
         [
-            (str, {"reject": ["zfill"]}, ValueError, "accept list only"),
-            (str, {}, ValueError, "accept list only"),
-            (None, {"accept": ["x"]}, TypeError, "type, got NoneType"),
-            (object, {"accept": ["x"]}, ValueError, "would open every type"),
-            (_Widget, {"accept": ["grow"], "reject": ["size"]}, ValueError, "not both"),
-            (_Widget, {"accept": []}, ValueError, "empty"),
-            (_Widget, {"reject": []}, ValueError, "empty"),
-            (_Widget, {"accept": ["_hidden"]}, ValueError, "never be allowed"),
-            (_Widget, {"accept": ["not an id"]}, ValueError, None),
-            (_Widget, {"accept": ["nope"]}, ValueError, "no attribute"),
-            (_Widget, {"reject": ["nope"]}, ValueError, "no attribute"),
-            (_Widget, {"accept": "grow"}, TypeError, "bare"),
-            (_Widget, {"accept": [1]}, TypeError, None),
-            ("widget", {"accept": ["grow"]}, TypeError, "must be a type"),
-            (str, {"accept": ["nope"]}, ValueError, "no attribute"),
+            ("str", {"reject": ["zfill"]}, ValueError, "accept list only"),
+            (None, {"accept": ["x"]}, TypeError, "must be a str"),
+            (str, {"accept": ["x"]}, TypeError, "must be a str"),
+            ("object", {"accept": ["x"]}, ValueError, "would open every type"),
+            ("_Widget", {"accept": ["grow"], "reject": ["size"]}, ValueError, "not both"),
+            ("_Widget", {"accept": []}, ValueError, "empty"),
+            ("_Widget", {"reject": []}, ValueError, "empty"),
+            ("_Widget", {"accept": ["_hidden"]}, ValueError, "never be allowed"),
+            ("_Widget", {"accept": ["not an id"]}, ValueError, None),
+            ("_Widget", {"accept": ["nope"]}, ValueError, "no attribute"),
+            ("_Widget", {"reject": ["nope"]}, ValueError, "no attribute"),
+            ("_Widget", {"accept": "grow"}, TypeError, "bare"),
+            ("_Widget", {"accept": [1]}, TypeError, None),
+            ("widget", {"accept": ["grow"]}, ValueError, "not an imported class"),
+            ("math", {"accept": ["grow"]}, ValueError, "not an imported class"),
+            ("math.pi", {"accept": ["grow"]}, ValueError, "not a class"),
+            ("str", {"accept": ["nope"]}, ValueError, "no attribute"),
         ],
     )
-    def test_allow_rejects_bad_input_and_changes_nothing(self, owner, kwargs, error, match) -> None:
-        box = Sandbox()
+    def test_bad_input_raises_and_changes_nothing(self, name, kwargs, error, match) -> None:
+        box = _importing(_Widget)
+        box.add_import("import math")
         before = dict(box.attr_rules), box.attr_names
         with pytest.raises(error, match=match):
-            box.allow(owner, **kwargs)
+            box.set_member_access(name, **kwargs)
 
-        assert (dict(box.attr_rules), box.attr_names) == before and not _allowed(box)
+        assert (dict(box.attr_rules), box.attr_names) == before and not _declared(box)
+
+    def test_an_attribute_set_in_a_method_can_be_rejected(self) -> None:
+        box = _importing(Ledger)
+        box.set_member_access("Ledger", reject=["total"])
+
+        assert _ok(box, "x = o.add(1)", {"o": Ledger()}) and not _ok(box, "x = o.total", {"o": Ledger()})
+
+    def test_a_name_resolves_as_a_script_would_write_it(self) -> None:
+        box = Sandbox()
+        box.add_import("import datetime as dt\nfrom datetime import time as clock")
+        box.set_member_access("dt.date", accept=["year"])
+        box.set_member_access("clock", accept=["hour"])
+
+        assert set(_declared(box)) == {"dt.date", "clock"}
+        assert {datetime.date, datetime.time} <= set(box.attr_rules)
 
     def test_the_same_declaration_again_changes_nothing_and_another_replaces_it(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accept=["grow"])
-        table = box.attr_rules
-        box.allow(_Widget, accept=["grow"])
-        assert box.attr_rules is table
+        declare(box, _Widget, accept=["grow"])
+        box.set_member_access("_Widget", accept=["grow"])
+        assert _declared(box) == {"_Widget": {"accept": ["grow"]}}
 
-        box.allow(_Widget, reject=["grow"])
-        assert _allowed(box)[_Widget] == {"reject": ["grow"]} and "grow" not in box.attr_rules[_Widget]
+        box.set_member_access("_Widget", reject=["grow"])
+        assert _declared(box) == {"_Widget": {"reject": ["grow"]}} and "grow" not in box.attr_rules[_Widget]
 
-    def test_revoke_removes_a_declaration_and_an_unknown_one_raises(self) -> None:
+    def test_no_list_removes_the_declaration_and_is_a_no_op_without_one(self) -> None:
         box = Sandbox()
-        box.allow(_Widget, accept=["grow"])
-        box.revoke(_Widget)
+        declare(box, _Widget, accept=["grow"])
+        box.set_member_access("_Widget")
 
-        assert _Widget not in box.attr_rules and "grow" not in box.attr_names and not _allowed(box)
-        with pytest.raises(KeyError):
-            box.revoke(_Widget)
-        with pytest.raises(KeyError):
-            box.revoke(list)
+        assert _Widget not in box.attr_rules and not _declared(box)
+        box.set_member_access("_Widget")
+        assert not _declared(box)
 
     def test_a_keyword_name_is_refused_and_a_name_is_stored_nfkc_normalized(self) -> None:
-        class _Ligature:
-            file = 1
-
-        box = Sandbox()
+        box = _importing(_Ligature)
         with pytest.raises(ValueError, match="keyword"):
-            box.allow(_Ligature, accept=["class"])
-        box.allow(_Ligature, accept=["\ufb01le"])  # the "fi" ligature normalizes to "file"
+            box.set_member_access("_Ligature", accept=["class"])
+        box.set_member_access("_Ligature", accept=["\ufb01le"])  # the "fi" ligature normalizes to "file"
 
         assert box.attr_rules[_Ligature].known == {"file"}
 
-    def test_a_defined_class_and_an_allowed_class_exclude_each_other(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-        with pytest.raises(ValueError, match="define"):
-            box.allow(Ledger)
-        box.undefine("Ledger")
-        box.allow(Ledger, accept=["add"])
-        with pytest.raises(ValueError, match="allow"):
-            box.define(Ledger)
+    def test_a_declared_attribute_is_usable_through_the_gate(self) -> None:
+        box = _importing(_Widget)
+        box.set_member_access("_Widget", accept=["grow"])
 
-    def test_an_allowed_attribute_is_usable_through_the_gate(self) -> None:
-        box = Sandbox()
-        context = {"w": _Widget()}
-        assert box.vet("n = w.grow()", context)
-        box.allow(_Widget, accept=["grow"])
+        assert box.run("n = w.grow()", {"w": _Widget()})[0]["n"] == 1
 
-        assert box.run("n = w.grow()", context)[0]["n"] == 1
-
-    def test_allow_none_is_a_type_error(self) -> None:
-        with pytest.raises(TypeError, match="must be a type"):
-            Sandbox().allow(None, accept=["name"])
-        with pytest.raises(KeyError):
-            Sandbox().revoke(None)  # type: ignore[arg-type]
-
-    def test_a_value_of_an_unlisted_type_is_refused_whatever_the_name(self) -> None:
+    def test_a_value_of_an_unimported_type_is_refused_whatever_the_name(self) -> None:
         assert Sandbox().run("n = w.strip()", {"w": _Widget()})[1].error is not None
+
+
+class TestNearestDeclaration:
+    def test_a_subclass_with_none_uses_its_closest_bases(self) -> None:
+        box = _importing(_Base, _Mid, _Leaf)
+        box.set_member_access("_Base", reject=["delete"])
+
+        assert _ok(box, "x = o.keep()", {"o": _Leaf()}) and not _ok(box, "x = o.delete()", {"o": _Leaf()})
+
+    def test_a_nearer_declaration_replaces_the_bases_and_can_reopen_a_name(self) -> None:
+        box = _importing(_Base, _Mid, _Leaf)
+        box.set_member_access("_Base", accept=["keep"])
+        box.set_member_access("_Mid", reject=["keep"])
+
+        assert _ok(box, "x = o.delete()", {"o": _Leaf()}) and not _ok(box, "x = o.keep()", {"o": _Leaf()})
+        assert not _ok(box, "x = o.delete()", {"o": _Base()})
+
+
+class TestRemoveImportAndDeclarations:
+    def test_a_removed_base_hands_its_limit_to_the_imported_subclasses(self) -> None:
+        box = _importing(_Base, _Mid, _Leaf)
+        box.set_member_access("_Base", reject=["delete"])
+
+        box.remove_import("_Base")
+
+        assert _declared(box) == {"_Leaf": {"reject": ["delete"]}, "_Mid": {"reject": ["delete"]}}
+        assert not _ok(box, "x = o.delete()", {"o": _Leaf()}) and _ok(box, "x = o.keep()", {"o": _Mid()})
+
+    def test_a_subclass_with_its_own_declaration_keeps_it(self) -> None:
+        box = _importing(_Base, _Mid)
+        box.set_member_access("_Base", reject=["delete"])
+        box.set_member_access("_Mid", accept=["delete"])
+
+        box.remove_import("_Base")
+
+        assert _declared(box) == {"_Mid": {"accept": ["delete"]}}
+
+    def test_a_class_still_bound_keeps_its_declaration_under_that_name(self) -> None:
+        box = Sandbox()
+        box.add_import("import datetime\nfrom datetime import date")
+        box.set_member_access("date", accept=["year"])
+
+        box.remove_import("date")
+
+        assert _declared(box) == {"datetime.date": {"accept": ["year"]}}
+
+    def test_a_class_no_longer_bound_loses_its_declaration_and_its_names(self) -> None:
+        box = Sandbox()
+        box.add_import("from datetime import date as d")
+        box.set_member_access("d", accept=["year"])
+
+        box.remove_import("d")
+
+        assert not _declared(box) and datetime.date not in box.attr_rules and "year" not in box.attr_names
 
 
 class TestDerivedViews:
@@ -524,26 +593,87 @@ class TestDerivedViews:
         box = Sandbox()
         assert {"strip", "append", "get"} <= box.attr_names and "grow" not in box.attr_names
 
-        box.allow(_Widget, accept=["grow"])
+        declare(box, _Widget, accept=["grow"])
         assert "grow" in box.attr_names
-        box.revoke(_Widget)
+        box.remove_import("_Widget")
         assert "grow" not in box.attr_names
+
+
+class TestImportedAttributeNames:
+    def test_an_attribute_set_in_init_passes_both_draft_checks(self) -> None:
+        for is_codeact in (False, True):
+            box = Sandbox(is_codeact=is_codeact)
+            import_class(box, Ledger)
+
+            assert box.vet("x = l.total", {"l": Ledger()}) == []
+
+    def test_dataclass_and_pydantic_fields_are_known(self) -> None:
+        pydantic = pytest.importorskip("pydantic")
+
+        class Item(pydantic.BaseModel):
+            name: str
+            price: float = 0.0
+
+        assert {"label", "amount"} <= _importing(Entry).attr_names
+        assert {"name", "price"} <= type_attribute_names(Item)
+
+    def test_a_module_with_signatures_no_stub_can_show_still_imports(self) -> None:
+        box = Sandbox()
+        box.add_import("import os")
+
+        assert "st_size" in box.attr_names
 
 
 class TestToDictAndSharing:
     def test_shape_and_follows_changes(self) -> None:
         box = Sandbox([add], is_codeact=True, builtin_level="file")
-        box.allow(_Widget, accept=["size", "grow"])
-        box.allow(_Box, reject=["label"])
-        d = box.to_dict()
+        declare(box, _Widget, accept=["size", "grow"])
+        declare(box, _Box, reject=["label"])
+        d = box.to_config()
 
-        assert list(d["tools"]) == ["add"]
-        assert (d["is_codeact"], d["builtin_level"], d["member_level"]) == (True, "file", "read_mutate")
-        assert d["allowed"] == {
-            f"{_Widget.__module__}.{_Widget.__qualname__}": {"accept": ["grow", "size"]},
-            f"{_Box.__module__}.{_Box.__qualname__}": {"reject": ["label"]},
-        }
-        assert d["imports"] == []
+        assert list(d) == [
+            "type", "is_codeact", "builtin_level", "member_level", "keep_instances",
+            "tools", "member_access", "imports", "components",
+        ]
+        assert d["type"] == "Sandbox" and d["tools"] == [{"ref": "add"}] and d["components"]["add"]["name"] == "add"
+        assert (d["is_codeact"], d["builtin_level"], d["member_level"], d["keep_instances"]) == (True, "file", "read_mutate", False)
+        assert d["member_access"] == [{"type": "_Box", "reject": ["label"]}, {"type": "_Widget", "accept": ["grow", "size"]}]
+        assert d["imports"] == [f"from {__name__} import _Widget", f"from {__name__} import _Box"]
+
+    def test_an_empty_sandbox_has_no_tools_and_no_components(self) -> None:
+        d = Sandbox().to_config()
+
+        assert d["tools"] == [] and "components" not in d
+
+    def test_tool_refs_keep_registration_order(self) -> None:
+        d = Sandbox([multiply, add]).to_config()
+
+        assert d["tools"] == [{"ref": "multiply"}, {"ref": "add"}]
+
+    def test_the_entry_holds_enough_to_rebuild_the_sandbox(self) -> None:
+        box = Sandbox([add], is_codeact=True, member_level="read_only", keep_instances=True)
+        box.add_import("import math\nfrom datetime import date as day")
+        box.set_member_access("day", accept=["year"])
+        box.set_member_access("str", accept=["zfill"])
+        written = box.to_config()
+
+        settings = ("is_codeact", "builtin_level", "member_level", "keep_instances")
+        rebuilt = Sandbox(**{key: written[key] for key in settings})
+        rebuilt.add_import(written["imports"])
+        for entry in written["member_access"]:
+            lists = {key: value for key, value in entry.items() if key != "type"}
+            rebuilt.set_member_access(entry["type"], **lists)
+        rebuilt.register_tools(box.values())
+
+        assert rebuilt.to_config() == written
+
+    def test_a_builtin_declared_through_an_alias_is_written_by_its_own_name(self) -> None:
+        box = Sandbox()
+        box.add_import("from builtins import str as text")
+        box.set_member_access("text", accept=["zfill"])
+        box.remove_import("text")
+
+        assert box.to_config()["member_access"] == [{"type": "str", "accept": ["zfill"]}]
 
     def test_one_object_shared_by_two_holders_is_one_registry(self) -> None:
         box = Sandbox()
@@ -555,25 +685,22 @@ class TestToDictAndSharing:
     def test_two_sandboxes_do_not_share_settings(self) -> None:
         first, second = Sandbox(), Sandbox()
         first.member_level = "none"
-        first.allow(_Widget, accept=["grow"])
+        declare(first, _Widget, accept=["grow"])
 
         assert second.member_level == "read_mutate" and _Widget not in second.attr_rules
 
 
 class TestGatesFollowTheSettings:
-    def test_an_allowed_data_attribute_is_readable_and_a_revoked_one_is_refused(self) -> None:
-        class _Cfg:
-            level = 2
-
-        box = Sandbox()
+    def test_removing_a_declaration_reopens_the_imported_class(self) -> None:
+        box = _importing(_Cfg)
         context = {"c": _Cfg()}
-        assert box.vet("n = c.level", context)
-
-        box.allow(_Cfg, accept=["level"])
         assert box.run("n = c.level", context)[0]["n"] == 2
 
-        box.revoke(_Cfg)
-        assert box.vet("n = c.level", context)
+        box.set_member_access("_Cfg", reject=["level"])
+        assert not _ok(box, "n = c.level", context)
+
+        box.set_member_access("_Cfg")
+        assert box.run("n = c.level", context)[0]["n"] == 2
 
 
 def _code_box(*tools) -> Sandbox:
@@ -724,7 +851,7 @@ class TestRun:
 
     def test_the_returned_namespace_holds_no_name_the_sandbox_binds(self) -> None:
         box = _code_box()
-        box.define(Ledger)
+        import_class(box, Ledger)
         box.add_import("import math\nfrom datetime import date as day")
 
         namespace, attempt = box.run("x: int = 1\ny = math.sqrt(4) + add(1, 1) + Ledger().add(1)\n__result__ = y")
@@ -787,7 +914,7 @@ class TestRun:
 
 
 class _Shelf:
-    """A class a test defines in the sandbox."""
+    """A class a test imports into the sandbox."""
 
     def __init__(self) -> None:
         self.items = []
@@ -796,31 +923,24 @@ class _Shelf:
         self.items.append(item)
 
 
-class TestInstanceLevel:
-    def test_the_default_is_forget_and_the_constructor_takes_each_level(self) -> None:
-        assert Sandbox().instance_level == "forget"
-        for level in INSTANCE_LEVELS:
-            assert Sandbox(is_codeact=True, instance_level=level).instance_level == level
-
-    def test_the_setter_validates(self) -> None:
+class TestKeepInstances:
+    def test_the_default_is_off_and_the_setter_validates(self) -> None:
         box = Sandbox(is_codeact=True)
-        with pytest.raises(ValueError, match="instance_level must be one of"):
-            box.instance_level = "keep"
-        with pytest.raises(TypeError, match="instance_level must be a str"):
-            box.instance_level = 1
-        assert box.instance_level == "forget"
+        assert box.keep_instances is False and Sandbox(is_codeact=True, keep_instances=True).keep_instances is True
+        with pytest.raises(TypeError, match="keep_instances must be a bool"):
+            box.keep_instances = 1
+        assert box.keep_instances is False
 
-    @pytest.mark.parametrize("level", ["remember", "retain"])
-    def test_a_statement_sandbox_takes_forget_only(self, level: str) -> None:
+    def test_a_statement_sandbox_cannot_keep_instances(self) -> None:
         with pytest.raises(ValueError, match="CodeAct sandbox"):
-            Sandbox(instance_level=level)
+            Sandbox(keep_instances=True)
         box = Sandbox()
         with pytest.raises(ValueError, match="CodeAct sandbox"):
-            box.instance_level = level
-        box.instance_level = "forget"
+            box.keep_instances = True
+        box.keep_instances = False
 
-    def test_to_dict_reports_the_level(self) -> None:
-        assert Sandbox(is_codeact=True, instance_level="retain").to_dict()["instance_level"] == "retain"
+    def test_to_config_reports_it(self) -> None:
+        assert Sandbox(is_codeact=True, keep_instances=True).to_config()["keep_instances"] is True
 
     @pytest.mark.parametrize(
         "script",
@@ -835,11 +955,11 @@ class TestInstanceLevel:
             "class Box:\n    pass\nclass Sub(Box):\n    pass\nsub = Sub()",
         ],
     )
-    def test_forget_fails_a_run_that_ends_holding_an_instance(self, script: str) -> None:
+    def test_a_run_fails_that_ends_that_ends_holding_an_instance(self, script: str) -> None:
         namespace, attempt = _code_box().run(script)
 
         assert isinstance(attempt.error, ScriptContainmentError)
-        assert "instance_level='forget'" in str(attempt.error) and "Box" in str(attempt.error).replace("Sub", "Box")
+        assert "keep_instances=False" in str(attempt.error) and "Box" in str(attempt.error).replace("Sub", "Box")
         assert attempt.status == "failed" and attempt.error_line is None
         assert "Box" in namespace  # the namespace is returned as it stood, the refused instance's class included
 
@@ -848,9 +968,8 @@ class TestInstanceLevel:
 
         assert "variable 'mine'" in str(attempt.error) and "instance of Box" in str(attempt.error)
 
-    def test_an_instance_inside_a_defined_instance_is_found_without_running_script_code(self) -> None:
-        box = _code_box()
-        box.define(_Shelf)
+    def test_an_instance_inside_an_imported_instance_is_found_without_running_script_code(self) -> None:
+        box = _importing(_Shelf)
         _, attempt = box.run("class Box:\n    pass\nshelf = _Shelf()\nshelf.put(Box())")
 
         assert isinstance(attempt.error, ScriptContainmentError) and "variable 'shelf'" in str(attempt.error)
@@ -864,81 +983,23 @@ class TestInstanceLevel:
             "shelf = _Shelf()\nshelf.put([1, 2])\n__result__ = shelf",
         ],
     )
-    def test_forget_passes_plain_data_classes_functions_and_defined_instances(self, script: str) -> None:
-        box = _code_box()
-        box.define(_Shelf)
-
-        _, attempt = box.run(script)
+    def test_plain_data_classes_functions_and_imported_instances_pass(self, script: str) -> None:
+        _, attempt = _importing(_Shelf).run(script)
 
         assert attempt.error is None
 
-    def test_remember_saves_the_instance_without_defining_its_class(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="remember")
+    def test_keeping_instances_saves_one(self) -> None:
+        box = Sandbox([add], is_codeact=True, keep_instances=True)
         namespace, attempt = box.run("class Box:\n    def __init__(self):\n        self.n = 4\nbox = Box()")
 
         assert attempt.error is None and namespace["box"].n == 4
-        assert box.defined == {}
         with pytest.raises(ValueError, match="n"):
             box.run("__result__ = box.n", {"box": namespace["box"]})
 
-    def test_retain_turns_the_class_and_its_script_bases_into_defined_classes(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="retain")
-        namespace, attempt = box.run(
-            "class Base:\n    def twice(self):\n        return self.n * 2\n"
-            "class Box(Base):\n    def __init__(self):\n        self.n = 4\nbox = Box()"
-        )
-
-        assert attempt.error is None and set(box.defined) == {"Base", "Box"}
-        assert box.defined["Box"].source == "class Box(Base):\n    def __init__(self):\n        self.n = 4"
-        assert {"twice", "n"} <= box.defined["Box"].attrs | box.defined["Base"].attrs
-        assert "class Box(Base):" in box.render() and "# DEFINED CLASSES" in box.render()
-        later, attempt = box.run("__result__ = box.twice() + box.n", {"box": namespace["box"]})
-        assert attempt.error is None and later["__result__"] == 12
-
-    def test_a_retained_class_can_be_used_by_name_and_removed_like_any_defined_class(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="retain")
-        box.run("class Box:\n    def __init__(self):\n        self.n = 4\nbox = Box()")
-
-        later, attempt = box.run("__result__ = Box().n")
-        assert attempt.error is None and later["__result__"] == 4
-        box.undefine("Box")
-        assert box.defined == {}
-
-    def test_a_retained_instance_in_a_later_run_is_not_a_script_instance(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="retain")
-        namespace, _ = box.run("class Box:\n    pass\nbox = Box()")
-
-        _, attempt = box.run("__result__ = box", {"box": namespace["box"]})
-
-        assert attempt.error is None
-
-    def test_a_class_without_a_top_level_statement_cannot_be_retained(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="retain")
-        _, attempt = box.run("def make():\n    class Inner:\n        pass\n    return Inner()\nitem = make()")
-
-        assert isinstance(attempt.error, ScriptContainmentError) and "top-level class statement" in str(attempt.error)
-        assert box.defined == {}
-
-    def test_a_script_cannot_redefine_a_defined_class(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="retain")
-        box.define(_Shelf)
-
-        with pytest.raises(ValueError, match="cannot assign to '_Shelf': it is a defined class"):
-            box.run("class _Shelf:\n    pass\nitem = _Shelf()")
-        assert list(box.defined) == ["_Shelf"] and box.defined["_Shelf"].cls is _Shelf
-
-    def test_leaving_retain_keeps_the_classes_it_defined(self) -> None:
-        box = Sandbox([add], is_codeact=True, instance_level="retain")
-        box.run("class Box:\n    pass\nbox = Box()")
-
-        box.instance_level = "forget"
-
-        assert list(box.defined) == ["Box"]
-
 
 class TestErrorScrubbing:
-    def _failed(self, script: str, level: str = "forget") -> BaseException:
-        _, attempt = Sandbox([add], is_codeact=True, instance_level=level).run(script)
+    def _failed(self, script: str, keep: bool = False) -> BaseException:
+        _, attempt = Sandbox([add], is_codeact=True, keep_instances=keep).run(script)
         assert attempt.error is not None
         return attempt.error
 
@@ -952,14 +1013,10 @@ class TestErrorScrubbing:
 
         assert error.args == ("<list holding an instance of Bad>",)
 
-    @pytest.mark.parametrize("level", INSTANCE_LEVELS)
-    def test_every_level_scrubs_a_failed_run(self, level: str) -> None:
-        error = self._failed("class Bad:\n    pass\nraise ValueError(Bad())", level) if level == "forget" else None
-        if level != "forget":
-            _, attempt = Sandbox([add], is_codeact=True, instance_level=level).run(
-                "class Bad:\n    pass\nraise ValueError(Bad())"
-            )
-            error = attempt.error
+    @pytest.mark.parametrize("keep", [False, True])
+    def test_a_failed_run_is_scrubbed_either_way(self, keep: bool) -> None:
+        error = self._failed("class Bad:\n    pass\nraise ValueError(Bad())", keep)
+
         assert error.args == ("<instance of Bad>",)
 
     def test_the_cause_and_context_chain_is_scrubbed(self) -> None:
@@ -1009,146 +1066,6 @@ class Entry:
     label: str
     amount: int = 0
 
-
-class TestDefine:
-    def test_a_plain_class_is_stored_with_its_source_as_written(self) -> None:
-        box = _code_box()
-
-        box.define(Ledger)
-
-        record = box.defined["Ledger"]
-        assert record.cls is Ledger and record.name == "Ledger"
-        assert record.source == inspect.getsource(Ledger).rstrip("\n")
-        assert record.attrs == {"total", "add"}
-
-    def test_a_dataclass_keeps_its_decorator_and_gives_its_fields(self) -> None:
-        box = _code_box()
-
-        box.define(Entry)
-
-        assert box.defined["Entry"].source.startswith("@dataclasses.dataclass\nclass Entry:")
-        assert box.defined["Entry"].attrs == {"label", "amount"}
-
-    def test_a_pydantic_model_is_defined_by_its_fields(self) -> None:
-        pydantic = pytest.importorskip("pydantic")
-
-        class Item(pydantic.BaseModel):
-            name: str
-            price: float = 0.0
-
-        box = _code_box()
-        box.define(Item)
-
-        assert {"name", "price"} <= box.defined["Item"].attrs
-
-    def test_defining_twice_changes_nothing(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-        before = box.defined["Ledger"]
-
-        box.define(Ledger)
-
-        assert box.defined["Ledger"] is before and len(box.defined) == 1
-
-    def test_the_view_is_read_only_and_sorted(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-        box.define(Entry)
-
-        assert list(box.defined) == ["Entry", "Ledger"]
-        with pytest.raises(TypeError):
-            box.defined["X"] = None  # type: ignore[index]
-
-    @pytest.mark.parametrize("bad", [1, "Ledger", None, Ledger()])
-    def test_a_non_class_is_a_type_error(self, bad) -> None:
-        with pytest.raises(TypeError, match="cls must be a class"):
-            _code_box().define(bad)
-
-    def test_a_statement_sandbox_defines_a_class_too(self) -> None:
-        box = Sandbox([add])
-
-        box.define(Ledger)
-
-        assert box.defined["Ledger"].cls is Ledger and "total" in box.defined["Ledger"].attrs
-        assert box.vet("a = Ledger(1)\nb = a.add(2)") == []
-        namespace, attempt = box.run("a = Ledger(1)\nb = a.add(2)")
-        assert attempt.error is None and namespace["b"] == 3
-        box.undefine("Ledger")
-        assert "Ledger" not in box.defined
-
-    def test_a_builtin_type_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="built-in type"):
-            _code_box().define(dict)
-
-    @pytest.mark.parametrize("name", ["len", "__attr__", "__x__", "add"])
-    def test_a_name_a_script_cannot_use_is_refused(self, name: str) -> None:
-        with pytest.raises(ValueError):
-            _code_box().define(type(name, (), {}))
-
-    def test_a_different_class_under_a_used_name_is_refused(self) -> None:
-        box = _code_box()
-        box.define(type("Dup", (), {}))
-
-        with pytest.raises(ValueError, match="already defined as a different class"):
-            box.define(type("Dup", (), {}))
-
-    def test_a_tool_cannot_take_a_defined_classes_name(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-
-        with pytest.raises(ValueError, match="defined class name"):
-            box.register_tool(_tool("Ledger"))
-
-    def test_undefine_removes_one_and_an_unknown_name_raises(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-        box.define(Entry)
-
-        box.undefine("Ledger")
-
-        assert list(box.defined) == ["Entry"] and "total" not in box.defined["Entry"].attrs
-        with pytest.raises(KeyError):
-            box.undefine("Ledger")
-
-    def test_to_dict_lists_the_defined_classes(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-
-        assert box.to_dict()["defined"] == {"Ledger": f"{Ledger.__module__}.Ledger"}
-
-    def test_render_shows_the_source_only_when_something_is_defined(self) -> None:
-        box = _code_box()
-        assert "DEFINED CLASSES" not in box.render()
-
-        box.define(Ledger)
-
-        text = box.render()
-        assert "# DEFINED CLASSES" in text and inspect.getsource(Ledger).rstrip("\n") in text
-
-    def test_scripts_vet_and_run_with_a_defined_class(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-        script = "ledger = Ledger(1)\nledger.add(2)\nresult = ledger.total"
-
-        assert box.vet(script) == []
-        namespace, attempt = box.run(script)
-
-        assert attempt.error is None and namespace["result"] == 3
-
-    def test_an_attribute_no_defined_class_has_is_a_vet_issue(self) -> None:
-        box = _code_box()
-        box.define(Ledger)
-
-        issues = box.vet("x = Ledger().nope")
-
-        assert len(issues) == 1 and "attribute 'nope'" in issues[0]
-
-    def test_an_exception_base_is_a_vet_issue_and_a_run_error(self) -> None:
-        box = _code_box()
-
-        assert "exception class" in box.vet("class E(ValueError):\n    pass")[0]
-        with pytest.raises(ValueError, match="exception class"):
-            box.run("class E(ValueError):\n    pass")
 
 class TestAddImport:
     def test_a_statement_string_registers_one_clause_per_statement(self) -> None:
@@ -1318,23 +1235,18 @@ class TestAddImport:
 
         assert box.imports == ()
 
-    def test_a_name_clash_with_a_tool_a_defined_class_or_a_later_registration_raises(self) -> None:
+    def test_a_name_clash_with_a_tool_or_a_later_registration_raises(self) -> None:
         box = _code_box()
-        box.define(Ledger)
         with pytest.raises(ValueError, match="tool name"):
             box.add_import("import json as add")
         with pytest.raises(ValueError, match="tool name"):
             box.add_import("from json import dumps as add")
-        with pytest.raises(ValueError, match="defined class"):
-            box.add_import("import json as Ledger")
 
         box.add_import("import json\nfrom datetime import date")
         with pytest.raises(ValueError, match="imported name"):
             box.register_tool(_tool("json"))
         with pytest.raises(ValueError, match="imported name"):
             box.register_tool(_tool("date"))
-        with pytest.raises(ValueError, match="imported name"):
-            box.define(type("json", (), {}))
 
     def test_remove_import_drops_one_bound_name(self) -> None:
         box = _code_box()
@@ -1355,16 +1267,6 @@ class TestAddImport:
         box.remove_import("time")
         assert box.imports == ()
 
-    def test_remove_import_takes_the_granted_names_out_of_the_preflight_and_leaves_allow(self) -> None:
-        box = _code_box()
-        box.allow(datetime.date, accept=["year"])
-        box.add_import("from datetime import date as d")
-        assert "isoformat" in box.attr_names
-
-        box.remove_import("d")
-
-        assert "isoformat" not in box.attr_names and datetime.date in box.attr_rules
-
     def test_imports_grant_their_names_to_the_by_name_preflight(self) -> None:
         box = _code_box()
         assert "sqrt" not in box.attr_names and "isoformat" not in box.attr_names
@@ -1374,11 +1276,11 @@ class TestAddImport:
         assert {"sqrt", "pi", "isoformat", "fromordinal"} <= box.attr_names
         assert "_exit" not in box.attr_names
 
-    def test_to_dict_lists_the_import_statements(self) -> None:
+    def test_to_config_lists_the_import_statements(self) -> None:
         box = _code_box()
         box.add_import("import math\nfrom datetime import date as d, time")
 
-        assert box.to_dict()["imports"] == ["import math", "from datetime import date as d, time"]
+        assert box.to_config()["imports"] == ["import math", "from datetime import date as d, time"]
 
     def test_the_render_lists_the_statements_sorted(self) -> None:
         box = _code_box()

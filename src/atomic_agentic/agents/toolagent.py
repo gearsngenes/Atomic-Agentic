@@ -106,7 +106,7 @@ class ToolAgent(Agent, ABC):
       (the family's ``TOOL_INSTRUCTIONS``), framed ``PYTHON SANDBOX``
       (``_render_tools()``: generated from the sandbox's settings and
       tool list by ``Sandbox.render``), then the framed user instructions.
-    - ``to_dict()`` diagnostics for the above.
+    - ``to_config()`` diagnostics for the above.
 
     What it does not own: any ``think``/``act`` body or any draft loop --
     every concrete family owns those itself (``ToolStatementAgent`` shares
@@ -505,7 +505,7 @@ class ToolAgent(Agent, ABC):
         2. Written straight into ``task.context`` as ``readonly`` entries, so
            ``record`` never writes them back. The RUNTIME CONTEXT block does not
            list them (``_render_task_block``); the history labels them.
-        3. RULE: no context name is also a tool id, a defined class or an
+        3. RULE: no context name is also a tool id or an
            import-bound name of the sandbox, and none is a framework name or a Python builtin. Either raises
            ``ValueError`` before any model call.
         """
@@ -523,8 +523,9 @@ class ToolAgent(Agent, ABC):
         if clashes:
             raise ValueError(
                 f"{type(self).__name__}.{self.name}: context variable name(s) "
-                f"unusable in a script: {clashes!r} are also a tool id, a defined class or an import in the sandbox. "
-                "Rename or forget the variable, or rename the tool with to_tool."
+                f"unusable in a script: {clashes!r} are also a tool id or an import in the sandbox. "
+                "Rename or forget the variable, or give the tool another name where it is "
+                "built (its constructor, its hub's name, or Tool(t.function, name=...))."
             )
         reserved = script_reserved_context_names(task.context)
         if reserved:
@@ -586,18 +587,12 @@ class ToolAgent(Agent, ABC):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict[str, Any]:
-        """Return a diagnostic snapshot of this ToolAgent.
-
-        Extends the base Agent snapshot with tool/knob diagnostics.
-        """
-        d = super().to_dict()
-        d.update({
-            "regeneration_limit": self.regeneration_limit,
-            "trace_tool_calls": self._trace_tool_calls,
-            "instructions": (
-                None if self._instructions is None else self._instructions.to_dict()
-            ),
-            "sandbox": self._sandbox.to_dict(),
-        })
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The base entry plus ``instructions``, ``sandbox`` (each a ref), ``regeneration_limit``
+        and ``trace_tool_calls``."""
+        d = super()._to_entry(ref)
+        d["instructions"] = None if self._instructions is None else ref(self._instructions)
+        d["sandbox"] = ref(self._sandbox)
+        d["regeneration_limit"] = self._regeneration_limit
+        d["trace_tool_calls"] = self._trace_tool_calls
         return d

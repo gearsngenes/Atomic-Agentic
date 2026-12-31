@@ -6,21 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-__all__ = ["DefinedClass", "ImportClause", "TypeAccess"]
-
-
-@dataclass(frozen=True, slots=True)
-class DefinedClass:
-    """
-    One class registered with ``Sandbox.define``: the class itself, the text the
-    model is shown for it (its source, or a stub built from its signatures) and
-    the public attribute names the draft-time check accepts for it.
-    """
-
-    name: str  # the NFKC-normalized name a script uses
-    cls: type
-    source: str
-    attrs: frozenset[str]
+__all__ = ["ImportClause", "TypeAccess"]
 
 
 def _is_name(text: str) -> bool:
@@ -156,14 +142,14 @@ class ImportClause:
 class TypeAccess:
     """
     What a script may use on values of one type, as declared with
-    ``Sandbox.allow``: an accept list, a reject list, or (both ``None``) every
-    public name. A name starting with ``_`` is never allowed.
+    ``Sandbox.set_member_access``: an accept list or a reject list, exactly one.
+    A name starting with ``_`` is never allowed.
 
     ``known`` holds the names the draft-time check and the render know about
     (the accept list, or the type's public names minus the reject list). The
     run-time gate asks ``name in access``, so a name the type gains at run
     time, such as an attribute set in a method, still passes under a reject
-    list or no list.
+    list.
     """
 
     accept: frozenset[str] | None = None
@@ -179,15 +165,17 @@ class TypeAccess:
             raise TypeError(f"TypeAccess.known must be a frozenset of str, got {self.known!r}.")
         if self.accept is not None and self.reject is not None:
             raise ValueError("TypeAccess: give an accept list or a reject list, not both.")
+        if self.accept is None and self.reject is None:
+            raise ValueError("TypeAccess: give an accept list or a reject list.")
 
     def __contains__(self, name: object) -> bool:
         if not isinstance(name, str) or name.startswith("_"):
             return False
         if self.accept is not None:
             return name in self.accept
-        return self.reject is None or name not in self.reject
+        return name not in self.reject
 
     @property
     def mode(self) -> str:
-        """``"accept"``, ``"reject"`` or ``"all"``."""
-        return "accept" if self.accept is not None else "reject" if self.reject is not None else "all"
+        """``"accept"`` or ``"reject"``."""
+        return "accept" if self.accept is not None else "reject"

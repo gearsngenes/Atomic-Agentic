@@ -184,9 +184,9 @@ class PlanActAgent(ToolStatementAgent):
             )
         self._replanning_limit = value
 
-    def to_dict(self) -> dict[str, Any]:
-        """Extends ``ToolStatementAgent.to_dict()`` with ``replanning_limit``."""
-        d = super().to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """``ToolStatementAgent``'s entry plus ``replanning_limit``."""
+        d = super()._to_entry(ref)
         d["replanning_limit"] = self._replanning_limit
         return d
 

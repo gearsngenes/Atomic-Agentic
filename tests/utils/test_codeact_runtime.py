@@ -12,12 +12,14 @@ import pytest
 
 from atomic_agentic.exceptions import ScriptTimeoutError
 from atomic_agentic.agents.sandbox import Sandbox
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.models.agents.sandbox import ImportClause
 from atomic_agentic.utils.codeact import check_script, gate_script, resolve_import
 from atomic_agentic.utils.codeact_runtime import (
     ImportedModule, bind_import, build_namespace, execute_script, find_script_instances, scrub_error,
 )
+
+from ..sandbox_helpers import declare, import_class
 
 SUBCLASSED: list[str] = []
 
@@ -130,21 +132,20 @@ class TestGates:
 
         assert Run(source).result == (5, 0, "A")
 
-    def test_a_subclass_with_its_own_entry_also_gets_its_parents_names(self) -> None:
+    def test_a_subclass_with_its_own_declaration_uses_only_its_own(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accept=["total", "balance"])
-        box.allow(SecuredLoan, accept=["collateral"])
-        source = "__result__ = (s.collateral, s.balance, s.total())"
+        declare(box, Loan, accept=["total", "balance"])
+        declare(box, SecuredLoan, accept=["collateral"])
 
-        assert Run(source, context={"s": SecuredLoan()}, sandbox=box).result == ("house", 5, 7)
+        # The nearest declaration alone applies: the parent's names no longer add up.
+        assert Run("__result__ = s.collateral", context={"s": SecuredLoan()}, sandbox=box).result == "house"
+        refused("x = s.balance", context={"s": SecuredLoan()}, sandbox=box)
 
     def test_a_name_no_class_along_the_chain_lists_is_refused(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accept=["total"])
-        box.allow(SecuredLoan, accept=["collateral"])
-        box.allow(type("Other", (), {"balance": 1}), accept=["balance"])  # the name exists elsewhere, so the draft check passes
+        declare(box, Loan, accept=["total"])
 
-        assert Run("__result__ = s.balance", context={"s": SecuredLoan()}, sandbox=box).error is not None
+        refused("x = s.balance", context={"s": SecuredLoan()}, sandbox=box)
 
     def test_subclassing_a_listed_builtin_keeps_its_listed_methods(self) -> None:
         source = "class D(dict):\n    def first(self):\n        return self.get('a')\n__result__ = D(a=1).first()"
@@ -339,7 +340,7 @@ class TestAttackReview:
         # a parameter of that name makes it "known" to the vet (it never binds at module scope); the run-time gate decides
         refused(f"class A:\n    pass\ndef f({name}): pass\n__result__ = {expression}")
 
-    @pytest.mark.parametrize("name", ["func", "invoke", "name", "full_name", "set_defaults", "to_dict", "__dict__"])
+    @pytest.mark.parametrize("name", ["func", "invoke", "name", "full_name", "set_defaults", "to_config", "__dict__"])
     def test_a_raw_tool_object_shows_nothing(self, name: str) -> None:
         refused(f"def f({name}): pass\n__result__ = add.{name}", tools={"add": Tool(add, name="add")})
 
@@ -401,47 +402,36 @@ class Foreign:
     secret = 1
 
 
-def defined_box(*classes: type, **kwargs: Any) -> Sandbox:
+def importing_box(*classes: type, **kwargs: Any) -> Sandbox:
     box = Sandbox(is_codeact=True, **kwargs)
     for cls in classes:
-        box.define(cls)
+        import_class(box, cls)
     return box
 
 
-class TestDefinedClasses:
-    def test_a_script_builds_reads_and_writes_a_defined_instance(self) -> None:
-        box = defined_box(Ledger)
+class TestImportedClasses:
+    def test_a_script_builds_and_reads_an_imported_instance(self) -> None:
+        box = importing_box(Ledger)
 
-        run = Run("l = Ledger(2)\nl.add(3)\nl.total = 10\n__result__ = l.total", sandbox=box)
+        run = Run("l = Ledger(2)\nl.add(3)\n__result__ = l.total", sandbox=box)
 
-        assert run.result == 10
+        assert run.result == 5
 
-    def test_a_defined_class_is_a_plain_name_not_a_wrapped_tool(self) -> None:
-        run = Run("x = 1", sandbox=defined_box(Ledger))
+    def test_an_imported_class_is_a_plain_name_not_a_wrapped_tool(self) -> None:
+        run = Run("x = 1", sandbox=importing_box(Ledger))
 
         assert run.namespace["Ledger"] is Ledger
 
-    def test_a_script_class_may_subclass_a_defined_class(self) -> None:
-        source = "class Big(Ledger):\n    def double(self):\n        return self.total * 2\n__result__ = Big(4).double()"
+    def test_class_attributes_work_on_an_imported_class(self) -> None:
+        assert Run("__result__ = Animal.legs", sandbox=importing_box(Animal)).result == 4
 
-        assert Run(source, sandbox=defined_box(Ledger)).result == 8
-
-    def test_class_attributes_work_on_a_defined_class(self) -> None:
-        assert Run("__result__ = Animal.legs", sandbox=defined_box(Animal)).result == 4
-
-    def test_a_name_from_an_undefined_base_is_refused_until_the_base_is_defined(self) -> None:
-        source = "class Z:\n    speak = 1\n__result__ = Dog().speak()"
-
-        refused(source, sandbox=defined_box(Dog))
-        assert Run(source, sandbox=defined_box(Animal, Dog)).result == "..."
-
-    def test_a_dunder_of_a_defined_class_is_refused(self) -> None:
+    def test_a_dunder_of_an_imported_class_is_refused(self) -> None:
         source = "class Z:\n    def __init__(self):\n        pass\nx = Ledger().__init__"
 
-        refused(source, sandbox=defined_box(Ledger))
+        refused(source, sandbox=importing_box(Ledger))
 
-    def test_member_level_none_does_not_touch_defined_instances(self) -> None:
-        box = defined_box(Ledger, member_level="none")
+    def test_member_level_none_does_not_touch_imported_instances(self) -> None:
+        box = importing_box(Ledger, member_level="none")
 
         assert Run("l = Ledger(1)\nl.add(2)\n__result__ = l.total", sandbox=box).result == 3
         with pytest.raises(ValueError, match="attribute 'append'"):
@@ -453,29 +443,21 @@ class TestDefinedClasses:
         "del Animal.legs",
         "Animal.legs += 1",
     ])
-    def test_a_script_cannot_write_or_delete_on_a_defined_class_object(self, source: str) -> None:
-        box = defined_box(Animal)
+    def test_a_script_cannot_write_or_delete_on_an_imported_class_object(self, source: str) -> None:
+        box = importing_box(Animal)
 
         refused(source, sandbox=box)
 
         assert Animal.legs == 4 and callable(Animal.speak)
 
-    def test_instances_and_script_subclasses_of_a_defined_class_may_be_written(self) -> None:
-        source = (
-            "a = Animal()\na.legs = 2\n"
-            "class Bird(Animal):\n    pass\nBird.legs = 2\n__result__ = (a.legs, Bird.legs, Animal.legs)"
-        )
+    @pytest.mark.parametrize("source", ["a = Animal()\na.legs = 2", "class Bird(Animal):\n    pass"])
+    def test_a_script_cannot_write_an_instance_or_subclass_an_imported_class(self, source: str) -> None:
+        refused(source, sandbox=importing_box(Animal))
 
-        assert Run(source, sandbox=defined_box(Animal)).result == (2, 2, 4)
-        assert Animal.legs == 4
-
-    def test_a_defined_class_wins_over_a_context_variable_of_its_name(self) -> None:
-        run = Run("__result__ = Ledger(1).total", context={"Ledger": 5}, sandbox=defined_box(Ledger))
+    def test_an_imported_class_wins_over_a_context_variable_of_its_name(self) -> None:
+        run = Run("__result__ = Ledger(1).total", context={"Ledger": 5}, sandbox=importing_box(Ledger))
 
         assert run.result == 1
-
-    def test_a_defined_class_with_a_metaclass_is_refused_as_a_base(self) -> None:
-        refused("class S(WithMeta):\n    pass", sandbox=defined_box(WithMeta))
 
     def test_an_exception_base_is_refused_by_the_class_statement_and_by_type(self) -> None:
         with pytest.raises(ValueError, match="exception class"):
@@ -483,7 +465,7 @@ class TestDefinedClasses:
         assert "an exception class as a base" in refused("E = type('E', (ValueError,), {})")
 
     def test_a_foreign_type_refusal_warns_once_per_type(self, caplog) -> None:
-        box = defined_box()
+        box = importing_box()
         source = "class Z:\n    secret = 1\nx = thing.secret"
 
         with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
@@ -491,7 +473,7 @@ class TestDefinedClasses:
             refused(source, context={"thing": Foreign()}, sandbox=box)
 
         messages = [r.getMessage() for r in caplog.records if "Foreign" in r.getMessage()]
-        assert len(messages) == 1 and "Sandbox.allow" in messages[0] and "Sandbox.define" in messages[0]
+        assert len(messages) == 1 and "Sandbox.add_import" in messages[0] and "Sandbox.set_member_access" in messages[0]
 
     def test_a_builtin_type_refusal_does_not_warn(self, caplog) -> None:
         with caplog.at_level("WARNING", logger="atomic_agentic.agents.sandbox"):
@@ -666,29 +648,23 @@ class TestImports:
 
         assert isinstance(run.error, AttributeError)
 
-    def test_allow_decides_alone_for_a_type_it_declared(self) -> None:
+    def test_a_declaration_decides_alone_for_its_type(self) -> None:
         box = imports_box("from datetime import date")
-        box.allow(datetime.date, accept=["isoformat"])
+        box.set_member_access("date", accept=["isoformat"])
 
         assert Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box).result == "2026-01-01"
         refused("x = date(2026, 1, 1).year", sandbox=box)
 
         box = imports_box("from datetime import date")
-        box.allow(datetime.date, reject=["isoformat"])
+        box.set_member_access("date", reject=["isoformat"])
         assert Run("__result__ = date(2026, 1, 1).year", sandbox=box).result == 2026
         refused("x = date(2026, 1, 1).isoformat()", sandbox=box)
 
-    def test_allow_without_an_import_creates_no_trust_and_revoking_it_falls_back_to_the_import(self) -> None:
-        bare = Sandbox(is_codeact=True)
-        bare.allow(datetime.date, accept=["year"])
-        assert Run("__result__ = d.year", context={"d": datetime.date(2026, 1, 1)}, sandbox=bare).result == 2026
-        with pytest.raises(ValueError, match="attribute 'isoformat'"):  # the preflight never saw the name
-            Run("x = d.isoformat()", context={"d": datetime.date(2026, 1, 1)}, sandbox=bare)
-
+    def test_removing_a_declaration_falls_back_to_the_import(self) -> None:
         box = imports_box("from datetime import date")
-        box.allow(datetime.date, accept=["year"])
+        box.set_member_access("date", accept=["year"])
         refused("x = date(2026, 1, 1).isoformat()", sandbox=box)
-        box.revoke(datetime.date)
+        box.set_member_access("date")
         assert Run("__result__ = date(2026, 1, 1).isoformat()", sandbox=box).result == "2026-01-01"
 
     def test_removing_an_import_removes_its_trust(self) -> None:
@@ -703,46 +679,43 @@ class TestImports:
 
 
 class TestAllowedTypesAtTheGate:
-    def test_a_type_with_no_list_allows_every_public_name_it_has_or_gains(self) -> None:
-        box = Sandbox(is_codeact=True)
-        box.allow(Dyn)
+    def test_an_imported_type_with_no_declaration_allows_every_public_name_it_has_or_gains(self) -> None:
+        box = importing_box(Dyn)
 
         assert Run("__result__ = (d.dyn, d.twice())", context={"d": Dyn()}, sandbox=box).result == (4, 8)
 
-    def test_a_subclass_of_an_allowed_type_gets_the_names_the_type_has(self) -> None:
-        box = Sandbox(is_codeact=True)
-        box.allow(Loan)
+    def test_a_subclass_of_an_imported_type_is_open_too(self) -> None:
+        box = importing_box(Loan, SecuredLoan)  # its own import, so the draft check knows its attributes
+        box.remove_import("SecuredLoan")
+        box.add_import(f"from {__name__} import SecuredLoan")
 
         assert Run("__result__ = (s.balance, s.total())", context={"s": SecuredLoan()}, sandbox=box).result == (5, 7)
-        box.allow(SecuredLoan)
         assert Run("__result__ = s.collateral", context={"s": SecuredLoan()}, sandbox=box).result == "house"
 
     def test_a_reject_list_refuses_its_names_and_allows_the_rest(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, reject=["total"])
+        declare(box, Loan, reject=["total"])
 
         assert Run("__result__ = s.balance", context={"s": Loan()}, sandbox=box).result == 5
-        with pytest.raises(ValueError, match="attribute 'total'"):
-            Run("__result__ = s.total()", context={"s": Loan()}, sandbox=box)
+        refused("x = s.total()", context={"s": Loan()}, sandbox=box)
 
     def test_an_accept_list_allows_only_its_names(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Loan, accept=["total"])
+        declare(box, Loan, accept=["total"])
 
         assert Run("__result__ = s.total()", context={"s": Loan()}, sandbox=box).result == 7
-        with pytest.raises(ValueError, match="attribute 'balance'"):
-            Run("__result__ = s.balance", context={"s": Loan()}, sandbox=box)
+        refused("x = s.balance", context={"s": Loan()}, sandbox=box)
 
     def test_a_name_that_starts_with_an_underscore_is_never_allowed(self) -> None:
         box = Sandbox(is_codeact=True)
-        box.allow(Dyn)
+        import_class(box, Dyn)
 
         with pytest.raises(ValueError, match="attribute '_hidden'"):
             Run("x = d._hidden", context={"d": Dyn()}, sandbox=box)
 
     def test_a_builtin_accept_list_adds_a_method_the_level_lacks(self) -> None:
         box = Sandbox(is_codeact=True, member_level="none")
-        box.allow(str, accept=["zfill"])
+        box.set_member_access("str", accept=["zfill"])
 
         assert Run("__result__ = 'ab'.zfill(4)", sandbox=box).result == "00ab"
         with pytest.raises(ValueError, match="attribute 'strip'"):
@@ -750,7 +723,7 @@ class TestAllowedTypesAtTheGate:
 
 
 class Shelf:
-    """A class a test defines in the sandbox."""
+    """A class a test imports into the sandbox."""
 
     def __init__(self) -> None:
         self.items: list = []
@@ -763,12 +736,9 @@ class Shelf:
 class TestBaseCallsAndSuper:
     BASES = "class A:\n    def __init__(self):\n        self.x = 1\n    def f(self):\n        return 1\n"
 
-    def test_a_base_init_call_works_for_script_defined_and_builtin_bases(self) -> None:
+    def test_a_base_init_call_works_for_script_and_builtin_bases(self) -> None:
         assert Run(self.BASES + "class B(A):\n    def __init__(self):\n        A.__init__(self)\n        self.y = 2\n"
                    "__result__ = B().y").result == 2
-        box = defined_box(Ledger)
-        assert Run("class B(Ledger):\n    def __init__(self):\n        Ledger.__init__(self)\n__result__ = 1",
-                   sandbox=box).result == 1
         assert Run("class D(dict):\n    def __init__(self):\n        dict.__init__(self, a=1)\n"
                    "__result__ = len(D())").result == 1
 
@@ -777,10 +747,7 @@ class TestBaseCallsAndSuper:
                    "        self.y = self.x + 1\n    def f(self):\n        return super(B, self).f() + 1\n"
                    "b = B()\n__result__ = (b.y, b.f())").result == (2, 2)
 
-    def test_super_reaches_a_defined_base_and_a_listed_builtin_base(self) -> None:
-        box = defined_box(Ledger)
-        assert Run("class B(Ledger):\n    def __init__(self):\n        super().__init__()\n__result__ = 1",
-                   sandbox=box).result == 1
+    def test_super_reaches_a_listed_builtin_base(self) -> None:
         assert Run("class D(dict):\n    def put(self):\n        super().update(b=2)\n"
                    "d = D()\nd.put()\n__result__ = len(d)").result == 1
 
@@ -850,16 +817,15 @@ class TestFindScriptInstances:
         assert list(find_script_instances(ValueError(box), script, frozenset())) == [box]
         assert list(find_script_instances([error], script, frozenset())) == [box]
 
-    def test_a_defined_instance_is_read_through_its_raw_dict_without_hooks(self) -> None:
+    def test_an_imported_instance_is_read_through_its_raw_dict_without_hooks(self) -> None:
         Mine, script = self._script_class()
         sandbox = Sandbox(is_codeact=True)
-        sandbox.define(Shelf)
         shelf = Shelf()
         shelf.items.append(Mine())
 
         assert len(list(find_script_instances(shelf, script, {id(Shelf)}))) == 1
 
-    def test_an_undefined_foreign_object_is_not_opened(self) -> None:
+    def test_a_foreign_object_no_import_trusts_is_not_opened(self) -> None:
         Mine, script = self._script_class()
         holder = Loan()
         holder.inner = Mine()

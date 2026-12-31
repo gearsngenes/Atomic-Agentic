@@ -6,7 +6,7 @@ from typing import Any, Callable
 import pytest
 
 from atomic_agentic.composites import Graph
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 GRAPH_LOGGER = "atomic_agentic.composites.graph"
 COMP = "కై"
@@ -494,7 +494,15 @@ class TestInvariants:
         graph.set_returns(None)
         assert (graph.name, list(graph.parameters), graph.return_type) == before
 
-    def test_to_dict_reflects_current_state(self) -> None:
+    def test_a_graph_that_holds_itself_dumps(self) -> None:
+        graph = abc_graph()
+        graph.add_nodes({"me": graph})
+
+        data = graph.to_config()
+
+        assert data["nodes"]["me"] == {"ref": graph.name} and data["parameters"] is None
+
+    def test_to_config_reflects_current_state(self) -> None:
         graph = abc_graph()
         graph.add_nodes({"x": abc})
         graph.set_state_maps({"x": "k"})
@@ -502,7 +510,7 @@ class TestInvariants:
         graph.set_start(["c"])
         graph.set_returns("k")
         graph.max_traversal_depth = 9
-        data = graph.to_dict()
+        data = graph.to_config()
         assert list(data["nodes"]) == ["a", "b", "c", "x"]
         assert data["state_maps"] == {"x": "k"}
         assert ["c", "x"] in data["edges"]

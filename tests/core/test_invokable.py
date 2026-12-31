@@ -180,8 +180,8 @@ class TestAtomicInvokableIdentity:
     def test_no_namespace_attribute(self) -> None:
         assert not hasattr(make_invokable(), "namespace")
 
-    def test_to_dict_has_no_namespace_key(self) -> None:
-        assert "namespace" not in make_invokable().to_dict()
+    def test_to_config_has_no_namespace_key(self) -> None:
+        assert "namespace" not in make_invokable().to_config()
 
 
 class TestAtomicInvokableParameterContract:
@@ -612,37 +612,59 @@ class TestAtomicInvokableAsync:
 
 
 class TestAtomicInvokableSerialization:
-    def test_to_dict_has_no_instance_id(self) -> None:
+    def test_to_config_has_no_instance_id(self) -> None:
         invokable = make_invokable()
 
-        data = invokable.to_dict()
+        data = invokable.to_config()
 
         assert "instance_id" not in data
 
-    def test_to_dict_includes_core_metadata(self) -> None:
+    def test_to_config_includes_core_metadata(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0, type_="int"),
         ])
 
-        data = invokable.to_dict()
+        data = invokable.to_config()
 
-        assert data["type"] == "EchoInvokable"
-        assert data["name"] == "echo"
-        assert data["description"] == "Echo test invokable."
-        assert data["return_type"] == ["dict[str, Any]"]
-        assert data["parameters"] == [
-            {
-                "name": "x",
-                "index": 0,
-                "kind": Param.POSITIONAL_OR_KEYWORD,
-                "type": ["int"],
-            }
-        ]
+        assert data == {
+            "type": "EchoInvokable",
+            "name": "echo",
+            "description": "Echo test invokable.",
+        }
 
-    def test_to_dict_does_not_include_signature(self) -> None:
+    def test_to_config_writes_raw_description(self) -> None:
+        invokable = make_invokable(parameters=[
+            make_param("x", 0, type_="int", description="The value."),
+        ])
+
+        assert "The value." in invokable.description
+        assert invokable.to_config()["description"] == "Echo test invokable."
+
+    def test_to_config_keys_are_constructor_arguments(self) -> None:
+        class NamedInvokable(AtomicInvokable):
+            def __init__(self, name: str, description: str) -> None:
+                super().__init__(
+                    name=name,
+                    description=description,
+                    parameters=[],
+                    return_type="str",
+                )
+
+            def _invoke_impl(self, inputs):
+                return {"result": ""}
+
+            async def _async_invoke_impl(self, inputs):
+                return self._invoke_impl(inputs)
+
+        data = NamedInvokable("named", "A named invokable.").to_config()
+        settings = {key: value for key, value in data.items() if key != "type"}
+
+        assert NamedInvokable(**settings).to_config() == data
+
+    def test_to_config_does_not_include_signature(self) -> None:
         invokable = make_invokable()
 
-        data = invokable.to_dict()
+        data = invokable.to_config()
 
         assert "signature" not in data
 
@@ -681,62 +703,13 @@ class TestAtomicInvokableDescriptionGetter:
 
         assert invokable.description == "Echo test invokable.\n\n- a: alpha\n- b: beta"
 
-    def test_to_dict_description_is_always_raw(self) -> None:
+    def test_to_config_description_is_always_raw(self) -> None:
         invokable = make_invokable(parameters=[
             make_param("x", 0, description="has a description"),
         ])
 
-        assert invokable.to_dict()["description"] == invokable._description
-        assert invokable.to_dict()["description"] != invokable.description
-
-
-class _ExtraDescriptionChild(EchoInvokable):
-    def _extra_description(self) -> str:
-        return "child extra"
-
-
-class _ExtraDescriptionGrandchild(_ExtraDescriptionChild):
-    def _extra_description(self) -> str:
-        parent = super()._extra_description()
-        return f"{parent}\ngrandchild extra"
-
-
-class TestExtraDescriptionHook:
-    def test_default_extra_description_is_empty(self) -> None:
-        invokable = make_invokable()
-
-        assert invokable._extra_description() == ""
-        assert invokable.description == invokable._description
-
-    def test_subclass_extra_description_appends_after_base(self) -> None:
-        invokable = _ExtraDescriptionChild(
-            name="child",
-            description="Child base.",
-            parameters=[make_param("x", 0)],
-            return_type="Any",
-        )
-
-        assert invokable.description == "Child base.\nchild extra"
-
-    def test_two_level_super_chaining_preserves_ancestor_extra(self) -> None:
-        invokable = _ExtraDescriptionGrandchild(
-            name="grandchild",
-            description="GC base.",
-            parameters=[make_param("x", 0)],
-            return_type="Any",
-        )
-
-        assert invokable.description == "GC base.\nchild extra\ngrandchild extra"
-
-    def test_described_param_bullets_precede_extra_description(self) -> None:
-        invokable = _ExtraDescriptionChild(
-            name="child",
-            description="Child base.",
-            parameters=[make_param("x", 0, description="the x value")],
-            return_type="Any",
-        )
-
-        assert invokable.description == "Child base.\n\n- x: the x value\nchild extra"
+        assert invokable.to_config()["description"] == invokable._description
+        assert invokable.to_config()["description"] != invokable.description
 
 
 def _two_required() -> EchoInvokable:
@@ -855,13 +828,13 @@ class TestAtomicInvokableDefaultMutators:
 
         assert invokable.parameters == snapshot
 
-    def test_set_defaults_reflected_in_signature_and_to_dict(self) -> None:
+    def test_set_defaults_reflected_in_signature_and_parameters(self) -> None:
         invokable = _two_required()
 
         invokable.set_defaults({"a": 1, "b": 2})
 
         assert "a: Any = 1, b: Any = 2" in invokable.signature
-        assert [p["default"] for p in invokable.to_dict()["parameters"]] == [1, 2]
+        assert [p.default for p in invokable.parameters] == [1, 2]
 
     # removing
     def test_remove_defaults_makes_param_required(self) -> None:

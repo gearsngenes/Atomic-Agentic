@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-import ast
 import asyncio
 import copy
 import keyword
 import logging
+import math
+import sys
 import threading
 import unicodedata
-from collections.abc import AsyncIterator, Awaitable, Collection, Coroutine, Iterator, Mapping
-from dataclasses import fields
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Iterator, Mapping
 from importlib import metadata
 from types import MappingProxyType
 from typing import Any
@@ -22,14 +22,14 @@ __all__ = [
     "best_effort_copy",
     "check_text",
     "check_text_list",
-    "dataclass_record_to_dict",
+    "find_callable",
     "find_non_data",
     "format_missing_dependency",
+    "is_json_value",
     "is_reserved_name",
     "normalize_headers",
     "normalize_name_key",
     "normalize_timeout_seconds",
-    "render_value",
     "run_coro_async",
     "run_coro_sync",
     "start_background_loop",
@@ -39,9 +39,47 @@ __all__ = [
 ]
 
 
-def render_value(value: Any) -> Any:
-    """``ast.unparse`` of an ``ast.expr``; any other value unchanged."""
-    return ast.unparse(value) if isinstance(value, ast.expr) else value
+def find_callable(function: Callable[..., Any]) -> tuple[str, Any] | None:
+    """
+    The ``"module:qualname"`` path of ``function`` and the object it leads to.
+
+    The lookup reads modules already imported and imports nothing. A function
+    of ``__main__`` is written under the name Python ran it as. Returns
+    ``None`` when there is no such path; the caller checks that the object
+    found is the one it wants.
+    """
+    module_name = getattr(function, "__module__", None)
+    qualname = getattr(function, "__qualname__", None)
+    if not isinstance(module_name, str) or not isinstance(qualname, str):
+        return None
+    module = sys.modules.get(module_name)
+    public_name = module_name
+    if module_name in ("__main__", "__mp_main__"):
+        public_name = getattr(getattr(module, "__spec__", None), "name", None)
+        if public_name is None or public_name.split(".")[-1] == "__main__":
+            return None
+    if module is None:
+        return None
+    found: Any = module
+    missing = object()
+    for part in qualname.split("."):
+        found = getattr(found, part, missing)
+        if found is missing:
+            return None
+    return f"{public_name}:{qualname}", found
+
+
+def is_json_value(value: Any) -> bool:
+    """Whether ``value`` comes back from JSON unchanged, types included."""
+    if type(value) in (str, int, bool, type(None)):
+        return True
+    if type(value) is float:
+        return math.isfinite(value)
+    if type(value) is list:
+        return all(is_json_value(item) for item in value)
+    if type(value) is dict:
+        return all(type(key) is str and is_json_value(item) for key, item in value.items())
+    return False
 
 
 _SCALAR_TYPES = frozenset({str, bytes, int, float, bool, complex, type(None)})
@@ -85,19 +123,6 @@ def find_non_data(value: Any) -> str | None:
                     stack.extend(base.__iter__(item))
                 break
     return None
-
-
-def dataclass_record_to_dict(record: Any) -> dict[str, Any]:
-    """
-    Serialize a dataclass record into a plain dict, tagged with its concrete
-    class name.
-
-    Generic leaf serializer for frozen dataclass records across the package
-    (e.g. token-usage and model-identity records). Assumes ``record`` is a
-    dataclass instance; this is not a validation boundary.
-    """
-    data = {field.name: getattr(record, field.name) for field in fields(record)}
-    return {"type": type(record).__name__, **data}
 
 
 def format_missing_dependency(

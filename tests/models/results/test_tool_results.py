@@ -4,14 +4,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from atomic_agentic.models.results.tools import A2AProxyToolResult, MCPToolResult
+from atomic_agentic.models.results.tools import A2AToolResult, MCPToolResult
 
 
 def _envelope() -> dict:
     started_at = datetime.now(timezone.utc)
     return dict(
         result="payload",
-        invoker_id="MCPProxyTool.search",
+        invoker_id="MCPTool.search",
         started_at=started_at,
         ended_at=started_at + timedelta(seconds=1),
     )
@@ -23,10 +23,10 @@ def make_mcp(**overrides) -> MCPToolResult:
     return MCPToolResult(**kwargs)
 
 
-def make_a2a(**overrides) -> A2AProxyToolResult:
+def make_a2a(**overrides) -> A2AToolResult:
     kwargs = dict(_envelope(), transport_mode="JSONRPC", location="http://example.test")
     kwargs.update(overrides)
-    return A2AProxyToolResult(**kwargs)
+    return A2AToolResult(**kwargs)
 
 
 class TestMCPToolResult:
@@ -56,17 +56,17 @@ class TestMCPToolResult:
         with pytest.raises(TypeError, match=field):
             make_mcp(**{field: value})
 
-    def test_to_dict_keys(self) -> None:
-        data = make_mcp().to_dict()
+    def test_transport_fields(self) -> None:
+        result = make_mcp()
 
-        assert data["transport_mode"] == "stdio"
-        assert data["remote_name"] == "search"
-        assert data["location"] == "python"
-        assert "endpoint" not in data
-        assert "command" not in data
+        assert result.transport_mode == "stdio"
+        assert result.remote_name == "search"
+        assert result.location == "python"
+        assert not hasattr(result, "endpoint")
+        assert not hasattr(result, "command")
 
 
-class TestA2AProxyToolResult:
+class TestA2AToolResult:
     def test_remote_name_optional(self) -> None:
         assert make_a2a().remote_name is None
         assert make_a2a(remote_name="add").remote_name == "add"
@@ -79,7 +79,7 @@ class TestA2AProxyToolResult:
         kwargs = dict(_envelope(), transport_mode="JSONRPC")
 
         with pytest.raises(TypeError):
-            A2AProxyToolResult(**kwargs)
+            A2AToolResult(**kwargs)
 
     @pytest.mark.parametrize("field", ["transport_mode", "location"])
     @pytest.mark.parametrize("value", ["   ", "", 5, None])
@@ -97,12 +97,12 @@ class TestA2AProxyToolResult:
         with pytest.raises(TypeError):
             make_a2a(persistent=False)
 
-    def test_to_dict_keys(self) -> None:
-        data = make_a2a(remote_name="add").to_dict()
+    def test_transport_fields(self) -> None:
+        result = make_a2a(remote_name="add")
 
-        assert data["transport_mode"] == "JSONRPC"
-        assert data["location"] == "http://example.test"
-        assert "persistent" not in data
-        assert data["remote_name"] == "add"
-        assert "base_url" not in data
-        assert "skill_id" not in data
+        assert result.transport_mode == "JSONRPC"
+        assert result.location == "http://example.test"
+        assert result.remote_name == "add"
+        assert not hasattr(result, "persistent")
+        assert not hasattr(result, "base_url")
+        assert not hasattr(result, "skill_id")

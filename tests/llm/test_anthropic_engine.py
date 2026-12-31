@@ -570,6 +570,10 @@ class TestAnthropicEngine:
 
     # -- _extract_token_usage --------------------------------------------------
 
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        engine = AnthropicEngine(model="claude-opus-4-8")
+        assert engine._extract_token_usage(SimpleNamespace(usage=None)) is None
+
     def test_extract_token_usage_basic_mapping(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -659,9 +663,9 @@ class TestAnthropicEngine:
         assert md.provider == "anthropic"
         assert md.model_name == "claude-opus-4-8"
 
-    # -- to_dict ---------------------------------------------------------------
+    # -- to_config -------------------------------------------------------------
 
-    def test_to_dict(
+    def test_to_config(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(engine_module, "Anthropic", FakeAnthropicClient)
@@ -670,7 +674,7 @@ class TestAnthropicEngine:
             max_tokens=1024, extra_body={"temperature": 0.3}, stop_sequences=["END"]
         )
         engine.block_separator = "---"
-        d = engine.to_dict()
+        d = engine.to_config()
         assert d["type"] == "AnthropicEngine"
         assert d["model"] == "claude-opus-4-8"
         assert d["runtime_parameters"] == {
@@ -680,6 +684,7 @@ class TestAnthropicEngine:
         }
         assert d["block_separator"] == "---"
         assert "client" not in d
+        assert d["needs"] == ["client"]
 
     # -- Attachment pipeline ---------------------------------------------------
 

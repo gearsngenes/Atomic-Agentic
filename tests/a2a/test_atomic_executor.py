@@ -182,13 +182,10 @@ class TestToAgentCard:
 
 
 class DescribedInvokable(AtomicInvokable):
-    """Described parameter plus a non-empty extra description."""
+    """One described parameter."""
 
     def _invoke_impl(self, inputs): return {"result": inputs}
     async def _async_invoke_impl(self, inputs): return {"result": inputs}
-
-    def _extra_description(self) -> str:
-        return "Output schema: [value]"
 
 
 def make_described_invokable(name: str = "described") -> DescribedInvokable:
@@ -219,7 +216,7 @@ class TestMetadataPropagation:
         assert description != invokable.description
         assert "- value:" not in description
 
-    def test_extension_carries_extra_description(self) -> None:
+    def test_extension_entry_has_no_extra_description(self) -> None:
         executor = A2AtomicExecutor([make_described_invokable()])
         card = executor.to_agent_card(
             "http://127.0.0.1:9", name="A", description="D", transport_mode=TRANSPORT_JSON_RPC
@@ -227,23 +224,7 @@ class TestMetadataPropagation:
 
         raw = MessageToDict(list(card.capabilities.extensions)[0].params)
 
-        assert raw["described"]["extra_description"] == "Output schema: [value]"
-
-    def test_extra_description_empty_by_default(self) -> None:
-        executor = A2AtomicExecutor([make_add_invokable("add")])
-
-        assert executor._skill_metadata["add"].extra_description == ""
-
-
-class TestToDict:
-    def test_executor_to_dict(self) -> None:
-        executor = A2AtomicExecutor([make_add_invokable("add"), make_failing_invokable("boom")])
-
-        assert executor.to_dict() == {
-            "type": "A2AtomicExecutor",
-            "invokable_names": ["add", "boom"],
-            "invokable_count": 2,
-        }
+        assert "extra_description" not in raw["described"]
 
 
 # --------------------------------------------------------------------------- #
@@ -515,14 +496,14 @@ class TestHubNameFiltering:
                 exclude_names=["add"],
             )
 
-    def test_to_dict_reports_include_and_exclude_names(
+    def test_to_config_reports_include_and_exclude_names(
         self, fixture_server: FixtureServer
     ) -> None:
         hub = A2AClientHub(
             fixture_server.http_url, TRANSPORT_JSON_RPC, include_names=["add"]
         )
         try:
-            data = hub.to_dict()
+            data = hub.to_config()
             assert data["include_names"] == ["add"]
             assert data["exclude_names"] is None
         finally:

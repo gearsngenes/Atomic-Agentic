@@ -33,18 +33,16 @@ orchestration  A library's late-fee report. One tool lists overdue loans, one gi
                and ``exchange_rate`` returns text, not a number. A first script
                often trips on one of them and the rewrite fixes it. Prints every
                script that ran.
-class          A class you write in Python (``LateFees``) and give the sandbox with
-               ``sandbox.define``. The model is shown its source, builds it by name
-               and uses its methods in one script.
+class          A class you write in Python (``LateFees``) and give the sandbox by
+               importing it (``sandbox.add_import``). ``set_member_access`` limits
+               which of its names a script may read, and the agent's
+               ``instructions`` tell the model how to use it: the sandbox shows the
+               model that the class is imported, not its source.
 imports        Date arithmetic with the standard library. ``sandbox.add_import`` hands
                the script ``date`` and ``timedelta`` without an import statement, and
                importing a class also opens its public methods and attributes, on the
                class and on the values it produces. Prints the sandbox's text, which
                lists what is imported.
-retain         ``instance_level="retain"``: one invoke has the script write a class
-               and save an instance of it; the class then becomes a defined class
-               (the printed sandbox lists it) and a second invoke uses the instance's
-               methods. Under the default ``forget`` the first run would fail.
 """
 import logging
 import sys
@@ -167,13 +165,18 @@ class LateFees:
         return sum(fee_per_day(isbn) * days for isbn, days in self.loans)
 
 
-def defined_class() -> None:
+def custom_class() -> None:
     sandbox = Sandbox([list_loans, fee_per_day], is_codeact=True)
-    sandbox.define(LateFees)
+    sandbox.add_import(f"from {__name__} import LateFees")
+    sandbox.set_member_access("LateFees", accept=["add", "total"])
     agent = CodeActAgent(
         name="Library_Builder",
         description="Totals late fees with the library's LateFees class.",
         llm_engine=llm_engine,
+        instructions=(
+            "LateFees(member: str) totals one member's overdue books: call "
+            "add(isbn, days_late) for each book, then total() for the amount owed in USD."
+        ),
         sandbox=sandbox,
         rewrite_limit=2,
     )
@@ -209,35 +212,8 @@ def imports() -> None:
     print(f"\nRESULT: {result.result}")
 
 
-# ---------------------------------------------------------------------- #
-# retain
-# ---------------------------------------------------------------------- #
-def retained() -> None:
-    sandbox = Sandbox([list_loans], is_codeact=True, instance_level="retain")
-    agent = CodeActAgent(
-        name="Library_Keeper",
-        description="Keeps a small tally object between turns.",
-        llm_engine=llm_engine,
-        sandbox=sandbox,
-        context_map=["tally"],  # only mapped names are saved, so the second invoke can see tally
-        rewrite_limit=2,
-    )
-
-    first = agent.invoke({"prompt": (
-        "Write a class Tally with an add(amount) method and a total() method, make an instance in a "
-        "variable called tally, add 5 and 7 to it, and return its total()."
-    )})
-    show_attempts(agent, first)
-    print(f"\nFIRST: {first.result}  defined: {sorted(sandbox.defined)}")
-
-    second = agent.invoke({"prompt": "Add 10 to the variable tally and return its total()."})
-    show_attempts(agent, second)
-    print(f"\nSECOND: {second.result}")
-
-
 CASES = {
-    "story": story, "orchestration": orchestration, "class": defined_class, "imports": imports,
-    "retain": retained,
+    "story": story, "orchestration": orchestration, "class": custom_class, "imports": imports,
 }
 
 if __name__ == "__main__":

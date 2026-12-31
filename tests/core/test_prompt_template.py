@@ -302,19 +302,46 @@ class TestInvocation:
 class TestToDict:
     def test_contains_standard_fields_and_template(self) -> None:
         tpl = make("You are a {role}.", description="my label")
-        d = tpl.to_dict()
+        d = tpl.to_config()
 
         assert d["type"] == "PromptTemplate"
         assert d["name"] == "t"
         assert d["description"] == "my label"
         assert d["template"] == "You are a {role}."
         assert d["parameters"] == [p.to_dict() for p in tpl.parameters]
-        assert d["return_type"] == ["str"]
 
     def test_default_included_only_for_optional_params(self) -> None:
         spec = OptionalParam(name="language", index=0, kind=POK, type="str", default="English")
         tpl = make("Respond in {language}.", parameters=[spec])
-        assert tpl.to_dict()["parameters"][0]["default"] == "English"
+        assert tpl.to_config()["parameters"][0]["default"] == "English"
 
         required = make("You are a {role} expert in {domain}.")
-        assert all("default" not in p for p in required.to_dict()["parameters"])
+        assert all("default" not in p for p in required.to_config()["parameters"])
+
+    @pytest.mark.parametrize(
+        "template, parameters",
+        [
+            ("a {x} {} {0} {a.b}", None),
+            ("{x} {y}", ["x"]),
+            ("lit {{z}} {x}", None),
+            ("no fields", []),
+            ("{x} in {y}", ["y", "x"]),
+        ],
+    )
+    def test_its_own_entry_builds_an_equal_template(self, template, parameters) -> None:
+        data = make(template, parameters=parameters).to_config()
+
+        rebuilt = PromptTemplate(
+            template=data["template"],
+            name=data["name"],
+            description=data["description"],
+            parameters=[Param.from_dict(entry) for entry in data["parameters"]],
+        )
+
+        assert rebuilt.to_config() == data
+
+    def test_a_default_that_is_not_json_raises(self) -> None:
+        spec = OptionalParam(name="x", index=0, kind=POK, type="Any", default=(1, 2))
+
+        with pytest.raises(ValueError, match="'x'"):
+            make("{x}", parameters=[spec]).to_config()

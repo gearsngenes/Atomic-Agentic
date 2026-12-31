@@ -87,13 +87,3 @@ class AtomicResult:
             raise ValueError(f"{field_name} must be timezone-aware.")
 
         return value.astimezone(timezone.utc)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the explicit serialized dictionary representation."""
-        return {
-            "invoker_id": self.invoker_id,
-            "started_at": self.started_at.isoformat(),
-            "ended_at": self.ended_at.isoformat(),
-            "elapsed_time": self.elapsed_time,
-            "result": self.result,
-        }

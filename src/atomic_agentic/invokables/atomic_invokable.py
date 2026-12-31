@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Iterable, Mapping, Dict
+from typing import Any, Callable, ClassVar, Iterable, Mapping, Dict
 import logging
 
 from ..constants.core import DEFAULT_LOG_LEVEL
 from ..models.parameters import Param, normalize_type_tuple
 from ..utils.core import normalize_name_key, validate_name
 from ..utils.parameters import _validate_parameter_order
+from ..utils.serialization import Serializable
 from ..models.results import AtomicResult
 
 
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Deprecated aliases removed in v2: use `Param` and the `parameters` property.
 
 
-class AtomicInvokable(ABC):
+class AtomicInvokable(Serializable, ABC):
     """
     Basal invokable contract for Tools, Agents, and composites.
 
@@ -32,8 +33,8 @@ class AtomicInvokable(ABC):
     - **parameters & return type**: declared at construction time as concrete
       `parameters: list[Param]` and `return_type` (a sorted, deduplicated
       tuple of type strings, like ``Param.type``).
-    - **metadata serialization**: default ``to_dict()`` implementation for
-      persisting metadata.
+    - **serialization**: ``to_config()`` writes the settings that identify the
+      invokable; subclasses add their own.
 
     Parameters and Schema
     ---------------------
@@ -99,7 +100,7 @@ class AtomicInvokable(ABC):
     Architecture Notes
     -------------------
     - The class intentionally does not expose a human-readable ``signature`` string
-      inside ``to_dict()`` to minimize churn when persisting metadata; use the
+      inside ``to_config()`` to minimize churn when persisting metadata; use the
       ``signature`` property for logging and UIs.
     - **Backward Compatibility**: Legacy aliases (previously ``ParameterMap``,
       ``ArgumentMap``, and ``ArgSpec``) have been removed in v2; prefer
@@ -155,29 +156,16 @@ class AtomicInvokable(ABC):
     @property
     def description(self) -> str:
         """
-        Human-friendly description, augmented with per-parameter bullets and
-        subclass/wrapper extras when present.
-
-        1. Start from `self._description` as the base text.
-        2. Collect parameters with a non-None `.description`, in declaration
-           order.
-        3. If any exist, append a blank-line-separated `- name: description`
-           bullet block; otherwise this step is a no-op.
-        4. Call `self._extra_description()`; if non-empty, append it with a
-           single newline separator; otherwise this step is a no-op.
+        Human-friendly description: ``_description``, plus a per-parameter
+        bullet block when any parameter has a description.
         """
         text = self._description
 
-        # Step 2-3: conditional per-parameter bullet block
+        # Conditional per-parameter bullet block
         described = [p for p in self._parameters if p.description is not None]
         if described:
             bullets = "\n".join(f"- {p.name}: {p.description}" for p in described)
             text = f"{text}\n\n{bullets}"
-
-        # Step 4: conditional subclass/wrapper extra content
-        extra = self._extra_description()
-        if extra:
-            text = f"{text}\n{extra}"
 
         return text
 
@@ -189,20 +177,6 @@ class AtomicInvokable(ABC):
             raise ValueError("description must be a non-empty string")
         self._description = value.strip()
         self.__doc__ = self._description
-
-    def _extra_description(self) -> str:
-        """
-        Override point for wrapper/subclass-specific description additions.
-
-        Default is `""` (no extra content). Subclasses that wrap another
-        `AtomicInvokable` instance by composition (e.g. `self._function`) must chain into *that wrapped instance's*
-        `_extra_description()` — never `super()` — since wrapping is
-        composition, not inheritance, and `super()` cannot reach an unrelated
-        class's override. Ordinary (non-wrapper) subclasses may use
-        `super()._extra_description()` normally to preserve an ancestor
-        class's own extra content.
-        """
-        return ""
 
     @property
     def full_name(self) -> str:
@@ -569,20 +543,19 @@ class AtomicInvokable(ABC):
         return filtered
 
     # ---------------------------------------------------------------- #
-    # Default metadata serialization
+    # Serialization
     # ---------------------------------------------------------------- #
-    def to_dict(self) -> Dict[str, Any]:
+    def _to_entry(self, ref: Callable[[Serializable], dict[str, str]]) -> Dict[str, Any]:
         """
-        Minimal metadata serialization.
+        The settings that identify this invokable.
 
-        Does *not* include `signature` by default to reduce churn in persisted metadata.
+        Each key other than ``type`` names a constructor argument. A subclass
+        extends ``super()._to_entry(ref)`` with its own. The schema is not written.
         """
         return {
             "type": type(self).__name__,
             "name": self.name,
             "description": self._description,
-            "parameters": [spec.to_dict() for spec in self._parameters],
-            "return_type": list(self.return_type),
         }
 
     # ---------------------------------------------------------------- #
@@ -590,8 +563,8 @@ class AtomicInvokable(ABC):
     # ---------------------------------------------------------------- #
     def __str__(self) -> str:
         """Constructor-style dump using the augmented `description` getter
-        (per-parameter bullets and any `_extra_description()` included) for
-        the most comprehensive human-readable detail. Unlike `to_dict()`,
+        (per-parameter bullets included) for
+        the most comprehensive human-readable detail. Unlike `to_config()`,
         which uses raw `_description` to avoid duplicating bullets in
         persisted metadata, `__str__` favors completeness over compactness."""
         return (

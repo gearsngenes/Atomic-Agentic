@@ -15,7 +15,7 @@ class TestLLMEngineConstruction:
         engine = FakeLLMEngine()
 
         assert engine.name == "FakeLLMEngine"
-        assert engine.to_dict()["description"] == "LLM Engine"
+        assert engine.to_config()["description"] == "LLM Engine"
         assert engine.description == (
             "LLM Engine\n\n"
             "- messages: A non-empty list of chat-message mappings. Each "
@@ -39,7 +39,7 @@ class TestLLMEngineConstruction:
             description="Fake test engine.",
         )
 
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert engine.name == "fake_engine"
         assert data["description"] == "Fake test engine."
@@ -439,71 +439,41 @@ class TestLLMEngineRuntimeParameters:
 
         assert engine.runtime_parameters == {"thinking": {"type": "adaptive", "x": [1]}}
 
-    def test_to_dict_is_a_deep_copy(self) -> None:
+    def test_to_config_is_a_deep_copy(self) -> None:
         engine = FakeLLMEngine()
         engine.update_runtime_parameters(thinking={"type": "adaptive"})
 
-        data = engine.to_dict()
+        data = engine.to_config()
         data["runtime_parameters"]["thinking"]["type"] = "off"
 
         assert engine.runtime_parameters == {"thinking": {"type": "adaptive"}}
 
-    def test_to_dict_redacts_secret_named_keys(self) -> None:
+    def test_to_config_withholds_secret_and_non_json_parameters(self) -> None:
         engine = FakeLLMEngine()
         engine.update_runtime_parameters(
             temperature=0.2,
             max_tokens=64,
             api_key="sk-1",
-            Access_Token="t",
-            client_secret="s",
-            authorization="Bearer x",
-            password="p",
-            credentials="c",
-            base_url="http://localhost:1234",
             extra_headers={"X-Id": "abc"},
-            extra_body={"nested": {"api_key": "k2", "plain": 1}, "items": [{"token": "t2", "n": 1}]},
+            extra_body={"nested": {"api_key": "k2"}},
+            stop=object(),
         )
 
-        rp = engine.to_dict()["runtime_parameters"]
+        data = engine.to_config()
 
-        assert rp["temperature"] == 0.2
-        assert rp["max_tokens"] == 64
-        assert rp["base_url"] == "http://localhost:1234"
-        for key in ("api_key", "Access_Token", "client_secret", "authorization",
-                    "password", "credentials", "extra_headers"):
-            assert rp[key] == "***"
-        assert rp["extra_body"] == {
-            "nested": {"api_key": "***", "plain": 1},
-            "items": [{"token": "***", "n": 1}],
-        }
+        assert data["runtime_parameters"] == {"temperature": 0.2, "max_tokens": 64}
+        assert data["needs"] == [
+            "runtime_parameters.api_key",
+            "runtime_parameters.extra_headers",
+            "runtime_parameters.extra_body",
+            "runtime_parameters.stop",
+        ]
+        assert "sk-1" not in str(data) and "k2" not in str(data)
         # the store itself is untouched
-        assert engine.runtime_parameters["api_key"] == "sk-1"
-        assert engine.runtime_parameters["extra_headers"] == {"X-Id": "abc"}
+        assert engine.runtime_parameters["extra_body"] == {"nested": {"api_key": "k2"}}
 
-
-class TestLLMEngineRequireUsage:
-    def test_defaults_to_true_and_is_dumped(self) -> None:
-        engine = FakeLLMEngine()
-
-        assert engine.require_usage is True
-        assert engine.to_dict()["require_usage"] is True
-
-    def test_settable_bool(self) -> None:
-        engine = FakeLLMEngine()
-
-        engine.require_usage = False
-
-        assert engine.require_usage is False
-        assert engine.to_dict()["require_usage"] is False
-
-    @pytest.mark.parametrize("bad", [1, "yes", None])
-    def test_bad_type_raises(self, bad: Any) -> None:
-        engine = FakeLLMEngine()
-
-        with pytest.raises(TypeError, match="require_usage must be a bool"):
-            engine.require_usage = bad
-
-        assert engine.require_usage is True
+    def test_nothing_withheld_gives_no_needs(self) -> None:
+        assert "needs" not in FakeLLMEngine().to_config()
 
 
 class TestLLMEngineModelData:

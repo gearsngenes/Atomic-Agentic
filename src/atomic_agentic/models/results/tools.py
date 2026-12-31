@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
 from .atomic import AtomicResult
 
-__all__ = ["ToolResult", "MCPToolResult", "A2AProxyToolResult"]
+__all__ = ["ToolResult", "MCPToolResult", "A2AToolResult"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +27,7 @@ class MCPToolResult(ToolResult):
         Transport kind — one of ``"stdio"``, ``"sse"``, or
         ``"streamable_http"``.
     remote_name:
-        The MCP-side tool name this proxy is bound to.
+        The MCP-side tool name this tool is bound to.
     location:
         The server command for stdio, the URL for SSE and streamable HTTP.
     """
@@ -51,20 +49,9 @@ class MCPToolResult(ToolResult):
         object.__setattr__(self, "location", self.location.strip())
         AtomicResult.__post_init__(self)
 
-    def to_dict(self) -> dict[str, Any]:
-        data = AtomicResult.to_dict(self)
-        data.update(
-            {
-                "transport_mode": self.transport_mode,
-                "remote_name": self.remote_name,
-                "location": self.location,
-            }
-        )
-        return data
-
 
 @dataclass(frozen=True, slots=True)
-class A2AProxyToolResult(ToolResult):
+class A2AToolResult(ToolResult):
     """
     ToolResult carrying a2a-sdk transport/identity metadata.
 
@@ -74,7 +61,7 @@ class A2AProxyToolResult(ToolResult):
         One of A2AClientHub's VALID_TRANSPORT_MODES ("JSONRPC", "HTTP+JSON",
         "GRPC").
     location:
-        The remote A2A server's URL this proxy is bound to.
+        The remote A2A server's URL this tool is bound to.
     remote_name:
         The bound skill's name in skill mode; None in generic mode.
     """
@@ -96,14 +83,3 @@ class A2AProxyToolResult(ToolResult):
         object.__setattr__(self, "transport_mode", self.transport_mode.strip())
         object.__setattr__(self, "location", self.location.strip())
         AtomicResult.__post_init__(self)
-
-    def to_dict(self) -> dict[str, Any]:
-        data = AtomicResult.to_dict(self)
-        data.update(
-            {
-                "transport_mode": self.transport_mode,
-                "location": self.location,
-                "remote_name": self.remote_name,
-            }
-        )
-        return data

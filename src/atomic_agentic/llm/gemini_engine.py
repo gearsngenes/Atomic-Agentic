@@ -10,6 +10,7 @@ except ImportError as _exc:
     _SDK_IMPORT_ERROR = _exc
 import os
 from typing import (
+    Callable,
     Any,
     Dict,
     Iterable,
@@ -88,7 +89,7 @@ class GeminiEngine(LLMEngine):
     maps ``usage_metadata`` into ``GeminiTokenUsage``;
     ``generated_tokens = total_token_count - prompt_token_count`` so it covers
     every non-prompt token Gemini counts (candidates, thoughts, tool use).
-    With no ``usage_metadata`` it raises unless ``require_usage`` is ``False``.
+    With no ``usage_metadata`` the usage is ``None``.
 
     Structured-output schema policy
     -------------------------------
@@ -146,12 +147,11 @@ class GeminiEngine(LLMEngine):
             )
 
         # 3. Base init, then engine state.
-        super().__init__(name=name, description=description or "Gemini LLM Engine")
+        super().__init__(model=model, name=name, description=description or "Gemini LLM Engine")
         self._attachments: Dict[str, Mapping[str, Any]] = {}
         self._client: genai.Client = (
             client if client is not None else genai.Client(**client_kwargs)
         )
-        self.model = model
 
     def _validate_runtime_keys(self, keys: Iterable[str]) -> None:
         """
@@ -391,7 +391,7 @@ class GeminiEngine(LLMEngine):
         except json.JSONDecodeError:
             return text
 
-    def _extract_token_usage(self, response: Any) -> TokenUsage:
+    def _extract_token_usage(self, response: Any) -> TokenUsage | None:
         """
         Extract Gemini GenerateContent token usage into a GeminiTokenUsage record.
 
@@ -406,16 +406,11 @@ class GeminiEngine(LLMEngine):
 
         ``generated_tokens`` is derived as
         ``total_token_count - prompt_token_count``. Missing ``usage_metadata``
-        raises unless ``require_usage`` is ``False``, which yields an all-zero
-        record.
+        gives ``None``.
         """
         usage = response.usage_metadata
         if usage is None:
-            if not self.require_usage:
-                return GeminiTokenUsage(
-                    input_tokens=0, generated_tokens=0, total_tokens=0, response_tokens=0
-                )
-            raise ValueError("Gemini response did not include usage_metadata.")
+            return None
 
         input_tokens = usage.prompt_token_count
         total_tokens = usage.total_token_count
@@ -475,15 +470,8 @@ class GeminiEngine(LLMEngine):
     # Introspection
     # ------------------------------------------------------------------ #
 
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Diagnostic snapshot for GeminiEngine: provider + model (the base adds the
-        runtime parameters).
-
-        Keeps output minimal to avoid leaking client or API keys.
-        """
-        base = super().to_dict()
-        base.update({
-            "model": self.model,
-        })
-        return base
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> Dict[str, Any]:
+        """The base entry; ``needs`` leads with ``client``."""
+        d = super()._to_entry(ref)
+        d["needs"] = ["client", *d.get("needs", [])]
+        return d

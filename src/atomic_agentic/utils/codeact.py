@@ -8,9 +8,7 @@ compiles it. ``Sandbox.vet`` and ``Sandbox.run`` call them.
 Four vet checks protect that gate: the node allowlist, framework names (a script
 rebinding the gate would bypass it), the dunders a class may define, and ``match``
 patterns that read attributes (they have nothing to rewrite). Every other check is
-early feedback, deliberately loose, and the run-time gates are the authority. A class
-registered with ``Sandbox.define`` counts as a known name and its attribute names as
-known attributes. A registered import (``Sandbox.add_import``) is already done: a matching
+early feedback, deliberately loose, and the run-time gates are the authority. A registered import (``Sandbox.add_import``) is already done: a matching
 top-level import statement is dropped from the tree, any other import is a problem that lists
 what is available.
 """
@@ -21,6 +19,7 @@ import ast
 import inspect
 import symtable
 import builtins
+import functools
 import importlib
 import textwrap
 import traceback
@@ -90,8 +89,8 @@ def check_script_tool_name(name: str) -> None:
         raise ValueError(
             f"tool name {name!r} collides with a real Python builtin "
             "of the same name, approved or not -- a script could never "
-            "reach a tool with this name. Build the tool with a different "
-            "name via to_tool."
+            "reach a tool with this name. Give the tool another name where it "
+            "is built (its constructor or its hub's name)."
         )
 
 
@@ -102,16 +101,16 @@ def script_reserved_context_names(names: Iterable[str]) -> list[str]:
 
 
 def script_context_clashes(names: Iterable[str], sandbox: Sandbox) -> list[str]:
-    """Sorted context-variable names that the sandbox binds itself: a tool id, a defined class or
+    """Sorted context-variable names that the sandbox binds itself: a tool id or
     an import-bound name. A name in call or read position would resolve to the sandbox's object, so the
     variable could not be used unambiguously. Keywords cannot arrive (``ContextVariable`` rejects them)."""
-    bound = {*sandbox, *sandbox.defined, *(name for clause in sandbox.imports for name in clause.bound_names)}
+    bound = {*sandbox, *(name for clause in sandbox.imports for name in clause.bound_names)}
     return sorted(n for n in names if n in bound)
 
 
 def bound_name_reason(name: str, sandbox: Sandbox, tool_names: Collection[str]) -> str | None:
     """Why a script may not bind ``name`` itself: "reserved by the framework", "a registered tool",
-    "a defined class", "an imported name" or "a builtin"; ``None`` when the bind is free.
+    "an imported name" or "a builtin"; ``None`` when the bind is free.
     ``__result__`` is free. A bind of any of these would leave the script's value in the
     returned namespace under a name the sandbox owns."""
     if name == SCRIPT_RESULT_NAME:
@@ -120,8 +119,6 @@ def bound_name_reason(name: str, sandbox: Sandbox, tool_names: Collection[str]) 
         return "reserved by the framework"
     if name in tool_names:
         return "a registered tool"
-    if name in sandbox.defined:
-        return "a defined class"
     if any(name in clause.bound_names for clause in sandbox.imports):
         return "an imported name"
     if name in sandbox.builtins or hasattr(builtins, name):
@@ -246,7 +243,7 @@ def _local_result_lines(source: str) -> list[int]:
 
 def class_source_text(cls: type) -> str:
     """
-    The text the model is shown for a defined class.
+    The text of ``cls``'s source, parsed for its attribute names.
 
     1. The class's own source, dedented, when ``inspect`` can find it.
     2. Otherwise (a REPL or ``exec`` class, a C extension) a stub: ``class
@@ -270,14 +267,15 @@ def class_source_text(cls: type) -> str:
     def signature(target: object, receiver: bool = False) -> str:
         try:
             sig = inspect.signature(target)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
+            if receiver:  # the constructor's signature has no self
+                first = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                sig = sig.replace(parameters=[first, *sig.parameters.values()])
+        except (TypeError, ValueError):  # unreadable, or one ``self`` cannot precede
             return "(...)"
         params = [
             p.replace(annotation=_Text(p.annotation)) if isinstance(p.annotation, str) else p
             for p in sig.parameters.values()
         ]
-        if receiver:  # the constructor's signature has no self
-            params.insert(0, inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD))
         ret = sig.return_annotation
         return str(sig.replace(parameters=params, return_annotation=_Text(ret) if isinstance(ret, str) else ret))
 
@@ -305,7 +303,7 @@ def class_attribute_names(cls: type, source: str) -> frozenset[str]:
     names in ``vars(cls)``, its own annotations and every ``x.name = ...``
     store target found by parsing ``source`` (a stub that does not parse adds
     none). Names starting with ``_`` are dropped. Only ``cls`` is read, never
-    its bases: a base counts only when it is defined too.
+    its bases.
     """
     names = set(vars(cls)) | set(inspect.get_annotations(cls))
     try:
@@ -318,12 +316,14 @@ def class_attribute_names(cls: type, source: str) -> frozenset[str]:
     return frozenset(name for name in names if not name.startswith("_"))
 
 
+@functools.lru_cache(maxsize=None)
 def type_attribute_names(cls: type) -> frozenset[str]:
     """
     The public names a draft-time check should know on an instance of ``cls``:
     ``dir(cls)`` names plus, for each class along its MRO outside ``builtins``,
     that class's own names (``class_attribute_names``: attributes, annotations and
-    ``self.x`` stores in its source). Names starting with ``_`` are dropped.
+    ``self.x`` stores in its source). Names starting with ``_`` are dropped. Cached
+    per class: reading a large module's sources takes seconds.
     """
     names = {name for name in dir(cls) if not name.startswith("_")}
     for base in cls.__mro__:
@@ -465,13 +465,10 @@ def _find_problems(
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
     }
     known_names = defined.union(
-        sandbox.builtins, tool_names, context_names, sandbox.defined,
+        sandbox.builtins, tool_names, context_names,
         (n for c in sandbox.imports for n in c.bound_names), {"__name__"},
     )
-    known_attrs = (  # a class's name is readable
-        defined | assigned_attrs | {"__name__"}
-        | frozenset().union(*(record.attrs for record in sandbox.defined.values()))
-    )
+    known_attrs = defined | assigned_attrs | {"__name__"}  # a class's name is readable
 
     # 3. Check each node
     problems: set[tuple[int, str]] = set()

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from abc import ABC
 from collections.abc import Mapping
-from typing import Any, ClassVar, Optional
+from typing import Any, Callable, ClassVar, Optional
 
 from .toolagent import ToolAgent
 from ..constants.agents import SCRIPT_RESULT_NAME
@@ -82,9 +82,9 @@ class ToolStatementAgent(ToolAgent, ABC):
             )
         self._statements_limit = value
 
-    def to_dict(self) -> dict[str, Any]:
-        """Extends ``ToolAgent.to_dict()`` with ``statements_limit``."""
-        d = super().to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """``ToolAgent``'s entry plus ``statements_limit``."""
+        d = super()._to_entry(ref)
         d["statements_limit"] = self._statements_limit
         return d
 

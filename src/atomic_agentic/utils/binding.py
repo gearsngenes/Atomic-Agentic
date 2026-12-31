@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Set as AbstractSet
 from typing import Any, Literal, TypeAlias
 
+from .core import is_json_value
+
 # A normalized binding: a ``str`` is the whole response under one name; a dict is
 # ``{selector: destination}``; ``{}`` means no binding.
 Binding: TypeAlias = str | dict[Any, str]
@@ -20,6 +22,16 @@ Binding: TypeAlias = str | dict[Any, str]
 # What slicing does when a selector is absent from the response. The caller
 # chooses; there is no default.
 MissingPolicy: TypeAlias = Literal["skip", "raise"]
+
+
+def write_binding(binding: str | Mapping[Any, str], *, label: str) -> str | list[list[Any]]:
+    """A ``str`` as is; a mapping as ``[source, destination]`` pairs (``ValueError`` for a source that is not JSON)."""
+    if isinstance(binding, str):
+        return binding
+    for source in binding:
+        if not is_json_value(source):
+            raise ValueError(f"{label}: the binding source {source!r} cannot be written as JSON.")
+    return [[source, destination] for source, destination in binding.items()]
 
 
 def normalize_binding(
@@ -113,4 +125,4 @@ def slice_response(
     return bound
 
 
-__all__ = ["Binding", "MissingPolicy", "normalize_binding", "slice_response"]
+__all__ = ["Binding", "MissingPolicy", "write_binding", "normalize_binding", "slice_response"]

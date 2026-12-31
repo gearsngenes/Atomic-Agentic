@@ -18,6 +18,9 @@ class FakeLlama:
     pretrained_calls: list[dict[str, Any]] = []
     pretrained_error: Exception | None = None
 
+    def __getstate__(self) -> dict[str, Any]:
+        return dict(self.kwargs)
+
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.model_path = kwargs["model_path"]
@@ -369,14 +372,16 @@ class TestPayloadAndCall:
 
 
 class TestToDictAndModelData:
-    def test_to_dict_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_to_config_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch, n_gpu_layers=32)
         engine.update_runtime_parameters(temperature=0.7)
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "LlamaCppEngine"
         assert data["runtime_parameters"] == {"temperature": 0.7}
         assert data["model"] == "model.gguf"
+        assert "needs" not in data
+        assert data["llama_config"]["n_gpu_layers"] == 32
 
     def test_get_model_data(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
@@ -405,34 +410,15 @@ class TestLlamaCppTokenUsage:
         assert result.total_tokens == 12
         assert result.response_tokens == 4
 
-    def test_missing_usage_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(ValueError, match="missing usage"):
-            engine._extract_token_usage({"choices": []})
+        assert engine._extract_token_usage({"choices": []}) is None
+        assert engine._extract_token_usage({"choices": [], "usage": None}) is None
 
-    def test_missing_usage_key_returns_zeros_when_not_required(
+    def test_malformed_usage_still_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        engine.require_usage = False
-
-        result = engine._extract_token_usage({"choices": []})
-
-        assert isinstance(result, LlamaCppTokenUsage)
-        assert (result.input_tokens, result.generated_tokens,
-                result.total_tokens, result.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        engine = _make_engine(monkeypatch)
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = 1  # type: ignore[assignment]
-
-    def test_malformed_usage_still_raises_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-        engine.require_usage = False
 
         with pytest.raises(ValueError, match="mapping"):
             engine._extract_token_usage({"choices": [], "usage": "bad"})
@@ -523,3 +509,15 @@ class TestCallSerialization:
             t.join()
 
         assert state["peak"] == 1
+
+
+class TestLlamaRecipe:
+    def test_the_config_is_read_from_a_preloaded_llama(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(llama_module, "Llama", FakeLlama)
+        llm = FakeLlama(model_path="x.gguf", n_ctx=4096, chat_handler=object())
+
+        data = LlamaCppEngine(llm=llm).to_config()
+
+        assert data["model"] == "x.gguf"
+        assert data["llama_config"] == {"n_ctx": 4096}
+        assert data["needs"] == ["llama_config.chat_handler"]

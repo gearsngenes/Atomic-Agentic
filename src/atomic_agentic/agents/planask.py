@@ -39,9 +39,8 @@ class PlanAskAgent(ThinkingAgent):
     The questions are fixed once resolved: later answers shape later answers
     (they are in context) but never later questions.
 
-    ``questions_supplier`` is always one invokable returning a list of question
-    strings; a list or tuple is shorthand for a fixed supplier, wrapped at
-    construction. ``thinking_instructions`` is the user's part of the thinking
+    ``questions_supplier`` is a fixed list of question strings, kept as a tuple,
+    or an invokable returning such a list. ``thinking_instructions`` is the user's part of the thinking
     system message, as on ``ScratchpadAgent``: it follows the fixed
     ``PLAN_ASK_PROMPT`` (itself in a ``PLAN-ASK INSTRUCTIONS`` frame), in a
     ``USER-DEFINED THINKING INSTRUCTIONS`` frame, and is
@@ -49,10 +48,10 @@ class PlanAskAgent(ThinkingAgent):
     thinking, as ``QUESTION: <question>``. The thinker does not see
     ``instructions``. Answers are stripped and otherwise kept as written.
 
-    ``instructions``, ``thinking_instructions`` and ``questions_supplier`` are
-    each rendered or called once per invoke, and their parameters join the
-    agent's signature in that priority order; the base reconciliation applies (a
-    compatible overlap merges with a warning, a collision raises). Both slots are
+    ``instructions``, ``thinking_instructions`` and an invokable
+    ``questions_supplier`` are each rendered or called once per invoke, and their
+    parameters join the agent's signature in that priority order; the base reconciliation applies (a
+    compatible overlap merges with a warning, a collision raises). All three are
     read-only: to vary the questions between runs, pass a callable that reads the
     caller's own state.
     """
@@ -90,15 +89,16 @@ class PlanAskAgent(ThinkingAgent):
             As on ``ScratchpadAgent``; defaults to
             ``DEFAULT_ASK_THINKING_INSTRUCTIONS``.
 
-        1. a list or tuple: check it, raise ``ValueError`` if empty, and replace
-           it with a parameterless function returning a fresh list of it.
-        2. coerce the supplier and the thinking instructions through ``_slot``,
-           set before ``super().__init__`` because ``_extra_parameter_sources``,
+        1. a list or tuple: check it, raise ``ValueError`` if empty, and keep it
+           as a tuple; anything else goes through ``_slot``.
+        2. coerce the thinking instructions through ``_slot``; both are set
+           before ``super().__init__`` because ``_extra_parameter_sources``,
            called inside it, reads them.
         3. ``super().__init__`` forwards the rest (``BasicAgent`` builds the
            instructions).
         """
-        # 1. A fixed list becomes a supplier.
+        # 1. A fixed list is data; anything else is a supplier slot.
+        self._questions_supplier: tuple[str, ...] | AtomicInvokable
         if isinstance(questions_supplier, str):
             raise TypeError(
                 f"{type(self).__name__}.questions_supplier must be a list, a tuple, "
@@ -112,18 +112,15 @@ class PlanAskAgent(ThinkingAgent):
                 raise ValueError(
                     f"{type(self).__name__}.questions_supplier must hold at least one question."
                 )
+            self._questions_supplier = questions
+        else:
+            self._questions_supplier = self._slot(
+                questions_supplier,
+                f"{name}_questions_supplier",
+                f"Questions supplier of agent {name}",
+            )
 
-            def supply_questions() -> list[str]:
-                return list(questions)
-
-            questions_supplier = supply_questions
-
-        # 2. Store the slots the parameter-source hook reads.
-        self._questions_supplier = self._slot(
-            questions_supplier,
-            f"{name}_questions_supplier",
-            f"Questions supplier of agent {name}",
-        )
+        # 2. The thinking instructions, read with it by the parameter-source hook.
         self._thinking_instructions = self._slot(
             thinking_instructions,
             f"{name}_thinking_instructions",
@@ -151,17 +148,20 @@ class PlanAskAgent(ThinkingAgent):
     # Properties (read-only)
     # ------------------------------------------------------------------ #
     @property
-    def questions_supplier(self) -> AtomicInvokable:
-        """The invokable that supplies the questions."""
+    def questions_supplier(self) -> tuple[str, ...] | AtomicInvokable:
+        """The fixed questions, or the invokable that supplies them."""
         return self._questions_supplier
 
     # ------------------------------------------------------------------ #
     # Parameter sources
     # ------------------------------------------------------------------ #
     def _extra_parameter_sources(self) -> list[AtomicInvokable]:
-        """``[instructions, thinking_instructions, questions_supplier]`` (the base adds the thinking instructions): the
-        earlier wins an overlap."""
-        return [*super()._extra_parameter_sources(), self._questions_supplier]
+        """``[instructions, thinking_instructions]``, plus an invokable ``questions_supplier``;
+        the earlier wins an overlap."""
+        sources = super()._extra_parameter_sources()
+        if isinstance(self._questions_supplier, tuple):
+            return sources
+        return [*sources, self._questions_supplier]
 
     # ------------------------------------------------------------------ #
     # Strategy hooks
@@ -219,9 +219,9 @@ class PlanAskAgent(ThinkingAgent):
         """The plan step.
 
         1. ``super()._render_slots(task)`` (the main instructions).
-        2. Invoke the questions supplier once over ``task.inputs``;
-           check the result with ``check_text_list``; store the tuple in
-           ``task.questions``.
+        2. A fixed tuple is ``task.questions``. Otherwise invoke the supplier
+           once over ``task.inputs``, check the result with
+           ``check_text_list`` and store the tuple.
         3. No questions: return (thinking never runs).
         4. Invoke the thinking instructions once over ``task.inputs``;
            a non-``str`` result raises ``TypeError``; store the text in
@@ -229,10 +229,13 @@ class PlanAskAgent(ThinkingAgent):
         """
         super()._render_slots(task)
         supplier = self._questions_supplier
-        task.questions = check_text_list(
-            supplier.invoke(task.inputs).result,
-            f"{self.full_name}: questions supplier ({supplier.name!r}) result",
-        )
+        if isinstance(supplier, tuple):
+            task.questions = supplier
+        else:
+            task.questions = check_text_list(
+                supplier.invoke(task.inputs).result,
+                f"{self.full_name}: questions supplier ({supplier.name!r}) result",
+            )
         if not task.questions:
             return
         self._render_thinking_instructions(task)
@@ -241,10 +244,13 @@ class PlanAskAgent(ThinkingAgent):
         """Async twin of ``_render_slots`` (awaits ``async_invoke``)."""
         await super()._async_render_slots(task)
         supplier = self._questions_supplier
-        task.questions = check_text_list(
-            (await supplier.async_invoke(task.inputs)).result,
-            f"{self.full_name}: questions supplier ({supplier.name!r}) result",
-        )
+        if isinstance(supplier, tuple):
+            task.questions = supplier
+        else:
+            task.questions = check_text_list(
+                (await supplier.async_invoke(task.inputs)).result,
+                f"{self.full_name}: questions supplier ({supplier.name!r}) result",
+            )
         if not task.questions:
             return
         await self._async_render_thinking_instructions(task)
@@ -268,8 +274,9 @@ class PlanAskAgent(ThinkingAgent):
     # ------------------------------------------------------------------ #
     # Serialization
     # ------------------------------------------------------------------ #
-    def to_dict(self) -> dict:
-        """Diagnostic snapshot including the thinking instructions and the supplier."""
-        d = super().to_dict()
-        d["questions_supplier"] = self._questions_supplier.to_dict()
+    def _to_entry(self, ref: Callable[[Any], dict[str, str]]) -> dict[str, Any]:
+        """The ``ThinkingAgent`` entry plus ``questions_supplier``: the fixed list, or a ref."""
+        d = super()._to_entry(ref)
+        supplier = self.questions_supplier
+        d["questions_supplier"] = list(supplier) if isinstance(supplier, tuple) else ref(supplier)
         return d

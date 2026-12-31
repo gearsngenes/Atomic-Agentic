@@ -24,8 +24,8 @@ from atomic_agentic.a2a.a2atomic_executor import A2AtomicExecutor
 from atomic_agentic.constants.a2a_sdk import TRANSPORT_JSON_RPC
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
 from atomic_agentic.models.parameters import Param
-from atomic_agentic.models.results.tools import A2AProxyToolResult
-from atomic_agentic.tools.a2a_sdk import A2AProxyTool
+from atomic_agentic.models.results.tools import A2AToolResult
+from atomic_agentic.a2a.a2a_tool import A2ATool
 from atomic_agentic.utils.a2a import _dict_to_part, _part_to_dict
 from atomic_agentic.utils.core import run_coro_sync, start_background_loop, stop_background_loop
 
@@ -202,7 +202,7 @@ def atomic_fixture_server():
 
     executor = A2AtomicExecutor({"add": _make_add_invokable(), "boom": _make_failing_invokable()})
     card = executor.to_agent_card(
-        http_url, name="ProxyToolAtomicFixture", description="Fixture.", transport_mode=TRANSPORT_JSON_RPC
+        http_url, name="A2AToolAtomicFixture", description="Fixture.", transport_mode=TRANSPORT_JSON_RPC
     )
     request_handler = DefaultRequestHandler(agent_executor=executor, task_store=InMemoryTaskStore(), agent_card=card)
     _run_server(request_handler, card, http_url, port)
@@ -265,7 +265,7 @@ def echo_fixture_server():
     port = _free_port()
     http_url = f"http://127.0.0.1:{port}"
     card = AgentCard(
-        name="ProxyToolEchoFixture",
+        name="A2AToolEchoFixture",
         description="Echoes back whatever Parts it receives.",
         version="1.0.0",
         default_input_modes=["text/plain"],
@@ -298,7 +298,7 @@ class TestSkillMode:
     def test_construction_defaults_name(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub, "add")
+            tool = A2ATool(hub, "add")
             assert tool.name == "add"
             assert tool.remote_name == "add"
             assert [p.name for p in tool.parameters] == ["a", "b"]
@@ -310,17 +310,17 @@ class TestSkillMode:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             with pytest.raises(KeyError, match="not found"):
-                A2AProxyTool(hub, "does_not_exist")
+                A2ATool(hub, "does_not_exist")
         finally:
             hub.close()
 
     def test_sync_invocation(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub, "add")
+            tool = A2ATool(hub, "add")
             result = tool.invoke({"a": 2, "b": 3})
             assert result.result == 5
-            assert isinstance(result, A2AProxyToolResult)
+            assert isinstance(result, A2AToolResult)
             assert result.remote_name == "add"
             assert result.transport_mode == TRANSPORT_JSON_RPC
         finally:
@@ -329,7 +329,7 @@ class TestSkillMode:
     def test_async_invocation(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            result = asyncio.run(A2AProxyTool(hub, "add").async_invoke({"a": 4, "b": 5}))
+            result = asyncio.run(A2ATool(hub, "add").async_invoke({"a": 4, "b": 5}))
             assert result.result == 9
         finally:
             hub.close()
@@ -337,44 +337,41 @@ class TestSkillMode:
     def test_a_remote_failure_surfaces_with_the_remote_message(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub, "boom")
+            tool = A2ATool(hub, "boom")
             with pytest.raises(RuntimeError, match="TASK_STATE_FAILED"):
                 tool.invoke({})
         finally:
             hub.close()
 
-    def test_execute_payload_and_result_fields(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_result_fields_on_both_paths(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub, "add")
+            tool = A2ATool(hub, "add")
             fields = {
                 "transport_mode": hub.transport_mode,
                 "location": hub.location,
                 "remote_name": tool.remote_name,
             }
-            assert tool.execute((), {"a": 1, "b": 2}) == {**fields, "result": 3}
-            assert asyncio.run(tool.async_execute((), {"a": 1, "b": 2})) == {**fields, "result": 3}
             for result in (tool.invoke({"a": 1, "b": 2}), asyncio.run(tool.async_invoke({"a": 1, "b": 2}))):
-                assert type(result) is A2AProxyToolResult
+                assert type(result) is A2AToolResult
+                assert result.result == 3
                 for key, value in fields.items():
                     assert getattr(result, key) == value
         finally:
             hub.close()
 
-    def test_no_make_result_and_no_hook_overrides(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_has_no_make_result(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub, "add")
+            tool = A2ATool(hub, "add")
             assert not hasattr(tool, "make_result")
-            assert "_invoke_impl" not in A2AProxyTool.__dict__
-            assert "_async_invoke_impl" not in A2AProxyTool.__dict__
         finally:
             hub.close()
 
-    def test_to_dict(self, atomic_fixture_server: FixtureServer) -> None:
+    def test_to_config(self, atomic_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(atomic_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            data = A2AProxyTool(hub, "add").to_dict()
+            data = A2ATool(hub, "add").to_config()
             assert data["remote_name"] == "add"
             assert "client_hub" in data
         finally:
@@ -390,7 +387,7 @@ class TestGenericMode:
     def test_construction_defaults_name(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub)
+            tool = A2ATool(hub)
             assert tool.name == "send_parts"
             assert tool.remote_name is None
             assert {p.name for p in tool.parameters} == {"parts", "metadata", "context_id", "task_id"}
@@ -401,7 +398,7 @@ class TestGenericMode:
     def test_sync_round_trip_mixed_kinds(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub)
+            tool = A2ATool(hub)
             raw = b"payload"
             result = tool.invoke(
                 {
@@ -413,7 +410,7 @@ class TestGenericMode:
                     ]
                 }
             )
-            assert isinstance(result, A2AProxyToolResult)
+            assert isinstance(result, A2AToolResult)
             assert result.remote_name is None
             values = result.result["parts"]
             assert values[0]["text"] == "hello"
@@ -427,7 +424,7 @@ class TestGenericMode:
     def test_async_round_trip(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub)
+            tool = A2ATool(hub)
             result = asyncio.run(tool.async_invoke({"parts": [{"text": "async hi"}]}))
             assert result.result["parts"][0]["text"] == "async hi"
         finally:
@@ -436,7 +433,7 @@ class TestGenericMode:
     def test_metadata_passthrough(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            tool = A2AProxyTool(hub)
+            tool = A2ATool(hub)
             result = tool.invoke({"parts": [{"text": "hi"}], "metadata": {"session": "abc"}})
             echoed = next(v for v in result.result["parts"] if v["data"] is not None)
             assert echoed["data"] == {"received_metadata": {"session": "abc"}}
@@ -446,7 +443,7 @@ class TestGenericMode:
     def test_bare_str_item_and_result_shape(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
-            result = A2AProxyTool(hub).invoke({"parts": ["plain text"]})
+            result = A2ATool(hub).invoke({"parts": ["plain text"]})
             assert set(result.result) == {"parts", "task_id", "context_id", "state"}
             assert result.result["parts"][0]["text"] == "plain text"
             assert result.result["state"] is None
@@ -457,7 +454,7 @@ class TestGenericMode:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             with pytest.raises(TypeError, match="'parts' is required"):
-                A2AProxyTool(hub).invoke({})
+                A2ATool(hub).invoke({})
         finally:
             hub.close()
 
@@ -465,14 +462,14 @@ class TestGenericMode:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC)
         try:
             with pytest.raises(ValueError, match="malformed parts item"):
-                A2AProxyTool(hub).invoke({"parts": [{}]})
+                A2ATool(hub).invoke({"parts": [{}]})
         finally:
             hub.close()
 
     def test_named_hub_prefixes_generic_name(self, echo_fixture_server: FixtureServer) -> None:
         hub = A2AClientHub(echo_fixture_server.http_url, TRANSPORT_JSON_RPC, name="echo")
         try:
-            tool = A2AProxyTool(hub)
+            tool = A2ATool(hub)
             assert tool.name == "echo_send_parts"
         finally:
             hub.close()

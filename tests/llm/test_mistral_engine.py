@@ -402,14 +402,14 @@ class TestMistralEngine:
 
         assert engine._extract_result(response, requested_structured=True) == "not json"
 
-    def test_mistral_to_dict_includes_non_secret_config(
+    def test_mistral_to_config_includes_non_secret_config(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         engine = _make_engine(monkeypatch)
         engine.update_runtime_parameters(temperature=0.7)
         engine.strict = False
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "MistralEngine"
         assert data["model"] == "mistral-small-latest"
@@ -418,6 +418,7 @@ class TestMistralEngine:
         for removed in ("inline_cutoff_chars", "max_retries", "attachments",
                         "timeout_seconds", "temperature"):
             assert removed not in data
+        assert data["needs"] == ["client"]
 
     def test_get_model_data(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
@@ -685,34 +686,14 @@ class TestMistralTokenUsage:
         assert result.response_tokens == 5
         assert result.cached_tokens is None
 
-    def test_usage_none_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_engine(monkeypatch)
-        with pytest.raises(ValueError, match="usage"):
-            engine._extract_token_usage(SimpleNamespace(usage=None))
+        assert engine._extract_token_usage(SimpleNamespace(usage=None)) is None
 
-    def test_usage_none_returns_zeros_when_not_required(
+    def test_partial_usage_still_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_engine(monkeypatch)
-        engine.require_usage = False
-
-        result = engine._extract_token_usage(SimpleNamespace(usage=None))
-
-        assert isinstance(result, MistralTokenUsage)
-        assert (result.input_tokens, result.generated_tokens,
-                result.total_tokens, result.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        engine = _make_engine(monkeypatch)
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = "no"  # type: ignore[assignment]
-
-    def test_partial_usage_still_raises_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = _make_engine(monkeypatch)
-        engine.require_usage = False
         usage = SimpleNamespace(prompt_tokens=None, completion_tokens=1, total_tokens=1)
 
         with pytest.raises(ValueError, match="prompt_tokens"):

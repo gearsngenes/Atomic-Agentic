@@ -8,7 +8,7 @@ import pytest
 
 from atomic_agentic.agents.basic import BasicAgent
 from atomic_agentic.composites import Pipeline
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 from atomic_agentic.models.results import AtomicResult
 from ..fake_engines import FakeLLMEngine, echo_latest_user
 
@@ -194,7 +194,7 @@ class TestAgentBasicPipeline:
         }
         assert len(engine.calls) == 1
 
-    def test_composed_agent_pipeline_to_dict_exposes_agent_and_engine_snapshot(
+    def test_composed_agent_pipeline_to_config_exposes_agent_and_engine_snapshot(
         self,
     ) -> None:
         _engine, agent, pipe = make_agent_pipeline(
@@ -203,20 +203,20 @@ class TestAgentBasicPipeline:
         )
 
         pipe.invoke({"topic": "serialization", "tone": "careful"})
-        data = pipe.to_dict()
+        data = pipe.to_config()
 
         assert data["type"] == "Pipeline"
         assert data["name"] == "writer_agent_pipeline"
-        assert data["step_count"] == 1
+        assert len(data["steps"]) == 1
 
-        agent_snapshot = data["steps"][0]
+        agent_snapshot = data["components"][data["steps"][0]["ref"]]
         assert agent_snapshot["type"] == "BasicAgent"
         assert agent_snapshot["name"] == agent.name
-        assert agent_snapshot["instructions"]["template"] == ROLE_PROMPT
+        assert data["components"][agent_snapshot["instructions"]["ref"]]["template"] == ROLE_PROMPT
         assert agent_snapshot["record_enabled"] is True
         assert agent_snapshot["records_window"] == 1
-        assert agent_snapshot["pre_invoke"]["name"] == f"{agent.name}_pre_invoke"
-        assert agent_snapshot["post_invoke"]["name"] == f"{agent.name}_post_invoke"
-        assert agent_snapshot["llm"]["type"] == "FakeLLMEngine"
+        assert data["components"][agent_snapshot["pre_invoke"]["ref"]]["name"] == f"{agent.name}_pre_invoke"
+        assert data["components"][agent_snapshot["post_invoke"]["ref"]]["name"] == f"{agent.name}_post_invoke"
+        assert data["components"][agent_snapshot["llm_engine"]["ref"]]["type"] == "FakeLLMEngine"
         assert "secret" not in str(data).lower()
         assert "api_key" not in str(data).lower()

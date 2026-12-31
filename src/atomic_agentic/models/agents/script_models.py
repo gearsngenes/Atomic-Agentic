@@ -8,7 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from ...utils.core import render_value
 from ..results import AtomicResult
 
 __all__ = ["ScriptAttempt", "Step"]
@@ -52,18 +51,6 @@ class Step:
         """The plain value (``result.result``) of a call that ran; else ``None``."""
         return self.output.result if self.status == "ran" else None
 
-    def to_dict(self) -> dict[str, Any]:
-        """Debugging/observability snapshot; never used to rebuild a step."""
-        return {
-            "tool": self.tool,
-            "args": [render_value(v) for v in self.args],
-            "kwargs": {k: render_value(v) for k, v in self.kwargs.items()},
-            "result": None if self.result is None else self.result.to_dict(),
-            "value": self.value,
-            "error": None if self.error is None else repr(self.error),
-            "status": self.status,
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class ScriptAttempt:
@@ -99,14 +86,3 @@ class ScriptAttempt:
     def status(self) -> str:
         """``"failed"`` when there is an error, else ``"done"``."""
         return "done" if self.error is None else "failed"
-
-    def to_dict(self) -> dict[str, Any]:
-        """Debugging/observability snapshot; never used to rebuild an attempt."""
-        return {
-            "source": self.source,
-            "calls": [step.to_dict() for step in self.calls],
-            "stdout": self.stdout,
-            "error": None if self.error is None else repr(self.error),
-            "error_line": self.error_line,
-            "status": self.status,
-        }

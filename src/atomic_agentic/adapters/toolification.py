@@ -2,12 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..a2a import A2AClientHub
+from ..a2a import A2AClientHub, A2ATool
 from ..invokables.atomic_invokable import AtomicInvokable
-from ..mcp import MCPClientHub
-from ..tools.a2a_sdk import A2AProxyTool
-from ..tools.base import Tool
-from ..tools.mcp import MCPProxyTool
+from ..mcp import MCPClientHub, MCPTool
+from ..invokables.tool import Tool
 
 __all__ = ["to_tool", "to_tools"]
 
@@ -19,59 +17,53 @@ def to_tool(
     component: AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub | None = None,
     name: str | None = None,
     description: str | None = None,
-) -> Tool | Callable[[Callable[..., Any]], Tool]:
+) -> AtomicInvokable | Callable[[Callable[..., Any]], Tool]:
     """
-    Normalize a single component into a single Tool instance.
+    Normalize a single component into a single invokable.
 
     Routing rules
     -------------
-    1) If ``component`` is already a ``Tool``:
-       - return it unchanged when no local wrapper overrides are provided;
-       - if ``name`` or ``description`` is provided, return
-         a new ``Tool`` that delegates to ``component`` by reference (calls
-         its real ``invoke``/``async_invoke`` under the hood) under the
-         requested identity — the original is never mutated. Works
-         uniformly for plain ``Tool`` and ``Tool`` subclasses
-         (``MCPProxyTool``, ``A2AProxyTool``) alike.
+    1) If ``component`` is an ``AtomicInvokable`` (a tool, an agent, a
+       composite):
+       - return it unchanged;
+       - ``name`` or ``description`` with it raises ``TypeError``: set them
+         where it is constructed.
 
-    2) If ``component`` is a non-tool ``AtomicInvokable``:
-       - wrap it the same way — a new ``Tool`` delegating to ``component``
-         by reference under the requested (or inferred) identity.
-
-    3) If ``component`` is an ``MCPClientHub`` or ``A2AClientHub``:
+    2) If ``component`` is an ``MCPClientHub`` or ``A2AClientHub``:
        - MCP: ``name`` selects the remote tool from the hub's stored catalog;
          a missing, blank or unknown name raises the hub's ``KeyError``
          showing what was given;
        - A2A: a given ``name`` selects skill mode (bound to that skill; an
          unknown or blank one raises the hub's ``KeyError``); only
          ``None`` selects generic mode;
-       - construct and return the proxy; ``description``, when given,
-         replaces the remote description through the proxy's setter.
+       - construct and return the remote tool; ``description``, when given,
+         replaces the remote description through its setter.
 
-    4) If ``component`` is a plain callable:
+    3) If ``component`` is a plain callable:
        - construct and return a plain ``Tool``; the name defaults to
          ``__name__`` and the description to the docstring (inference and the
          nameless-callable error are the ``Tool`` constructor's).
 
     Decorator form
     --------------
-    5) If ``component`` is ``None`` (omitted, or passed explicitly as
+    4) If ``component`` is ``None`` (omitted, or passed explicitly as
        ``None``; the two are the same), return a decorator that builds
        the Tool from the function it receives, exactly as ``to_tool(fn, name,
        description)``. So ``@to_tool``, ``@to_tool(name=..., description=...)``
        and ``@to_tool()`` all work.
 
-    For a hub, ``name`` selects the remote tool or skill and the returned proxy
-    is named ``<hub.name>_<name>`` (the raw name for an unnamed hub); for every
-    other component ``name`` names the tool itself.
+    For a hub, ``name`` selects the remote tool or skill and the returned tool
+    is named ``<hub.name>_<name>`` (the raw name for an unnamed hub); for a
+    callable ``name`` names the tool itself.
 
     Raises
     ------
     TypeError
         For an unsupported component type, a positional string in the decorator
-        form, or a wrongly typed ``name`` or ``description``.
+        form, a ``name`` or ``description`` given with an invokable, or a wrongly
+        typed one.
     """
-    # 5) Decorator form: configure now, build when the function arrives.
+    # 4) Decorator form: configure now, build when the function arrives.
     if component is None:
         def decorator(fn: Callable[..., Any]) -> Tool:
             return to_tool(fn, name, description)
@@ -85,43 +77,28 @@ def to_tool(
             "@to_tool(name=...), not a positional value."
         )
 
-    # Local wrapper overrides are identity settings for local Tool wrapping.
-    # Passing any of these with an existing Tool means the caller wants a new
-    # wrapper Tool, not mutation of the original Tool.
-    local_tool_override_requested = (
-        name is not None
-        or description is not None
-    )
-
-    # 1) Existing Tool.
+    # 1) Already invokable: passed through, never renamed or redescribed.
     #
-    # A Tool is already normalized. With no local wrapper overrides, return it
-    # unchanged. With local wrapper overrides, create a new Tool wrapping the
-    # existing Tool so the original identity is not mutated.
-    if isinstance(component, Tool):
-        if not local_tool_override_requested:
-            return component
-
-        return Tool(component, name, description)
-
-    # 2) Non-tool AtomicInvokable.
-    #
-    # Same treatment as route 1's override case: a new Tool delegating to
-    # component by reference.
+    # Checked before the callable route, since an invokable is callable.
     if isinstance(component, AtomicInvokable):
-        return Tool(component, name, description)
+        if name is not None or description is not None:
+            raise TypeError(
+                f"to_tool: {type(component).__name__}.{component.name} is already invokable, "
+                "so it takes no name or description here; set them when it is constructed."
+            )
+        return component
 
-    # 3) Client hub -> proxy tool. `name` goes to the proxy untouched: only
+    # 2) Client hub -> remote tool. `name` goes to it untouched: only
     # None means generic mode (A2A); any other bad name fails in the hub's
     # get_tool/get_skill showing what was typed.
     if isinstance(component, (MCPClientHub, A2AClientHub)):
-        proxy_cls = MCPProxyTool if isinstance(component, MCPClientHub) else A2AProxyTool
-        proxy = proxy_cls(component, name)
+        tool_cls = MCPTool if isinstance(component, MCPClientHub) else A2ATool
+        tool = tool_cls(component, name)
         if description is not None:
-            proxy.description = description  # setter validates
-        return proxy
+            tool.description = description  # setter validates
+        return tool
 
-    # 4) Raw callable -> Tool.
+    # 3) Raw callable -> Tool.
     if callable(component):
         if name is not None and not isinstance(name, str):
             raise TypeError(
@@ -145,22 +122,21 @@ def to_tool(
 
 def to_tools(
     sources: list[AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub] | None = None,
-) -> list[Tool]:
+) -> list[AtomicInvokable]:
     """
-    Convert every provided source into Tool objects.
+    Convert every provided source into invokables.
 
     Behavior
     --------
-    - Callables and AtomicInvokables are each converted into one Tool
-      (AtomicInvokable-backed Tools delegate to the original by reference).
-    - Existing Tool instances are returned unchanged.
+    - Each callable is converted into one Tool.
+    - Each AtomicInvokable is returned unchanged.
     - Each MCPClientHub is expanded from its stored catalog (no network)
-      into one MCPProxyTool per remote tool.
+      into one MCPTool per remote tool.
     - No collision check is made here; duplicate names across hubs are caught
       at registration.
-    - Each A2AClientHub is expanded into one skill-mode A2AProxyTool per
+    - Each A2AClientHub is expanded into one skill-mode A2ATool per
       discovered Atomic skill, plus exactly one trailing generic-mode
-      A2AProxyTool -- skills first, generic last, unconditionally (a
+      A2ATool -- skills first, generic last, unconditionally (a
       zero-skill hub still contributes its one generic tool).
 
     Parameters
@@ -171,22 +147,22 @@ def to_tools(
 
     Returns
     -------
-    list[Tool]
-        Flat list of all produced tools, in source order, with MCP hubs expanded
+    list[AtomicInvokable]
+        Flat list of all resulting invokables, in source order, with MCP hubs expanded
         in the order returned by each hub's list_tools(), and A2A client hubs
         expanded in list_skills() order followed by the
         one generic tool.
     """
-    tools: list[Tool] = []
+    tools: list[AtomicInvokable] = []
 
     for source in sources or []:
         if isinstance(source, MCPClientHub):
-            tools.extend(MCPProxyTool(source, n) for n in source.list_tools())
+            tools.extend(MCPTool(source, n) for n in source.list_tools())
             continue
 
         if isinstance(source, A2AClientHub):
-            tools.extend(A2AProxyTool(source, s) for s in source.list_skills())
-            tools.append(A2AProxyTool(source))
+            tools.extend(A2ATool(source, s) for s in source.list_skills())
+            tools.append(A2ATool(source))
             continue
 
         tools.append(

@@ -28,6 +28,7 @@ from ..constants.a2a_sdk import (
 )
 from ..constants.core import HeaderValue
 from ..models.a2a_sdk import A2AtomicSkillMetadata, A2ASendResult
+from ..utils.serialization import Serializable
 from ..utils.core import (
     apply_name_filter,
     normalize_headers,
@@ -44,14 +45,14 @@ from ..utils.core import (
 __all__ = ["A2AClientHub"]
 
 
-class A2AClientHub:
+class A2AClientHub(Serializable):
     """
     Connectivity to one remote A2A server, over the caller's choice of
     JSON-RPC, REST (HTTP+JSON), or gRPC -- and the caller's choice of
     connection lifetime via a `persistent` knob (default False).
 
     Purely mechanical: accepts and returns literal a2a-sdk Part objects with
-    zero Python-native type dispatch (A2AProxyTool owns that).
+    zero Python-native type dispatch (A2ATool owns that).
 
     persistent=True: one connection is opened at construction and held for
     the instance's whole lifetime. Owns one background (loop, thread) pair
@@ -96,7 +97,7 @@ class A2AClientHub:
     include_names/exclude_names filter list_skills()'s output only --
     discovery-only, not enforced on call_atomic_skill()/
     async_call_atomic_skill() or the always-available generic-mode
-    A2AProxyTool path, both of which remain reachable by any skill id
+    A2ATool path, both of which remain reachable by any skill id
     regardless of this filter.
 
     Lifecycle: a persistent hub holds a background thread, an event loop and
@@ -853,20 +854,27 @@ class A2AClientHub:
             if owns_client:
                 await client.close()
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def _to_entry(self, ref: Callable[[Serializable], dict[str, str]]) -> dict[str, Any]:
+        """The settings that rebuild this hub.
+
+        ``headers`` and ``client_kwargs`` are never written: ``needs`` names the
+        non-empty ones, to be supplied again. ``location`` is written as given,
+        so a token in it is written too. Reads stored settings only; never
+        connects.
+        """
+        data: dict[str, Any] = {
+            "type": type(self).__name__,
             "name": self.name,
             "location": self.location,
             "transport_mode": self.transport_mode,
             "persistent": self.persistent,
-            "has_headers": self._headers is not None,
-            "header_keys": sorted(self._headers.keys()) if self._headers is not None else [],
-            "has_client_kwargs": self._client_kwargs is not None,
-            "client_kwargs_keys": (
-                sorted(self._client_kwargs) if self._client_kwargs is not None else []
-            ),
             "timeout_seconds": self.timeout_seconds,
-            "agent_name": getattr(self._agent_card, "name", None),
+            "relative_card_path": self._relative_card_path,
             "include_names": sorted(self.include_names) if self.include_names is not None else None,
             "exclude_names": sorted(self.exclude_names) if self.exclude_names is not None else None,
         }
+        withheld = (("headers", self._headers), ("client_kwargs", self._client_kwargs))
+        needs = [setting for setting, value in withheld if value]
+        if needs:
+            data["needs"] = needs
+        return data

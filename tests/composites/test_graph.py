@@ -11,7 +11,7 @@ from atomic_agentic.composites import Graph, Pipeline
 from atomic_agentic.exceptions import TraversalLimitError
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.models.results import GraphResult
-from atomic_agentic.tools.base import Tool
+from atomic_agentic import Tool
 
 GRAPH_LOGGER = "atomic_agentic.composites.graph"
 
@@ -507,22 +507,26 @@ class TestResultAndModes:
         assert all(r.levelno == logging.DEBUG for r in records)
 
 
+def route_nowhere(**kwargs: Any) -> None:
+    return None
+
+
 class TestSerialization:
-    def test_to_dict(self) -> None:
+    def test_to_config(self) -> None:
         graph = build(
             {"a": abc, "b": echo},
-            [("a", "b"), ("a", router_returning(None))],
+            [("a", "b"), ("a", route_nowhere)],
             ["a"],
             state_maps={"a": {"a": "x"}},
             returns=["x"],
             max_traversal_depth=9,
             collision_handling_order=["b"],
         )
-        data = graph.to_dict()
-        assert data["state_maps"] == {"a": {"a": "x"}}
-        assert set(data["nodes"]) == {"a", "b"}
+        data = graph.to_config()
+        assert data["state_maps"] == {"a": [["a", "x"]]}
+        assert set(data["nodes"]) == {"a", "b"} and data["nodes"]["a"]["ref"] in data["components"]
         assert data["edges"][0] == ["a", "b"]
-        assert data["edges"][1][0] == "a" and isinstance(data["edges"][1][1], dict)
+        assert data["edges"][1][0] == "a" and data["edges"][1][1]["ref"] in data["components"]
         assert data["start"] == ["a"]
         assert data["returns"] == ["x"]
         assert data["max_traversal_depth"] == 9

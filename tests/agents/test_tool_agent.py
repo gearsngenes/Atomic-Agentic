@@ -21,13 +21,15 @@ from atomic_agentic.models.a2a_sdk import A2AtomicSkillMetadata
 from atomic_agentic.models.parameters import Param
 from atomic_agentic.a2a import A2AClientHub
 from atomic_agentic.invokables.atomic_invokable import AtomicInvokable
-from atomic_agentic.tools import Tool
+from atomic_agentic import Tool
 from atomic_agentic.utils.core import apply_name_filter, validate_name_filter
 from atomic_agentic.constants.prompts import CONTEXT_PREAMBLE, EMPTY_MESSAGE, INSTRUCTIONS_PRECEDENCE, TOOL_CONTEXT_PREAMBLE
 from atomic_agentic.utils.rendering import frame_content, render_tools
 
 from ..fake_engines import FakeLLMEngine
 from .conftest import StubToolAgent, add, fail_tool, make_stub_tool_agent, multiply, new_task
+
+from ..sandbox_helpers import import_class
 
 
 # --------------------------------------------------------------------------- #
@@ -60,7 +62,6 @@ def _a2a_sdk_skill_metadata(*, remote_name: str) -> A2AtomicSkillMetadata:
     return A2AtomicSkillMetadata(
         remote_name=remote_name,
         description=f"Remote skill {remote_name}.",
-        extra_description="",
         params=(
             Param(name="a", index=0, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
             Param(name="b", index=1, kind=Param.POSITIONAL_OR_KEYWORD, type="int"),
@@ -72,7 +73,7 @@ def _a2a_sdk_skill_metadata(*, remote_name: str) -> A2AtomicSkillMetadata:
 class FakeA2AClientHub(A2AClientHub):
     """Minimal A2AClientHub subclass that skips real network construction --
     same precedent as FakeMCPClientHub elsewhere in this
-    test suite. Re-verified against the current A2AClientHub/A2AProxyTool
+    test suite. Re-verified against the current A2AClientHub/A2ATool
     interface (agent_card/transport_mode/list_skills/call_atomic_skill)
     before reuse -- A2AClientHub is a plain class (not ABC), so overriding
     __init__ wholesale and never calling super().__init__() is safe."""
@@ -394,16 +395,15 @@ class TestToolRegistration:
         with pytest.raises(TypeError, match="unsupported"):
             agent.sandbox.register_tool(42)  # type: ignore[arg-type]
 
-    def test_register_tool_name_and_description_rename_through_a_wrapper(self) -> None:
+    def test_register_tool_name_and_description_with_an_invokable_raises(self) -> None:
         agent = make_stub_tool_agent()
         original = Tool(function=add, name="add", description="Adds.")
 
-        assert agent.sandbox.register_tool(original, name="plus", description="Plus.") is True
+        with pytest.raises(TypeError, match="already invokable"):
+            agent.sandbox.register_tool(original, name="plus", description="Plus.")
 
-        wrapper = agent.sandbox["plus"]
-        assert wrapper is not original
-        assert wrapper.description == "Plus."
-        assert original.name == "add"
+        assert "plus" not in agent.sandbox
+        assert "add" not in agent.sandbox
 
     def test_register_tool_keeps_an_invokable_as_is_without_overrides(self) -> None:
         agent = make_stub_tool_agent()
@@ -517,7 +517,7 @@ class TestToolRegistration:
             agent.sandbox.register_tools([add, add])
 
     @pytest.mark.parametrize("policy", ["raise", "skip", "replace"])
-    def test_register_tools_same_named_proxies_in_one_batch_raise(self, policy: str) -> None:
+    def test_register_tools_same_named_remote_tools_in_one_batch_raise(self, policy: str) -> None:
         agent = make_stub_tool_agent()
         hubs = [FakeA2AClientHub(), FakeA2AClientHub()]
 
@@ -570,7 +570,7 @@ class TestA2AHubRegistration:
     Atomic skill, plus exactly one trailing generic-mode tool -- each under
     its own intrinsic bare name (never the dotted full_name), and never
     aliasable. Verified directly against the current register_tools/
-    A2AProxyTool/to_tool bodies, not assumed from the old (dotted-full_name)
+    A2ATool/to_tool bodies, not assumed from the old (dotted-full_name)
     behavior."""
 
     def test_register_tools_with_a2a_hub_registers_skills_plus_generic(self) -> None:
@@ -715,18 +715,19 @@ class TestSystemMessageRendering:
         assert "USER-DEFINED INSTRUCTIONS" not in content
         assert INSTRUCTIONS_PRECEDENCE not in content
 
-    def test_to_dict_reports_instructions_but_not_the_family_prompt(self) -> None:
+    def test_to_config_reports_instructions_but_not_the_family_prompt(self) -> None:
         agent = make_stub_tool_agent(instructions="Always say hi.")
 
-        data = agent.to_dict()
+        data = agent.to_config()
 
-        assert data["instructions"] == agent.instructions.to_dict()
-        assert data["instructions"]["template"] == "Always say hi."
+        written = data["components"][data["instructions"]["ref"]]
+        assert written == agent.instructions.to_config()
+        assert written["template"] == "Always say hi."
         assert "system_prompts" not in data
         assert "You are a stub." not in str(data)
 
-    def test_to_dict_instructions_is_none_without_a_slot(self) -> None:
-        assert make_stub_tool_agent().to_dict()["instructions"] is None
+    def test_to_config_instructions_is_none_without_a_slot(self) -> None:
+        assert make_stub_tool_agent().to_config()["instructions"] is None
 
     def test_sandbox_body_is_framed_as_python_sandbox(self) -> None:
         agent = make_stub_tool_agent()
@@ -748,7 +749,7 @@ class TestSystemMessageRendering:
 
         agent.sandbox.builtin_level = "file"
         agent.sandbox.member_level = "read_only"
-        agent.sandbox.allow(str, accept=["zfill"])
+        agent.sandbox.set_member_access("str", accept=["zfill"])
 
         after = agent._render_tools()
         assert after != before
@@ -1097,17 +1098,17 @@ DEC = "కై"
 
 
 class Gadget:
-    """A class a sandbox can define."""
+    """A class a sandbox can import."""
 
 
 class TestContextNameClashesWithTheSandbox:
     @pytest.mark.parametrize("name", ["Gadget", "math", "day"])
-    def test_a_defined_class_or_import_name_is_rejected(self, name: str) -> None:
+    def test_an_imported_name_is_rejected(self, name: str) -> None:
         agent = make_stub_tool_agent(sandbox=[add], context_map={"prompt": name})
-        agent.sandbox.define(Gadget)
+        import_class(agent.sandbox, Gadget)
         agent.sandbox.add_import("import math\nfrom datetime import date as day")
 
-        with pytest.raises(ValueError, match=f"'{name}'.*a tool id, a defined class or an import"):
+        with pytest.raises(ValueError, match=f"'{name}'.*a tool id or an import"):
             new_task(agent)
 
 
@@ -1193,28 +1194,56 @@ class TestRenderTurnLimits:
 
 
 # --------------------------------------------------------------------------- #
-# to_dict() diagnostics ToolAgent itself owns.
+# to_config() diagnostics ToolAgent itself owns.
 # --------------------------------------------------------------------------- #
 class TestToolAgentToDict:
-    def test_to_dict_includes_the_shared_knob_only(self) -> None:
+    def test_to_config_includes_the_shared_knob_only(self) -> None:
         agent = make_stub_tool_agent(regeneration_limit=2)
 
-        d = agent.to_dict()
+        d = agent.to_config()
 
         assert d["regeneration_limit"] == 2
         for removed in ("tool_calls_limit", "fail_fast", "tool_concurrency_limit"):
             assert removed not in d
 
-    def test_to_dict_includes_the_sandbox_snapshot(self) -> None:
+    def test_to_config_includes_the_sandbox_snapshot(self) -> None:
         agent = make_stub_tool_agent()
         agent.sandbox.register_tool(add)
 
-        d = agent.to_dict()
+        d = agent.to_config()
 
-        assert set(d["sandbox"]["tools"]) == {"add"}
+        entry = d["components"][d["sandbox"]["ref"]]
+        assert entry["type"] == "Sandbox" and entry["tools"] == [{"ref": "add"}] and "add" in d["components"]
 
-    def test_to_dict_has_no_constants_key(self) -> None:
-        assert "constants" not in make_stub_tool_agent().to_dict()
+    def test_to_config_writes_the_tool_agent_settings(self) -> None:
+        d = make_stub_tool_agent(regeneration_limit=2, trace_tool_calls=False).to_config()
+
+        assert d["instructions"] is None and d["sandbox"] == {"ref": "Sandbox"}
+        assert (d["regeneration_limit"], d["trace_tool_calls"]) == (2, False)
+
+    def test_a_shared_sandbox_is_one_component(self) -> None:
+        box = Sandbox([add])
+        first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
+        first.sandbox.register_tool(second)
+
+        d = first.to_config()
+
+        assert [k for k, v in d["components"].items() if v["type"] == "Sandbox"] == ["Sandbox"]
+        assert d["components"][d["components"]["Sandbox"]["tools"][1]["ref"]]["sandbox"] == d["sandbox"]
+
+    def test_a_self_registered_agent_dumps_from_either_end(self) -> None:
+        agent = make_stub_tool_agent()
+        agent.sandbox.register_tool(agent)
+
+        from_agent = agent.to_config()
+        from_box = agent.sandbox.to_config()
+
+        assert from_agent["components"]["Sandbox"]["tools"] == [{"ref": agent.name}]
+        assert from_box["tools"] == [{"ref": agent.name}]
+        assert from_box["components"][agent.name]["sandbox"] == {"ref": "Sandbox"}
+
+    def test_to_config_has_no_constants_key(self) -> None:
+        assert "constants" not in make_stub_tool_agent().to_config()
 
 
 class TestSandboxArgument:
@@ -1274,18 +1303,18 @@ class TestSandboxArgument:
     def test_the_families_set_the_flag(self) -> None:
         assert PlanActAgent._IS_CODEACT is False and ReActAgent._IS_CODEACT is False
 
-    def test_to_dict_reports_the_sandbox_and_follows_a_change(self) -> None:
+    def test_to_config_reports_the_sandbox_and_follows_a_change(self) -> None:
         agent = make_stub_tool_agent()
-        assert agent.to_dict()["sandbox"]["builtin_level"] == "standard"
-        assert "toolbox" not in agent.to_dict()
+        assert agent.to_config()["components"]["Sandbox"]["builtin_level"] == "standard"
+        assert "toolbox" not in agent.to_config()
 
         agent.sandbox.builtin_level = "file"
 
-        assert agent.to_dict()["sandbox"]["builtin_level"] == "file"
+        assert agent.to_config()["components"]["Sandbox"]["builtin_level"] == "file"
 
     def test_a_change_reaches_only_its_own_sandbox_end_to_end(self) -> None:
         first, second = make_stub_tool_agent(), make_stub_tool_agent()
-        first.sandbox.allow(str, accept=["zfill"])
+        first.sandbox.set_member_access("str", accept=["zfill"])
         source = "r = 'ab'.zfill(5)"
 
         namespace, attempt = first.sandbox.run(source)

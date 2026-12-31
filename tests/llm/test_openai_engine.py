@@ -141,7 +141,7 @@ class TestOpenAIEngine:
         engine = _make_engine(monkeypatch, name="my_engine", description="mine")
 
         assert engine.name == "my_engine"
-        assert engine.to_dict()["description"] == "mine"
+        assert engine.to_config()["description"] == "mine"
 
     def test_client_with_client_kwargs_raises(
         self, monkeypatch: pytest.MonkeyPatch
@@ -352,7 +352,7 @@ class TestOpenAIEngine:
         assert text["format"]["schema"] == schema
         assert engine.runtime_parameters["text"] == {"verbosity": "low"}
 
-    def test_openai_to_dict_includes_non_secret_config(
+    def test_openai_to_config_includes_non_secret_config(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -362,7 +362,7 @@ class TestOpenAIEngine:
         engine = OpenAIEngine(model="gpt-4o-mini", api_key="secret")
         engine.update_runtime_parameters(temperature=0.33)
 
-        data = engine.to_dict()
+        data = engine.to_config()
 
         assert data["type"] == "OpenAIEngine"
         assert data["model"] == "gpt-4o-mini"
@@ -372,6 +372,8 @@ class TestOpenAIEngine:
                         "timeout_seconds", "temperature"):
             assert removed not in data
         assert "secret" not in str(data)
+        assert data["needs"] == ["client"]
+        assert "base_url" not in data
 
     def test_call_provider_async_with_async_client(
         self, monkeypatch: pytest.MonkeyPatch
@@ -554,36 +556,14 @@ class TestOpenAIExtractTokenUsage:
         assert result.cached_tokens is None
         assert result.cache_write_tokens is None
 
-    def test_usage_none_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_missing_usage_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = self._engine(monkeypatch)
-        response = SimpleNamespace(usage=None)
+        assert engine._extract_token_usage(SimpleNamespace(usage=None)) is None
 
-        with pytest.raises(ValueError, match="did not include usage"):
-            engine._extract_token_usage(response)
-
-    def test_usage_none_returns_zeros_when_not_required(
+    def test_partially_malformed_usage_still_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = self._engine(monkeypatch)
-        engine.require_usage = False
-
-        result = engine._extract_token_usage(SimpleNamespace(usage=None))
-
-        assert isinstance(result, OpenAITokenUsage)
-        assert (result.input_tokens, result.generated_tokens,
-                result.total_tokens, result.response_tokens) == (0, 0, 0, 0)
-
-    def test_require_usage_rejects_a_non_bool(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        engine = self._engine(monkeypatch)
-
-        with pytest.raises(TypeError, match="require_usage"):
-            engine.require_usage = "no"  # type: ignore[assignment]
-
-    def test_partially_malformed_usage_still_raises_when_not_required(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        engine = self._engine(monkeypatch)
-        engine.require_usage = False
         response = SimpleNamespace(usage=self._usage(
             output_tokens=2,
             output_tokens_details=SimpleNamespace(reasoning_tokens=5),
@@ -887,3 +867,27 @@ class TestOpenAIAttachments:
         img_parts = [p for p in user_block["content"] if p.get("type") == "input_image"]
 
         assert img_parts == [{"type": "input_image", "file_id": "file_img"}]
+
+
+class TestOpenAIRecipe:
+    def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(openai_module, "OpenAI", FakeOpenAIClient)
+        monkeypatch.setattr(openai_module, "AsyncOpenAI", FakeAsyncOpenAIClient)
+
+    def test_its_own_entry_plus_a_client_builds_an_equal_engine(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch(monkeypatch)
+        engine = OpenAIEngine("qwen", name="local", base_url="http://localhost:8000/v1", api_key="a")
+        engine.strict = False
+        engine.update_runtime_parameters(temperature=0.2)
+        data = engine.to_config()
+        skip = ("type", "needs", "runtime_parameters", "strict")
+
+        rebuilt = OpenAIEngine(
+            **{k: v for k, v in data.items() if k not in skip},
+            base_url="http://localhost:8000/v1",
+            api_key="b",
+        )
+        rebuilt.strict = data["strict"]
+        rebuilt.update_runtime_parameters(**data["runtime_parameters"])
+
+        assert rebuilt.to_config() == data

@@ -117,8 +117,8 @@ class TestPlanActConstruction:
         agent.replanning_limit = 4
         assert agent.replanning_limit == 4
 
-    def test_to_dict_carries_the_knobs(self) -> None:
-        d = make_planact_agent([], statements_limit=4, replanning_limit=3).to_dict()
+    def test_to_config_carries_the_knobs(self) -> None:
+        d = make_planact_agent([], statements_limit=4, replanning_limit=3).to_config()
         assert d["statements_limit"] == 4
         assert d["replanning_limit"] == 3
         for gone in ("fail_fast", "tool_calls_limit", "statement_concurrency_limit"):
@@ -879,7 +879,7 @@ class TestPlanActVetProfile:
         source = "z = 'ab'.zfill(5)"
 
         assert agent._vet(source, new_task(agent))[1] is not None
-        agent.sandbox.allow(str, accept=["zfill"])
+        agent.sandbox.set_member_access("str", accept=["zfill"])
 
         assert agent._vet(source, new_task(agent))[1] is None
         assert other._vet(source, new_task(other))[1] is not None
