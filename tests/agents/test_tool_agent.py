@@ -720,8 +720,9 @@ class TestSystemMessageRendering:
 
         data = agent.to_dict()
 
-        assert data["instructions"] == agent.instructions.to_dict()
-        assert data["instructions"]["template"] == "Always say hi."
+        written = data["components"][data["instructions"]["ref"]]
+        assert written == agent.instructions.to_dict()
+        assert written["template"] == "Always say hi."
         assert "system_prompts" not in data
         assert "You are a stub." not in str(data)
 
@@ -1220,11 +1221,6 @@ class TestToolAgentToDict:
         assert d["instructions"] is None and d["sandbox"] == {"ref": "Sandbox"}
         assert (d["regeneration_limit"], d["trace_tool_calls"]) == (2, False)
 
-    def test_instructions_are_a_ref(self) -> None:
-        d = make_stub_tool_agent(instructions="Be brief.").to_dict()
-
-        assert d["components"][d["instructions"]["ref"]]["template"] == "Be brief."
-
     def test_a_shared_sandbox_is_one_component(self) -> None:
         box = Sandbox([add])
         first, second = make_stub_tool_agent(sandbox=box), make_stub_tool_agent(sandbox=box)
@@ -1233,7 +1229,7 @@ class TestToolAgentToDict:
         d = first.to_dict()
 
         assert [k for k, v in d["components"].items() if v["type"] == "Sandbox"] == ["Sandbox"]
-        assert d["components"][second.name]["sandbox"] == d["sandbox"]
+        assert d["components"][d["components"]["Sandbox"]["tools"][1]["ref"]]["sandbox"] == d["sandbox"]
 
     def test_a_self_registered_agent_dumps_from_either_end(self) -> None:
         agent = make_stub_tool_agent()
