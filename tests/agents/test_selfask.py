@@ -633,13 +633,6 @@ class TestRecordAndResult:
 
         assert len(last_record(agent).llm_records) == 4
 
-    def test_the_record_serializes_the_thoughts_as_dicts(self) -> None:
-        agent = make_selfask_agent(three_rounds(), record_enabled=True)
-
-        agent.invoke({"prompt": "hi"})
-
-        assert last_record(agent).to_dict()["thoughts"][0] == {"question": "Open?", "answer": "a1"}
-
     def test_a_mapped_input_reaches_the_thinking_calls(self) -> None:
         def pre(prompt: str, codename: str = "") -> str:
             return prompt

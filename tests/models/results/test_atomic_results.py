@@ -100,18 +100,3 @@ class TestAtomicResultElapsedTime:
         result = make_result()
         with pytest.raises(FrozenInstanceError):
             result.result = "other"  # type: ignore[misc]
-
-
-class TestAtomicResultToDict:
-    def test_to_dict_keys(self) -> None:
-        d = make_result().to_dict()
-        assert set(d) == {"invoker_id", "started_at", "ended_at", "elapsed_time", "result"}
-
-    def test_to_dict_values(self) -> None:
-        result = make_result()
-        d = result.to_dict()
-        assert d["invoker_id"] == "Tool.name"
-        assert d["started_at"] == result.started_at.isoformat()
-        assert d["ended_at"] == result.ended_at.isoformat()
-        assert d["elapsed_time"] == 2.0
-        assert d["result"] == "payload"

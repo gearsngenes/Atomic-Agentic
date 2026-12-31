@@ -56,14 +56,14 @@ class TestMCPToolResult:
         with pytest.raises(TypeError, match=field):
             make_mcp(**{field: value})
 
-    def test_to_dict_keys(self) -> None:
-        data = make_mcp().to_dict()
+    def test_transport_fields(self) -> None:
+        result = make_mcp()
 
-        assert data["transport_mode"] == "stdio"
-        assert data["remote_name"] == "search"
-        assert data["location"] == "python"
-        assert "endpoint" not in data
-        assert "command" not in data
+        assert result.transport_mode == "stdio"
+        assert result.remote_name == "search"
+        assert result.location == "python"
+        assert not hasattr(result, "endpoint")
+        assert not hasattr(result, "command")
 
 
 class TestA2AToolResult:
@@ -97,12 +97,12 @@ class TestA2AToolResult:
         with pytest.raises(TypeError):
             make_a2a(persistent=False)
 
-    def test_to_dict_keys(self) -> None:
-        data = make_a2a(remote_name="add").to_dict()
+    def test_transport_fields(self) -> None:
+        result = make_a2a(remote_name="add")
 
-        assert data["transport_mode"] == "JSONRPC"
-        assert data["location"] == "http://example.test"
-        assert "persistent" not in data
-        assert data["remote_name"] == "add"
-        assert "base_url" not in data
-        assert "skill_id" not in data
+        assert result.transport_mode == "JSONRPC"
+        assert result.location == "http://example.test"
+        assert result.remote_name == "add"
+        assert not hasattr(result, "persistent")
+        assert not hasattr(result, "base_url")
+        assert not hasattr(result, "skill_id")

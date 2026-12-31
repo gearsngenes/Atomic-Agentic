@@ -280,7 +280,6 @@ class TestAct:
         assert [a.status for a in record.attempts] == ["failed", "done"]
         assert record.attempts[0].source == "price_of('muffin')"
         assert len(record.attempts[1].calls) == 1
-        record.to_dict()
 
     def test_without_tracing_there_is_no_report(self) -> None:
         agent = make("__result__ = price_of('tea')", trace_tool_calls=False)

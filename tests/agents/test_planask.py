@@ -494,13 +494,3 @@ class TestRecordAndResult:
         agent.invoke({"prompt": "hi"})
 
         assert len(last_record(agent).llm_records) == 3
-
-    def test_the_record_serializes_the_thoughts_as_dicts(self) -> None:
-        agent = make_planask_agent(list(RESPONSES), record_enabled=True)
-
-        agent.invoke({"prompt": "hi"})
-
-        assert last_record(agent).to_dict()["thoughts"] == [
-            {"question": "Q1?", "answer": "a1"},
-            {"question": "Q2?", "answer": "a2"},
-        ]

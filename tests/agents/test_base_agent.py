@@ -1170,14 +1170,13 @@ class TestSharedConversation:
 
 
 class TestAgentName:
-    def test_format_and_serialization(self) -> None:
+    def test_format(self) -> None:
         agent = make_agent(record_enabled=True)
         agent.invoke(_INPUTS)
 
         record = agent.get_conversation().records[0]
 
         assert record.agent_name == agent.full_name
-        assert record.to_dict()["agent_name"] == record.agent_name
 
     def test_distinct_names_get_distinct_ids(self) -> None:
         a = make_agent(record_enabled=True, name="agent_a")

@@ -33,15 +33,10 @@ def make_model_data(*, provider: str = "openai") -> LLMModelData:
 # ── TestTokenUsage ───────────────────────────────────────────────────────────
 
 class TestTokenUsage:
-    def test_valid_construction_and_to_dict(self) -> None:
+    def test_valid_construction(self) -> None:
         usage = make_token_usage(input_tokens=10, generated_tokens=5)
-        assert usage.to_dict() == {
-            "type": "TokenUsage",
-            "input_tokens": 10,
-            "generated_tokens": 5,
-            "total_tokens": 15,
-            "response_tokens": 5,
-        }
+
+        assert (usage.input_tokens, usage.generated_tokens, usage.total_tokens, usage.response_tokens) == (10, 5, 15, 5)
 
     def test_rejects_non_int_token_count(self) -> None:
         with pytest.raises(TypeError, match="input_tokens"):
@@ -104,10 +99,6 @@ class TestOpenAITokenUsage:
         assert usage.cached_tokens == 2
         assert usage.cache_write_tokens == 4
         assert usage.reasoning_tokens == 1
-        d = usage.to_dict()
-        assert d["cached_tokens"] == 2
-        assert d["cache_write_tokens"] == 4
-        assert d["reasoning_tokens"] == 1
 
     def test_optional_fields_default_to_none(self) -> None:
         usage = OpenAITokenUsage(
@@ -144,9 +135,10 @@ class TestOpenAITokenUsage:
 # ── TestLLMModelData ─────────────────────────────────────────────────────────
 
 class TestLLMModelData:
-    def test_valid_construction_and_to_dict(self) -> None:
+    def test_valid_construction(self) -> None:
         data = LLMModelData(provider="openai")
-        assert data.to_dict() == {"type": "LLMModelData", "provider": "openai"}
+
+        assert data.provider == "openai"
 
     def test_strips_whitespace(self) -> None:
         data = LLMModelData(provider="  openai  ")
@@ -169,11 +161,10 @@ class TestLLMModelData:
 # ── TestRemoteLLMModelData ───────────────────────────────────────────────────
 
 class TestRemoteLLMModelData:
-    def test_valid_construction_and_to_dict(self) -> None:
+    def test_valid_construction(self) -> None:
         data = RemoteLLMModelData(provider="openai", model_name="gpt-5")
-        d = data.to_dict()
-        assert d["provider"] == "openai"
-        assert d["model_name"] == "gpt-5"
+
+        assert (data.provider, data.model_name) == ("openai", "gpt-5")
 
     def test_rejects_empty_model_name(self) -> None:
         with pytest.raises(ValueError, match="model_name"):
@@ -183,11 +174,10 @@ class TestRemoteLLMModelData:
 # ── TestLlamaCppModelData ────────────────────────────────────────────────────
 
 class TestLlamaCppModelData:
-    def test_valid_construction_and_to_dict(self) -> None:
+    def test_valid_construction(self) -> None:
         data = LlamaCppModelData(provider="llama_cpp", model_path="/models/model.gguf")
-        d = data.to_dict()
-        assert d["provider"] == "llama_cpp"
-        assert d["model_path"] == "/models/model.gguf"
+
+        assert (data.provider, data.model_path) == ("llama_cpp", "/models/model.gguf")
 
     def test_rejects_empty_model_path(self) -> None:
         with pytest.raises(ValueError, match="model_path"):
@@ -210,12 +200,10 @@ class TestLLMResult:
         kwargs.update(overrides)
         return LLMResult(**kwargs)  # type: ignore[arg-type]
 
-    def test_valid_construction_and_to_dict(self) -> None:
+    def test_valid_construction(self) -> None:
         result = self._make()
-        d = result.to_dict()
-        assert d["result"] == "hello"
-        assert d["token_usage"] == result.token_usage.to_dict()
-        assert d["model_data"] == result.model_data.to_dict()
+
+        assert result.result == "hello"
 
     def test_rejects_unsupported_result_type(self) -> None:
         # int/float/bool/None are all valid JSON-decodable result types now
@@ -232,7 +220,6 @@ class TestLLMResult:
         result = self._make(token_usage=None)
 
         assert result.token_usage is None
-        assert result.to_dict()["token_usage"] is None
 
     def test_rejects_wrong_model_data_type(self) -> None:
         with pytest.raises(TypeError, match="model_data"):
@@ -241,7 +228,6 @@ class TestLLMResult:
     def test_accepts_dict_result(self) -> None:
         result = self._make(result={"a": 1})
         assert result.result == {"a": 1}
-        assert result.to_dict()["result"] == {"a": 1}
 
     def test_accepts_int_result(self) -> None:
         result = self._make(result=7)

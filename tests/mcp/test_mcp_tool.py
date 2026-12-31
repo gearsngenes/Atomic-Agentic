@@ -444,16 +444,16 @@ class TestMCPToolMakeResult:
 
         assert result.location == "python"
 
-    def test_to_dict_includes_transport_fields(self) -> None:
+    def test_result_carries_transport_fields(self) -> None:
         tool = make_tool()
 
-        data = tool.invoke({"query": "hello"}).to_dict()
+        result = tool.invoke({"query": "hello"})
 
-        assert data["transport_mode"] == "stdio"
-        assert data["remote_name"] == "search"
-        assert data["location"] == "python"
-        assert "endpoint" not in data
-        assert "command" not in data
+        assert result.transport_mode == "stdio"
+        assert result.remote_name == "search"
+        assert result.location == "python"
+        assert not hasattr(result, "endpoint")
+        assert not hasattr(result, "command")
 
     def test_async_invoke_also_returns_mcp_tool_result(self) -> None:
         hub = FakeMCPClientHub(
