@@ -317,8 +317,8 @@ container and context-manager methods, `__str__`, `__repr__`, `__hash__`, `__eq_
 `__delattr__`, `__del__`, `__init_subclass__`, the copy and pickle methods, or `__slots__`
 (none has a use inside a run, or each would run script code where no time limit applies).
 The framework itself can call `__str__`, `__repr__`, `__hash__`, `__eq__` and `__getitem__`
-on an instance that survives the run; that cannot happen under `keep_instances=False`, and
-under `keep_instances=True` the cost is yours. `super()` and `Base.__init__(self, ...)`
+on an instance that survives the run, outside any time limit. `keep_instances=False` makes
+that unlikely, not impossible (see below). `super()` and `Base.__init__(self, ...)`
 work for script bases and the builtin bases a script may subclass; `super()` reaches only
 names an ordinary read of that base would. A script cannot subclass an exception class at
 any level.
@@ -503,14 +503,14 @@ successful run, the script's data variables are written back to the names in the
 `context_map` (read-only ones excepted); a name outside it is scratch, even one the conversation holds. A class or function a script defines is never saved (context holds data only), and a variable that cannot be deep-copied is skipped with a logged warning, never shared. To give the model a
 class of your own, import it with `agent.sandbox.add_import`. See `examples/ToolAgent_Examples/03_CodeActAgent.py` (a story-builder script with loops, a rewrite after a failed script, a class of your own).
 
-`sandbox.keep_instances` decides whether an instance of a class the script wrote may leave its run:
+`sandbox.keep_instances` decides whether the exit check rejects instances of the script's classes. The check is a guard against accidents, not a containment guarantee:
 
 | Value | Meaning |
 | --- | --- |
-| `False` (default) | None may: a run that ends with one in any variable (`__result__` included), or in a list, tuple, set or dict inside one, or in the attributes of an imported class's instance, fails with a `ScriptContainmentError` and the model rewrites with plain data. The only value a statement sandbox (`is_codeact=False`) takes |
+| `False` (default) | A run that ends with one in a variable (`__result__` included), directly or in a place the check reads (below), fails with a `ScriptContainmentError` and the model rewrites with plain data. The only value a statement sandbox (`is_codeact=False`) takes |
 | `True` | Saved like any data. The class is not trusted later: a later script that uses the instance's attributes is refused |
 
-The check looks only through containers, a bound method's receiver, a builtin exception's arguments and an imported instance's own `__dict__`; it does not read `__slots__`, properties, a reference a tool keeps elsewhere. A saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Either way, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
+The check looks only through lists, tuples, sets and dicts, a bound method's receiver, a builtin exception's arguments and an imported instance's own `__dict__`. **Instances held any other way get out**, for example in an iterator or generator, a `dict.values()` view, a closure, a `slice`, a `property`, a `deque` or `__slots__`. Script functions and classes are not checked at all, and a returned one can call the run's tools later, untraced and with no time limit. A saved instance keeps the whole namespace of its run alive, and the tool calls its methods make later are not traced. Either way, an exception a script raises has any script-class instance in its arguments replaced by a placeholder (`<instance of Name>`) before it is shown or logged.
 
 **Tool arguments are untrusted.** An instance of a script's class (or a `str` subclass) passes a tool's `str` annotation; a tool that needs a real `str` should check `type(x) is str`.
 

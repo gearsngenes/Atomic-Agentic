@@ -14,9 +14,10 @@ and the settings are then shared). It holds:
 - ``builtin_level`` (``"none"``, ``"standard"``, ``"file"``) and ``member_level``
   (``"none"``, ``"read_only"``, ``"read_mutate"``: the methods a script may call on
   builtin types), each a validated property;
-- ``keep_instances``: whether an instance of a class a script wrote may leave its run.
-  ``False`` (the default, the only value a statement sandbox takes) fails a run that ends
-  holding one;
+- ``keep_instances``: whether the exit check rejects instances of a script's classes.
+  ``False`` (the default, the only value a statement sandbox takes) fails a run whose check
+  finds one; the check reads only some holders (``find_script_instances``), so it is not a
+  containment guarantee;
 - ``set_member_access(name, accept=... | reject=...)``: what a script may use on values of
   an imported class or a builtin type (``TypeAccess``). A builtin type takes an accept list
   only, which adds names to what the level permits. An imported class with no declaration is
@@ -295,7 +296,7 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
 
     @property
     def keep_instances(self) -> bool:
-        """Whether an instance of a class a script wrote may leave its run."""
+        """Whether the exit check lets instances of a script's classes through (the check is partial)."""
         return self._keep_instances
 
     @keep_instances.setter

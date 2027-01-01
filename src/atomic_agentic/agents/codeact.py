@@ -324,8 +324,8 @@ class CodeActAgent(ToolAgent):
         that cannot be copied is not saved: a warning names it and nothing is
         shared. A class or function (a script's own included) is not data and is left out. The
         ``timeout`` covers running the script only: this copy has no deadline,
-        so a script class's own ``__getattr__``, ``__new__`` or ``__hash__``
-        can run during it (a documented limit)."""
+        so the ``__new__`` or ``__hash__`` of a script class whose instance got
+        past the exit check can run during it (a documented limit)."""
         bound = {
             name: value
             for name, value in namespace.items()
