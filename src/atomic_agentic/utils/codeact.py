@@ -42,7 +42,9 @@ from ..constants.prompts import (
     CODEACT_TRACEBACK,
     SANDBOX_REFUSAL,
 )
-from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES, UNSAFE_BUILTIN_MEMBERS
+from ..constants.sandbox import (
+    CLASS_DUNDERS, CODE_NODES, NEVER_ALLOWED_BUILTINS, UNSAFE_BUILTIN_MEMBERS, VETTED_MODULES,
+)
 from ..models.agents.sandbox import ImportClause, TypeAccess
 from .core import _SCALAR_TYPES
 
@@ -456,16 +458,29 @@ def _granted(module: ModuleType, values: dict[str, object]) -> dict[str, object]
     }
 
 
-def resolve_import(clause: ImportClause) -> ImportClause:
+def banned_builtin(value: object, builtin_level: str) -> str | None:
+    """
+    The builtin's name when ``value`` is, by identity, one an import may not bring in: a
+    ``NEVER_ALLOWED_BUILTINS`` member, or ``open`` below ``builtin_level="file"``.
+    """
+    refused = NEVER_ALLOWED_BUILTINS if builtin_level == "file" else NEVER_ALLOWED_BUILTINS | {"open"}
+    return next((name for name in refused if value is getattr(builtins, name)), None)
+
+
+def resolve_import(
+    clause: ImportClause, import_level: str = "strict", builtin_level: str = "standard",
+) -> ImportClause:
     """
     The clause with its ``values`` filled; imports on the host now.
 
     1. ``importlib.import_module(clause.module)`` (an ``ImportError`` propagates).
-    2. Module form: ``values`` is the bucket: for each name in ``dir(module)`` not starting with
+    2. Module form: under ``import_level="strict"`` the module declares ``__all__`` or is in
+       ``VETTED_MODULES`` (else ``ValueError``); ``banned_builtin`` values are left out. ``values`` is the bucket: for each name in ``dir(module)`` not starting with
        ``_`` (a ``getattr`` that raises is skipped), keep the object when ``_importable_kind``
        is ``"class"`` (not one whose ``__module__`` is ``builtins``), ``"callable"`` or
        ``"constant"``; modules and everything else are left out. ``_granted`` then keeps
        what ``__all__`` lists, or without one what the module did not import from outside.
+       A ``banned_builtin`` named in a from-form is a ``ValueError``.
     3. From-form: for each ``(target, alias)``: ``getattr(module, target)``, else the submodule
        ``module.target`` (neither: ``ValueError``). A module, or an object whose kind is
        ``None``, is a ``ValueError`` naming it and the fix. ``values`` maps ``alias or target``
@@ -475,6 +490,11 @@ def resolve_import(clause: ImportClause) -> ImportClause:
     module = importlib.import_module(clause.module)
     values: dict[str, object] = {}
     if not clause.names:  # module form: the bucket
+        if import_level == "strict" and getattr(module, "__all__", None) is None and module.__name__ not in VETTED_MODULES:
+            raise ValueError(
+                f"{clause.module!r} declares no __all__; write 'from {clause.module} import <name>', "
+                "add __all__ to it, or use Sandbox(import_level='open')."
+            )
         for name in dir(module):
             if name.startswith("_"):
                 continue
@@ -485,7 +505,10 @@ def resolve_import(clause: ImportClause) -> ImportClause:
             kind = _importable_kind(obj)
             if kind in ("callable", "constant") or (kind == "class" and obj.__module__ != "builtins"):
                 values[name] = obj
-        return clause.with_values(_granted(module, values))
+        return clause.with_values({
+            name: value for name, value in _granted(module, values).items()
+            if banned_builtin(value, builtin_level) is None
+        })
 
     for target, alias in clause.names:
         bound = alias or target
@@ -506,6 +529,10 @@ def resolve_import(clause: ImportClause) -> ImportClause:
                 f"{target!r} from {clause.module!r} cannot be imported: only functions, classes and "
                 "str/bytes/int/float/bool/complex/None constants can be imported."
             )
+        banned = banned_builtin(obj, builtin_level)
+        if banned is not None:
+            need = " below builtin_level='file'" if banned == "open" else ""
+            raise ValueError(f"{target!r} from {clause.module!r} is the builtin {banned!r}, which cannot be imported{need}.")
         values[bound] = obj
     return clause.with_values(values)
 

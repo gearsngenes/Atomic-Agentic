@@ -97,6 +97,9 @@ def _levels(table: dict[type, MemberPair]) -> dict[str, MemberTable]:
 
 BUILTIN_LEVELS: tuple[str, ...] = ("none", "standard", "file")
 MEMBER_LEVELS: tuple[str, ...] = ("none", "read_only", "read_mutate")
+IMPORT_LEVELS: tuple[str, ...] = ("strict", "open")
+VETTED_MODULES: frozenset[str] = frozenset({"math", "cmath", "itertools", "time"})
+"""Modules with no ``__all__`` that ``import_level="strict"`` still takes whole."""
 
 NEVER_ALLOWED_BUILTINS: frozenset[str] = frozenset({
     "eval", "exec", "getattr", "setattr", "delattr", "vars", "globals", "locals", "__import__",
@@ -269,6 +272,8 @@ __all__ = [
     "BUILTIN_TYPE_MEMBERS",
     "BUILTIN_LEVELS",
     "MEMBER_LEVELS",
+    "IMPORT_LEVELS",
+    "VETTED_MODULES",
     "UNSAFE_BUILTIN_MEMBERS",
     "NEVER_ALLOWED_BUILTINS",
     "STATEMENT_BUILTINS",

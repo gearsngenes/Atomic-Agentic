@@ -535,8 +535,8 @@ def write_package(tmp_path, monkeypatch):
         del sys.modules[module]
 
 
-def _bucket(module: str) -> set[str]:
-    return set(resolve_import(ImportClause(module)).values)
+def _bucket(module: str, import_level: str = "open", builtin_level: str = "standard") -> set[str]:
+    return set(resolve_import(ImportClause(module), import_level, builtin_level).values)
 
 
 class TestWhatAModuleImportGrants:
@@ -589,12 +589,39 @@ class TestWhatAModuleImportGrants:
 
     def test_a_script_cannot_reach_what_was_left_out(self, write_package) -> None:
         write_package("aa_boxed", {"__init__.py": "from os import getenv\n\ndef own():\n    return 1\n"})
-        box = Sandbox(is_codeact=True)
+        box = Sandbox(is_codeact=True, import_level="open")
         box.add_import("import aa_boxed")
 
         assert box.vet("x = aa_boxed.own()") == []
         problems = box.vet('x = aa_boxed.getenv("A")')
         assert problems or box.run('x = aa_boxed.getenv("A")', {})[1].error is not None
+
+
+class TestImportLevels:
+    @pytest.mark.parametrize("module", ["gc", "_io", "builtins", "sys", "marshal", "uuid"])
+    def test_strict_refuses_a_module_without_all(self, module: str) -> None:
+        with pytest.raises(ValueError, match="declares no __all__"):
+            resolve_import(ImportClause(module, module_alias="m"))
+
+    def test_strict_grants_a_listed_module_and_a_vetted_one(self) -> None:
+        assert "sqrt" in _bucket("math", "strict") and "chain" in _bucket("itertools", "strict")
+        assert "dumps" in _bucket("json", "strict")
+
+    @pytest.mark.parametrize("name", ["eval", "exec", "getattr", "vars", "globals"])
+    def test_a_banned_builtin_cannot_be_imported_under_another_name(self, name: str) -> None:
+        with pytest.raises(ValueError, match=name):
+            resolve_import(ImportClause("builtins", names=((name, "alias"),)))
+
+    def test_a_module_bucket_drops_banned_builtins(self) -> None:
+        bucket = _bucket("builtins")
+
+        assert "len" in bucket and not bucket & {"eval", "exec", "getattr", "open"}
+
+    def test_open_comes_in_only_at_the_file_level(self) -> None:
+        assert "open" not in _bucket("io", "strict") and "open" in _bucket("io", "strict", "file")
+        with pytest.raises(ValueError, match="builtin_level='file'"):
+            resolve_import(ImportClause("io", names=(("open", "o"),)))
+        assert resolve_import(ImportClause("io", names=(("open", "o"),)), builtin_level="file").values["o"] is io.open
 
 
 class TestRegisteredImport:

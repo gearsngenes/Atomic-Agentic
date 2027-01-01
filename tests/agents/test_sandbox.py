@@ -404,6 +404,33 @@ def _ok(box: Sandbox, script: str, context: dict) -> bool:
     return box.run(script, context)[1].error is None
 
 
+class TestImportLevel:
+    def test_it_is_strict_by_default_and_only_two_values_pass(self) -> None:
+        assert Sandbox().import_level == "strict"
+        with pytest.raises(ValueError, match="import_level"):
+            Sandbox(import_level="all")
+        with pytest.raises(ValueError, match="declares no __all__"):
+            Sandbox().add_import("import uuid")
+
+    def test_it_is_part_of_the_config(self) -> None:
+        box = Sandbox(import_level="open")
+        box.add_import("import uuid")
+
+        assert box.to_config()["import_level"] == "open"
+
+    def test_lowering_the_builtin_level_takes_open_away(self) -> None:
+        box = Sandbox(is_codeact=True, builtin_level="file")
+        box.add_import("import io")
+        box.add_import("from io import open as opener")
+        assert _ok(box, "x = (io.open, opener)", {})
+
+        box.builtin_level = "standard"
+
+        assert not _ok(box, "x = io.open", {})
+        assert not _ok(box, "x = opener", {})
+        assert "opener" not in box.render()
+
+
 class TestMemberAccess:
     def test_an_accept_list_adds_names_for_a_type(self) -> None:
         box = Sandbox()
@@ -758,7 +785,7 @@ class TestToDictAndSharing:
         d = box.to_config()
 
         assert list(d) == [
-            "type", "is_codeact", "builtin_level", "member_level", "keep_instances",
+            "type", "is_codeact", "builtin_level", "member_level", "import_level", "keep_instances",
             "tools", "member_access", "imports", "components",
         ]
         assert d["type"] == "Sandbox" and d["tools"] == [{"ref": "add"}] and d["components"]["add"]["name"] == "add"

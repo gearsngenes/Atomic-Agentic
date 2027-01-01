@@ -30,9 +30,9 @@ from ..constants.prompts import (
 )
 from ..constants.sandbox import FILE_TYPES
 from ..models.agents.context import ContextVariable
-from ..models.agents.sandbox import TypeAccess
+from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.thoughts import QAThought
-from .codeact import member_allowed, type_attribute_names
+from .codeact import banned_builtin, member_allowed, type_attribute_names
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
@@ -284,7 +284,18 @@ def _names_text(owner: type | None, names: Iterable[str]) -> str:
 
 def _render_imports(sandbox: Sandbox) -> str:
     """The registered import statements, sorted, one per clause (``clause.statement``)."""
-    return "\n".join(sorted(clause.statement for clause in sandbox.imports))
+    statements: list[str] = []
+    for clause in sandbox.imports:
+        if clause.names:  # only the names the current builtin_level still binds
+            names = tuple(
+                (target, alias) for target, alias in clause.names
+                if banned_builtin(clause.values[alias or target], sandbox.builtin_level) is None
+            )
+            if not names:
+                continue
+            clause = ImportClause(clause.module, names)
+        statements.append(clause.statement)
+    return "\n".join(sorted(statements))
 
 
 def render_sandbox(

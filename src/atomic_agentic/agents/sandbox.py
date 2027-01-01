@@ -63,6 +63,7 @@ from ..constants.sandbox import (
     CODE_BUILTINS,
     CODE_FILE_ATTRS,
     FILE_ATTRS,
+    IMPORT_LEVELS,
     MEMBER_LEVELS,
     STATEMENT_ATTRS,
     STATEMENT_BUILTINS,
@@ -124,10 +125,11 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
         builtin_level: str = "standard",
         member_level: str = "read_mutate",
         keep_instances: bool = False,
+        import_level: str = "strict",
     ) -> None:
         """
         1. ``is_codeact`` must be a ``bool``.
-        2. Validate the two levels and ``keep_instances``; a statement sandbox (``is_codeact=False``)
+        2. Validate the three levels and ``keep_instances``; a statement sandbox (``is_codeact=False``)
            takes ``keep_instances=False`` only (``ValueError``).
         3. Start with no tools and no declarations, compute the derived tables.
         4. Seed ``tools`` under the ``"raise"`` policy.
@@ -137,6 +139,7 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
         self._is_codeact = is_codeact
         self._builtin_level = _check_level(builtin_level, BUILTIN_LEVELS, "builtin_level")
         self._member_level = _check_level(member_level, MEMBER_LEVELS, "member_level")
+        self._import_level = _check_level(import_level, IMPORT_LEVELS, "import_level")
         self._keep_instances = False
         self.keep_instances = keep_instances
         self._tools: dict[str, AtomicInvokable] = {}
@@ -281,6 +284,14 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
     def member_level(self, value: str) -> None:
         self._member_level = _check_level(value, MEMBER_LEVELS, "member_level")
         self._refresh()
+
+    @property
+    def import_level(self) -> str:
+        """
+        What ``import x`` takes: ``"strict"``, a module with ``__all__`` or a vetted one;
+        ``"open"``, any module (see ``resolve_import``). Fixed at construction.
+        """
+        return self._import_level
 
     @property
     def keep_instances(self) -> bool:
@@ -490,7 +501,7 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
             if clause.names:
                 clause = ImportClause(clause.module, tuple(pair for pair in clause.names if (pair[1] or pair[0]) in kept))
             try:
-                accepted.append(resolve_import(clause))
+                accepted.append(resolve_import(clause, self._import_level, self._builtin_level))
             except ValueError as problem:
                 raise ValueError(f"Sandbox.add_import: {problem}") from None
         if accepted:
@@ -799,6 +810,7 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
             "is_codeact": self._is_codeact,
             "builtin_level": self._builtin_level,
             "member_level": self._member_level,
+            "import_level": self._import_level,
             "keep_instances": self._keep_instances,
             "tools": [ref(tool) for tool in self._tools.values()],
             "member_access": [

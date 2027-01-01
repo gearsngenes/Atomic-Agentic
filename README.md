@@ -333,10 +333,16 @@ imported). One clause is one import statement, whichever form it takes:
   `a`) binds a facade over the module's bucket: its public functions, classes and
   constants (str, bytes, int, float, bool, complex and `None` values). A name outside the
   bucket, a submodule, another module the module imported and every name starting with an
-  underscore are not reachable, so `random._os` is refused. A module that declares
-  `__all__` gives only the names listed there. Without one, what it imported from outside
-  its own package is left out (a helper's `from os import getenv` is not handed on); register
-  such a name with the `from` form.
+  underscore are not reachable, so `random._os` is refused. Which modules this form takes
+  is set by `Sandbox(import_level=...)`, fixed at construction. `"strict"` (the default)
+  takes a module that declares `__all__`, and gives the names listed there, or one of
+  `math`, `cmath`, `itertools` and `time`; anything else raises, so use the `from` form.
+  `"open"` takes any module: without `__all__`, what it imported from outside its own
+  package is left out, and a module with no source (a compiled one) is given whole, which
+  can hand a script far more than its name suggests. `__all__` is not a safety list: `os`
+  and `io` declare one. At either level and in either form, `eval`, `exec`, `getattr` and
+  the other never-allowed builtins cannot be imported under any name, and `open` only at
+  `builtin_level="file"`.
 - `from datetime import date as d, timedelta` binds exactly the names it lists. Each must
   be a function, a class or one of those constants; a module (`from os import path`: write
   `import os.path as path`) or any other object (`from sys import path`) raises when you

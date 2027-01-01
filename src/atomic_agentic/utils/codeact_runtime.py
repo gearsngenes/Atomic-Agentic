@@ -29,7 +29,7 @@ from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.script_models import Step
-from .codeact import _FILENAME, builtin_defined, member_allowed
+from .codeact import _FILENAME, banned_builtin, builtin_defined, member_allowed
 from .core import _SCALAR_TYPES, run_coro_sync
 
 if TYPE_CHECKING:
@@ -113,15 +113,16 @@ _facade_members = ImportedModule.__dict__["_members"].__get__
 _facade_name = ImportedModule.__dict__["_name"].__get__
 
 
-def bind_import(clause: ImportClause) -> dict[str, object]:
+def bind_import(clause: ImportClause, builtin_level: str = "standard") -> dict[str, object]:
     """
     What the clause puts in the namespace. Module form: ``{module_alias: ImportedModule(...)}``
     over ``clause.values``. From-form: ``dict(clause.values)`` (bound name -> object). Nothing
     is wrapped or traced.
     """
+    values = {name: value for name, value in clause.values.items() if banned_builtin(value, builtin_level) is None}
     if clause.names:
-        return dict(clause.values)
-    return {clause.module_alias: ImportedModule(clause.module, clause.values)}
+        return values
+    return {clause.module_alias: ImportedModule(clause.module, values)}
 
 
 def _make_gates(
@@ -420,7 +421,7 @@ def build_namespace(
         # an invokable is already callable; wrap it only to trace it
         namespace[name] = tool if calls is None else _traced_tool_function(name, tool, calls)
     for clause in sandbox.imports:  # a registered import is not traced either
-        namespace.update(bind_import(clause))
+        namespace.update(bind_import(clause, sandbox.builtin_level))
     return namespace
 
 

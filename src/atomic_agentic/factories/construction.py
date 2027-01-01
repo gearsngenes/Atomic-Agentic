@@ -335,6 +335,7 @@ def _make_sandbox(cls: type, entry: Mapping[str, Any], get: Get, supplied: dict[
     sandbox = cls(
         is_codeact=entry["is_codeact"], builtin_level=entry["builtin_level"],
         member_level=entry["member_level"], keep_instances=entry["keep_instances"],
+        import_level=entry["import_level"],
     )
     if entry["imports"]:
         sandbox.add_import(entry["imports"])
@@ -412,7 +413,7 @@ _KINDS: dict[str, _Kind] = {kind.cls.__name__: kind for kind in (
     ),
     _Kind(
         Sandbox,
-        frozenset(("is_codeact", "builtin_level", "member_level", "keep_instances", "tools",
+        frozenset(("is_codeact", "builtin_level", "member_level", "import_level", "keep_instances", "tools",
                    "imports", "member_access")),
         _make_sandbox, late_refs=lambda e: list(e["tools"]), link=_link_sandbox,
     ),
