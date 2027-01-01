@@ -395,6 +395,67 @@ def _importable_kind(obj: object) -> str | None:
     return "constant" if type(obj) in _SCALAR_TYPES else None
 
 
+def outside_imports(module: ModuleType) -> tuple[frozenset[str], frozenset[str], bool] | None:
+    """
+    What ``module``'s source says it brought in from outside its own package:
+    ``(outside, defined, star)``; ``None`` without readable source.
+
+    A ``from`` import is its own when relative, or when it names the module's top-level
+    package or that package's ``_`` accelerator. Top-level statements and the blocks of
+    ``if``/``try``/``with``/loops are read, never a function or class body. ``outside``
+    leaves out the ``def``/``class`` names (``defined``); ``star``: an outside ``*``.
+    """
+    try:
+        tree = ast.parse(inspect.getsource(module))
+    except (OSError, TypeError):
+        return None
+    top = module.__name__.partition(".")[0]
+    outside: set[str] = set()
+    defined: set[str] = set()
+    star = False
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.ImportFrom):
+            if node.level or (node.module or "").partition(".")[0] in (top, f"_{top}"):
+                continue
+            star = star or any(alias.name == "*" for alias in node.names)
+            outside.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+        else:  # a compound statement: its blocks, handlers and cases
+            pending.extend(
+                child for child in ast.iter_child_nodes(node)
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+            )
+    return frozenset(outside - defined), frozenset(defined), star
+
+
+def _granted(module: ModuleType, values: dict[str, object]) -> dict[str, object]:
+    """
+    The part of a module import's bucket a script gets: the names in ``__all__`` when the
+    module declares it; else everything but what ``outside_imports`` says came from
+    outside (under an outside ``*``, also a callable from elsewhere the module does not
+    define). Without readable source, everything.
+    """
+    declared = getattr(module, "__all__", None)
+    if declared is not None:
+        return {name: value for name, value in values.items() if name in declared}
+    found = outside_imports(module)
+    if found is None:
+        return values
+    outside, defined, star = found
+    top = module.__name__.partition(".")[0]
+
+    def own(value: object) -> bool:
+        return (getattr(value, "__module__", None) or "").partition(".")[0] in (top, f"_{top}")
+
+    return {
+        name: value for name, value in values.items()
+        if name not in outside and not (star and name not in defined and callable(value) and not own(value))
+    }
+
+
 def resolve_import(clause: ImportClause) -> ImportClause:
     """
     The clause with its ``values`` filled; imports on the host now.
@@ -403,7 +464,8 @@ def resolve_import(clause: ImportClause) -> ImportClause:
     2. Module form: ``values`` is the bucket: for each name in ``dir(module)`` not starting with
        ``_`` (a ``getattr`` that raises is skipped), keep the object when ``_importable_kind``
        is ``"class"`` (not one whose ``__module__`` is ``builtins``), ``"callable"`` or
-       ``"constant"``; modules and everything else are left out.
+       ``"constant"``; modules and everything else are left out. ``_granted`` then keeps
+       what ``__all__`` lists, or without one what the module did not import from outside.
     3. From-form: for each ``(target, alias)``: ``getattr(module, target)``, else the submodule
        ``module.target`` (neither: ``ValueError``). A module, or an object whose kind is
        ``None``, is a ``ValueError`` naming it and the fix. ``values`` maps ``alias or target``
@@ -423,7 +485,7 @@ def resolve_import(clause: ImportClause) -> ImportClause:
             kind = _importable_kind(obj)
             if kind in ("callable", "constant") or (kind == "class" and obj.__module__ != "builtins"):
                 values[name] = obj
-        return clause.with_values(values)
+        return clause.with_values(_granted(module, values))
 
     for target, alias in clause.names:
         bound = alias or target

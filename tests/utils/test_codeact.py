@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import io
 import math
+import sys
 
 import pytest
 
@@ -514,6 +515,86 @@ class TestImportResolution:
     def test_a_missing_module_raises_import_error(self) -> None:
         with pytest.raises(ImportError):
             resolve_import(ImportClause("no_such_module_anywhere"))
+
+
+@pytest.fixture
+def write_package(tmp_path, monkeypatch):
+    """``write_package(name, {file: source})``: a throwaway package on the path, dropped afterwards."""
+    written: list[str] = []
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def write(name: str, files: dict[str, str]) -> None:
+        root = tmp_path / name
+        root.mkdir()
+        for file, source in {"__init__.py": "", **files}.items():
+            (root / file).write_text(source, encoding="utf-8")
+        written.append(name)
+
+    yield write
+    for module in [m for m in sys.modules if m.split(".")[0] in written]:
+        del sys.modules[module]
+
+
+def _bucket(module: str) -> set[str]:
+    return set(resolve_import(ImportClause(module)).values)
+
+
+class TestWhatAModuleImportGrants:
+    def test_names_imported_from_outside_are_left_out(self, write_package) -> None:
+        write_package("aa_tools", {"__init__.py": (
+            "from os import getenv, system\nfrom os import sep as divider\n"
+            "LIMIT = 3\n\ndef lookup():\n    return 1\n\nclass Row:\n    pass\n"
+        )})
+
+        assert _bucket("aa_tools") == {"LIMIT", "lookup", "Row"}
+
+    def test_a_packages_imports_from_itself_stay(self, write_package) -> None:
+        write_package("aa_shop", {
+            "__init__.py": "from .orders import Order\nfrom aa_shop.orders import total\n",
+            "orders.py": "class Order:\n    pass\n\ndef total():\n    return 5\n",
+        })
+
+        assert _bucket("aa_shop") == {"Order", "total"}
+
+    def test_all_decides_when_declared(self, write_package) -> None:
+        write_package("aa_listed", {"__init__.py": (
+            "from os import getenv, system\n__all__ = ['lookup', 'getenv']\n\n"
+            "def lookup():\n    return 1\n\ndef hidden():\n    return 2\n"
+        )})
+
+        assert _bucket("aa_listed") == {"lookup", "getenv"}
+
+    def test_a_guarded_import_counts_and_a_redefined_name_is_the_modules(self, write_package) -> None:
+        write_package("aa_guarded", {"__init__.py": (
+            "try:\n    from os import getenv\nexcept ImportError:\n    getenv = None\n"
+            "from os import getcwd\n\ndef getcwd():\n    return '.'\n"
+        )})
+
+        assert _bucket("aa_guarded") == {"getcwd"}
+
+    def test_a_star_import_brings_no_outside_callables(self, write_package) -> None:
+        write_package("aa_star", {"__init__.py": "from os.path import *\n\ndef own():\n    return 1\n"})
+        bucket = _bucket("aa_star")
+
+        assert "own" in bucket and not bucket & {"join", "exists", "abspath"}
+
+    def test_a_module_without_source_is_unchanged(self) -> None:
+        assert _bucket("math") == {name for name in dir(math) if not name.startswith("_")}
+
+    def test_the_from_form_still_grants_an_outside_name(self, write_package) -> None:
+        write_package("aa_again", {"__init__.py": "from os import getenv\n"})
+        clause = ImportClause("aa_again", names=("getenv",))
+
+        assert set(resolve_import(clause).values) == {"getenv"}
+
+    def test_a_script_cannot_reach_what_was_left_out(self, write_package) -> None:
+        write_package("aa_boxed", {"__init__.py": "from os import getenv\n\ndef own():\n    return 1\n"})
+        box = Sandbox(is_codeact=True)
+        box.add_import("import aa_boxed")
+
+        assert box.vet("x = aa_boxed.own()") == []
+        problems = box.vet('x = aa_boxed.getenv("A")')
+        assert problems or box.run('x = aa_boxed.getenv("A")', {})[1].error is not None
 
 
 class TestRegisteredImport:

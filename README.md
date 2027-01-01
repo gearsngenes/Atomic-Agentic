@@ -333,7 +333,10 @@ imported). One clause is one import statement, whichever form it takes:
   `a`) binds a facade over the module's bucket: its public functions, classes and
   constants (str, bytes, int, float, bool, complex and `None` values). A name outside the
   bucket, a submodule, another module the module imported and every name starting with an
-  underscore are not reachable, so `random._os` is refused.
+  underscore are not reachable, so `random._os` is refused. A module that declares
+  `__all__` gives only the names listed there. Without one, what it imported from outside
+  its own package is left out (a helper's `from os import getenv` is not handed on); register
+  such a name with the `from` form.
 - `from datetime import date as d, timedelta` binds exactly the names it lists. Each must
   be a function, a class or one of those constants; a module (`from os import path`: write
   `import os.path as path`) or any other object (`from sys import path`) raises when you

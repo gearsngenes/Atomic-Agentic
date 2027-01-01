@@ -441,7 +441,8 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
         1. ``imports`` is an import-statement string, an ``ImportClause`` or an iterable of
            either (``TypeError``).
         2. A string holds only ``import`` / ``from ... import`` statements. ``ast.Import`` gives
-           one module clause per alias; ``ast.ImportFrom`` gives one from-clause for the whole
+           one module clause per alias (it grants what ``__all__`` lists, or without one
+           what the module did not import from outside its package); ``ast.ImportFrom`` gives one from-clause for the whole
            statement. A relative import or ``*`` is a ``ValueError``.
         3. ``resolved = resolve_import(clause)`` per clause (``ImportError`` propagates; its
            ``ValueError`` is prefixed ``Sandbox.add_import:``).
