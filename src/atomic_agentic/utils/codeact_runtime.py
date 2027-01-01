@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Container, Iterator, Mapping
-from types import CodeType, GenericAlias, MethodType
+from types import ClassMethodDescriptorType, CodeType, GenericAlias, MethodType
 from typing import TYPE_CHECKING, Any
 
 from ..constants.agents import ATTR_ALIAS, DUNDER_ATTRIBUTE_PATTERN
@@ -29,7 +29,7 @@ from ..constants.sandbox import CLASS_DUNDERS
 from ..exceptions import ScriptTimeoutError
 from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.script_models import Step
-from .codeact import _FILENAME
+from .codeact import _FILENAME, builtin_defined, member_allowed
 from .core import _SCALAR_TYPES, run_coro_sync
 
 if TYPE_CHECKING:
@@ -132,7 +132,9 @@ def _make_gates(
     They share its script-class registry ``script`` (the classes built this run); an object of one
     is "own".
     """
-    table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
+    levels = {cls: rule for cls, rule in sandbox.attr_rules.items() if not isinstance(rule, TypeAccess)}
+    access = {cls: rule for cls, rule in sandbox.attr_rules.items() if isinstance(rule, TypeAccess)}
+    table = {id(cls): names for cls, names in levels.items()}
     # type and super may be called but never subclassed: a super subclass is the script's own
     # object to the gate and reads another class's attributes
     base_types = [
@@ -149,40 +151,25 @@ def _make_gates(
     def is_own(cls: type) -> bool:
         return is_script(cls)
 
-    def declaration(cls: type) -> type | None:
-        """The first class along ``cls``'s MRO declared with ``set_member_access``, else ``None``."""
-        return next((c for c in _mro(cls) if isinstance(table.get(id(c)), TypeAccess)), None)
-
-    def listing(cls: type, name: str) -> tuple[type | None, bool]:
-        """The first class along ``cls``'s MRO whose entry lists ``name`` (else ``None``), and
-        whether any class along it has an entry. Every level-table entry counts; of the
-        declarations only the nearest does."""
-        nearest = declaration(cls)
-        chain = [
-            c for c in _mro(cls)
-            if id(c) in table and (c is nearest or not isinstance(table[id(c)], TypeAccess))
-        ]
-        return next((c for c in chain if name in table[id(c)]), None), bool(chain)
+    def listed(cls: type, name: str) -> type | None:
+        """The first class along ``cls``'s MRO whose level entry holds ``name``, else ``None``."""
+        return next((c for c in _mro(cls) if name in table.get(id(c), ())), None)
 
     def is_trusted(cls: type) -> bool:
         """Whether some class along ``cls``'s MRO is one an import vouches for."""
         return any(id(c) in trusted for c in _mro(cls))
 
     def declared(cls: type) -> bool:
-        """Whether a declaration applies to ``cls``."""
-        return declaration(cls) is not None
+        """Whether a declaration on a host class applies to ``cls``."""
+        return any(owner is c for c in _mro(cls) for owner in access)
 
-    def imported(obj: Any, name: str, is_class: bool) -> Any:
+    def bind(obj: Any, name: str, is_class: bool) -> Any:
         """
-        The read of ``name`` on a trusted class or an instance of one, no entry listing it: the
-        value Python binds, taken from the first class along the MRO that has ``name`` in ``vars``
-        (a class reads nothing else; an instance may hold it itself). A name a builtin base defines
-        (``str.format`` on a ``str`` subclass) is never read here: the level tables decide those.
+        The value Python binds for ``name``, from the first class along the MRO that has it in
+        ``vars`` (a class reads nothing else; an instance may hold it itself).
         """
         for cls in _mro(obj if is_class else type(obj)):
             if name in vars(cls):
-                if cls.__module__ == "builtins":
-                    _refuse(f"attribute {name!r} on {_class_name(obj if is_class else type(obj))!r}")
                 raw = vars(cls)[name]
                 if hasattr(type(raw), "__get__"):
                     return raw.__get__(None if is_class else obj, obj if is_class else type(obj))
@@ -190,6 +177,34 @@ def _make_gates(
         if is_class:
             _refuse(f"attribute {name!r} on {_class_name(obj)!r}")
         return getattr(obj, name)
+
+    def unbound(cls: type, name: str, value: Any) -> Any:
+        """
+        ``value``, read as ``Cls.name``. An instance method comes back guarded: what lands in
+        its first parameter must let the script read ``.name`` when it is a ``Cls``, or when
+        its class has a declaration and a ``name``. Anything else passes through, so a plain
+        function a class only groups is called as in Python.
+        """
+        raw = next((vars(c)[name] for c in _mro(cls) if name in vars(c)), None)
+        if (
+            not callable(value) or not hasattr(type(raw), "__get__")
+            or isinstance(raw, (type, staticmethod, classmethod, ClassMethodDescriptorType))
+        ):
+            return value
+
+        code = getattr(raw, "__code__", None)
+        first = code.co_varnames[0] if code is not None and code.co_argcount else None
+
+        def method(*args: Any, **kwargs: Any) -> Any:
+            # the first parameter, which an instance method calls self, by position or by name
+            given = args[:1] if args else tuple(kwargs[key] for key in (first,) if key in kwargs)
+            for obj in given:
+                owner = type(obj)
+                if issubclass(owner, cls) or (declared(owner) and definer(_mro(owner), name)):
+                    attr(obj, name)  # raises when the object's rules refuse the name
+            return value(*args, **kwargs)
+
+        return method
 
     def definer(chain: tuple[type, ...], name: str) -> type | None:
         """The first class along ``chain`` with ``name``: the one Python takes it from."""
@@ -200,7 +215,7 @@ def _make_gates(
         cls = definer(chain, name)
         if cls is None or is_own(cls):  # on no class: an instance attribute, or AttributeError
             return False
-        return listing(cls, name)[0] is None
+        return listed(cls, name) is None
 
     def via_super(proxy: Any, name: str) -> Any:
         """
@@ -226,7 +241,7 @@ def _make_gates(
                 name in CLASS_DUNDERS and is_own(found)
             )
         else:
-            ok = is_own(found) or listing(found, name)[0] is not None
+            ok = is_own(found) or listed(found, name) is not None
         if not ok:
             _refuse(f"attribute {name!r} through super on {_class_name(selfclass)!r}")
         return getattr(proxy, name)
@@ -277,31 +292,34 @@ def _make_gates(
                 _refuse(f"attribute {name!r} on the imported module {_facade_name(obj)!r}")
             return members[name]
 
-        # 4. A class itself (str.upper, Cart.from_list), taken from the listed class; an imported
-        #    class, when no declaration applies to it, by its public names
-        if is_class:
-            listed_by = listing(obj, name)[0]
-            if listed_by is not None:
-                return getattr(listed_by, name)
-            if not declared(obj) and is_trusted(obj) and not name.startswith("_"):
-                return imported(obj, name, True)
-
-        # 5. Any other object: its type's entries along the MRO; an instance of an imported class,
-        #    when no declaration applies to its type, by its public names
-        base, has_entry = listing(type(obj), name)
-        if base is None:
-            if not is_class and not declared(owner) and is_trusted(owner) and not name.startswith("_"):
-                return imported(obj, name, False)
-            if not has_entry and type(obj).__module__ != "builtins":
-                sandbox._warn_foreign(type(obj))
+        # 4. A class itself (str.upper, Cart.from_list) or any other object. A host class with a
+        #    declaration: by the declarations and, for a builtin's methods, the level tables
+        cls = obj if is_class else type(obj)
+        foreign = cls.__module__ != "builtins"
+        if foreign and declared(cls) and not name.startswith("_"):
+            if member_allowed(_mro(cls), name, access, levels):
+                value = bind(obj, name, is_class)
+                return unbound(cls, name, value) if is_class else value
             _refuse(what)
-        for cls in _mro(base):  # bind from the listed class, never an instance override
-            if name in vars(cls):
-                raw = vars(cls)[name]
-                if hasattr(type(raw), "__get__"):
-                    return raw.__get__(obj, type(obj))
-                break
-        return getattr(obj, name)
+
+        # 5. A listed name, bound from the listed class; else an imported class by its public names
+        base = listed(cls, name)
+        if base is not None:
+            if is_class:
+                return unbound(cls, name, getattr(base, name))
+            for entry in _mro(base):  # bind from the listed class, never an instance override
+                if name in vars(entry):
+                    raw = vars(entry)[name]
+                    if hasattr(type(raw), "__get__"):
+                        return raw.__get__(obj, type(obj))
+                    return raw
+            return getattr(obj, name)
+        if foreign and is_trusted(cls) and not name.startswith("_") and not builtin_defined(_mro(cls), name):
+            value = bind(obj, name, is_class)
+            return unbound(cls, name, value) if is_class else value
+        if foreign and not declared(cls) and not any(id(c) in table for c in _mro(cls)):
+            sandbox._warn_foreign(cls)
+        _refuse(what)
 
     def check_bases(name: str, bases: tuple[type, ...]) -> None:
         for base in bases:

@@ -132,12 +132,11 @@ class TestGates:
 
         assert Run(source).result == (5, 0, "A")
 
-    def test_a_subclass_with_its_own_declaration_uses_only_its_own(self) -> None:
+    def test_a_subclass_accept_list_speaks_for_inherited_names_too(self) -> None:
         box = Sandbox(is_codeact=True)
         declare(box, Loan, accept=["total", "balance"])
         declare(box, SecuredLoan, accept=["collateral"])
 
-        # The nearest declaration alone applies: the parent's names no longer add up.
         assert Run("__result__ = s.collateral", context={"s": SecuredLoan()}, sandbox=box).result == "house"
         refused("x = s.balance", context={"s": SecuredLoan()}, sandbox=box)
 

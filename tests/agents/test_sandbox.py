@@ -534,31 +534,157 @@ class TestMemberAccess:
         assert Sandbox().run("n = w.strip()", {"w": _Widget()})[1].error is not None
 
 
-class TestNearestDeclaration:
-    def test_a_subclass_with_none_uses_its_closest_bases(self) -> None:
-        box = _importing(_Base, _Mid, _Leaf)
-        box.set_member_access("_Base", reject=["delete"])
+class _Acct:
+    limit = 7
 
-        assert _ok(box, "x = o.keep()", {"o": _Leaf()}) and not _ok(box, "x = o.delete()", {"o": _Leaf()})
+    def read(self):
+        return "read"
 
-    def test_a_nearer_declaration_replaces_the_bases_and_can_reopen_a_name(self) -> None:
-        box = _importing(_Base, _Mid, _Leaf)
-        box.set_member_access("_Base", accept=["keep"])
-        box.set_member_access("_Mid", reject=["keep"])
+    def delete(self):
+        return "deleted"
 
-        assert _ok(box, "x = o.delete()", {"o": _Leaf()}) and not _ok(box, "x = o.keep()", {"o": _Leaf()})
-        assert not _ok(box, "x = o.delete()", {"o": _Base()})
+    @classmethod
+    def make(cls):
+        return cls()
+
+    @staticmethod
+    def helper():
+        return "help"
+
+
+class _SubAcct(_Acct):
+    def own(self):
+        return "own"
+
+
+class _Tools:
+    """Functions a class only groups: no self, no staticmethod."""
+
+    def double(x):
+        return x * 2
+
+    def name_of(obj):
+        return type(obj).__name__
+
+    def delete(obj):
+        return "deleted"
+
+
+class _Color(str):
+    pass
+
+
+class _Cart(list):
+    pass
+
+
+def _accounts(**declarations) -> Sandbox:
+    box = _importing(_Acct, _SubAcct)
+    for name, lists in declarations.items():
+        box.set_member_access(name, **lists)
+    return box
+
+
+class TestInheritedDeclarations:
+    @pytest.mark.parametrize(
+        "base, child, allowed",
+        [
+            ({"reject": ["delete"]}, None, False),
+            ({"reject": ["delete"]}, {"reject": ["read"]}, False),
+            ({"reject": ["delete"]}, {"accept": ["delete"]}, True),
+            ({"reject": ["delete"]}, {"accept": ["read"]}, False),
+            ({"accept": ["read"]}, {"reject": ["own"]}, False),
+            ({"accept": ["read", "delete"]}, {"accept": ["read"]}, False),
+        ],
+    )
+    def test_the_first_declaration_that_speaks_decides(self, base, child, allowed) -> None:
+        box = _accounts(_Acct=base, **({"_SubAcct": child} if child else {}))
+
+        assert _ok(box, "x = o.delete()", {"o": _SubAcct()}) is allowed
+
+    def test_a_subclass_method_no_declaration_speaks_about(self) -> None:
+        assert not _ok(_accounts(_Acct={"accept": ["read"]}), "x = o.own()", {"o": _SubAcct()})
+        assert _ok(_accounts(_Acct={"reject": ["delete"]}), "x = o.own()", {"o": _SubAcct()})
+
+    def test_a_subclass_rule_governs_its_own_methods(self) -> None:
+        box = _accounts(_Acct={"accept": ["read"]}, _SubAcct={"reject": ["delete"]})
+
+        assert _ok(box, "x = o.own()", {"o": _SubAcct()})
+
+
+class TestMethodsReadOffAClass:
+    @pytest.mark.parametrize(
+        "declarations",
+        [{"_SubAcct": {"reject": ["delete"]}}, {"_SubAcct": {"accept": ["read"]}}],
+    )
+    def test_a_base_method_obeys_the_objects_rules(self, declarations) -> None:
+        box = _accounts(**declarations)
+
+        assert not _ok(box, "x = _Acct.delete(o)", {"o": _SubAcct()})
+        assert _ok(box, "x = _Acct.read(o)", {"o": _SubAcct()})
+        assert _ok(box, "x = _Acct.delete(o)", {"o": _Acct()})
+
+    def test_self_given_by_name_is_checked_too(self) -> None:
+        box = _accounts(_SubAcct={"reject": ["delete"]})
+
+        assert not _ok(box, "x = _Acct.delete(self=o)", {"o": _SubAcct()})
+
+    def test_a_plain_function_on_a_class_is_called_as_in_python(self) -> None:
+        box = _importing(_Tools, _SubAcct)
+        box.set_member_access("_SubAcct", reject=["delete"])
+
+        namespace = box.run("a = _Tools.double(2)\nb = _Tools.double(x=3)", {})[0]
+
+        assert (namespace["a"], namespace["b"]) == (4, 6)
+        assert _ok(box, "x = _Tools.name_of(o)", {"o": _SubAcct()})
+        assert not _ok(box, "x = _Tools.delete(o)", {"o": _SubAcct()})
+
+    def test_class_and_static_methods_and_constants_read_as_before(self) -> None:
+        box = _accounts(_Acct={"accept": ["read", "make", "helper", "limit"]})
+
+        assert _ok(box, "a = _Acct.make()\nb = _Acct.helper()\nc = _Acct.limit", {})
+
+    def test_a_builtin_class_method_obeys_the_objects_rules(self) -> None:
+        box = _importing(_Color)
+        box.set_member_access("_Color", reject=["upper"])
+
+        assert not _ok(box, "x = str.upper(o)", {"o": _Color("a")})
+        assert box.run("x = str.lower(o)\ny = sorted(['b', 'A'], key=str.lower)", {"o": _Color("A")})[0]["y"] == ["A", "b"]
+
+
+class TestBuiltinSubclassDeclarations:
+    def test_a_reject_list_does_not_widen_the_member_level(self) -> None:
+        box = _importing(_Cart)
+        box.member_level = "read_only"
+        box.set_member_access("_Cart", reject=["pop"])
+
+        assert not _ok(box, "x = o.append(1)", {"o": _Cart()})
+        assert _ok(box, "x = o.count(1)", {"o": _Cart()})
+
+    def test_an_accept_list_adds_a_builtin_name_past_the_level(self) -> None:
+        box = _importing(_Cart)
+        box.member_level = "read_only"
+        box.set_member_access("_Cart", accept=["append"])
+
+        assert _ok(box, "x = o.append(1)", {"o": _Cart()})
+
+    def test_format_stays_withheld(self) -> None:
+        box = _importing(_Color)
+        box.set_member_access("_Color", reject=["upper"])
+
+        assert not _ok(box, "def f(format):\n    pass\nx = o.format()" if box.is_codeact else "x = o.format()", {"o": _Color("a")})
+        with pytest.raises(ValueError, match="never be allowed"):
+            box.set_member_access("_Color", accept=["format"])
 
 
 class TestRemoveImportAndDeclarations:
-    def test_a_removed_base_hands_its_limit_to_the_imported_subclasses(self) -> None:
+    def test_a_removed_base_takes_its_rule_with_it(self) -> None:
         box = _importing(_Base, _Mid, _Leaf)
         box.set_member_access("_Base", reject=["delete"])
 
         box.remove_import("_Base")
 
-        assert _declared(box) == {"_Leaf": {"reject": ["delete"]}, "_Mid": {"reject": ["delete"]}}
-        assert not _ok(box, "x = o.delete()", {"o": _Leaf()}) and _ok(box, "x = o.keep()", {"o": _Mid()})
+        assert not _declared(box) and _ok(box, "x = o.delete()", {"o": _Leaf()})
 
     def test_a_subclass_with_its_own_declaration_keeps_it(self) -> None:
         box = _importing(_Base, _Mid)

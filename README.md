@@ -343,11 +343,17 @@ A class an import brings in is trusted: a script may read the public names of th
 and of its instances and subclass instances with nothing else declared (so
 `from datetime import datetime, timedelta` is enough). Nothing else is trusted by path:
 what an imported function returns of another type follows the normal rules, so import that
-type too. `set_member_access` narrows an imported class. The nearest declaration along a
-class's bases decides alone: a subclass with its own declaration does not also get its
-base's names, and one without follows its closest declared base. `remove_import` keeps a
-declaration while another import still names the class; otherwise it drops it, after giving
-each imported subclass that was following it its own copy. A bound name
+type too. `set_member_access` narrows an imported class. A rule applies to the class and its
+subclasses: from a value's class upward, the first declaration that speaks about a name
+decides. A `reject=` list speaks only for the names it lists; an `accept=` list speaks for
+every name its class has. So a subclass can tighten freely, and re-opens a refused name only
+by listing it in its own `accept=`. A name no declaration speaks about follows the nearest
+one (`accept=` refuses, `reject=` allows). A method a builtin type defines on your subclass
+(`lower`, `append`) still follows `member_level`, and `format` is never allowed. A method
+read off a class (`Order.total(x)`) obeys the object passed in: if it is an `Order`, or its
+class has a rule and a `total`, the script must be allowed to read `x.total`.
+`remove_import` keeps a declaration while another import still names the class; otherwise it
+drops it, and subclasses lose that limit. A bound name
 must be a legal script name and not a tool or a builtin; registering a
 name an identical source already bound is skipped, and a different source under it
 raises. A batch is all or nothing. `remove_import(name)` drops that one bound name (a

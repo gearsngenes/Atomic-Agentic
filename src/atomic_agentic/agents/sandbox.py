@@ -75,6 +75,7 @@ from ..models.agents.sandbox import ImportClause, TypeAccess
 from ..models.agents.script_models import ScriptAttempt
 from ..utils.codeact import (
     check_script, check_script_tool_name, gate_script, resolve_import,
+    builtin_defined,
     type_attribute_names,
 )
 from ..utils.codeact_runtime import build_namespace, execute_script, find_script_instances, scrub_error
@@ -330,7 +331,8 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
         names it: an import-bound name (``"Order"``, ``"pathlib.Path"``) or a
         builtin type (``"str"``). ``accept`` lists the allowed names; ``reject``
         allows every public name except those; neither removes the type's
-        declaration. It applies to subclasses with no nearer declaration.
+        declaration. It applies to subclasses too: from a value's class upward, the first
+        declaration that speaks about a name decides (``member_verdict``).
 
         1. ``name`` must be a ``str`` (``TypeError``) naming a class or builtin type (``ValueError``).
         2. A bare ``str`` list is a ``TypeError``; both lists, or an empty list, a ``ValueError``.
@@ -338,7 +340,7 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
         4. A builtin type takes an accept list only (it adds names to what the member
            level permits; lower the level to narrow).
         5. Every name passes ``validate_name`` (NFKC), does not start with ``_`` and exists
-           on the type; a builtin type's names are not in ``UNSAFE_BUILTIN_MEMBERS``.
+           on the type; an accept list never takes a builtin's ``UNSAFE_BUILTIN_MEMBERS``.
         6. Store the ``TypeAccess`` under ``name`` (a builtin type under its own name,
            whatever alias named it); refresh.
         """
@@ -372,7 +374,7 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
             for item in sorted(names):
                 if item.startswith("_"):
                     raise ValueError(f"Sandbox: {item!r} starts with '_' and can never be allowed.")
-                if is_builtin and item in UNSAFE_BUILTIN_MEMBERS:
+                if "accept" in lists and item in UNSAFE_BUILTIN_MEMBERS and (is_builtin or builtin_defined(type_.__mro__, item)):
                     raise ValueError(f"Sandbox: {item!r} can never be allowed: a format string reads attributes the gate never sees.")
                 if not (hasattr(type_, item) or item in type_attribute_names(type_)):
                     raise ValueError(f"Sandbox: {name} has no attribute {item!r}.")
@@ -506,8 +508,8 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
         Drop one bound name (NFKC-normalized; ``KeyError`` when unknown). Module form: the clause
         is removed. From-form: the name leaves the clause (``names`` and ``values``); a clause with
         no names left is removed. A declared class still bound keeps its declaration (renamed if
-        need be). One no longer bound hands a copy to each imported class that was reading it,
-        and is dropped. Then ``_refresh()``.
+        need be); one no longer bound is dropped, so its subclasses lose its limits. Then
+        ``_refresh()``.
         """
         key = unicodedata.normalize("NFKC", alias) if isinstance(alias, str) else alias
         remaining: list[ImportClause] = []
@@ -529,21 +531,14 @@ class Sandbox(Mapping[str, AtomicInvokable], Serializable):
             raise KeyError(alias)
 
         access, names = dict(self._access), dict(self._access_names)
-        trusted = {cls for clause in remaining for cls in clause.classes}
-        for owner, declared in self._access.items():
+        for owner in self._access:
             if owner.__module__ == "builtins":
                 continue
             bound = self._binding_name(owner, remaining)
-            if bound is not None:
-                if self._binding_name_exists(names[owner], owner, remaining) is False:
-                    names[owner] = bound
-                continue
-            # read from the table as it was before any change
-            for heir in trusted:
-                if next((c for c in heir.__mro__ if c in self._access), None) is owner:
-                    access[heir] = self._access_for(heir, declared.accept, declared.reject)
-                    names[heir] = self._binding_name(heir, remaining)
-            del access[owner], names[owner]
+            if bound is None:
+                del access[owner], names[owner]
+            elif not self._binding_name_exists(names[owner], owner, remaining):
+                names[owner] = bound
         self._imports = tuple(remaining)
         self._store_access(access, names)
         self._refresh()

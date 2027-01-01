@@ -32,6 +32,7 @@ from ..constants.sandbox import FILE_TYPES
 from ..models.agents.context import ContextVariable
 from ..models.agents.sandbox import TypeAccess
 from ..models.agents.thoughts import QAThought
+from .codeact import member_allowed, type_attribute_names
 
 if TYPE_CHECKING:
     from ..agents.sandbox import Sandbox
@@ -347,8 +348,20 @@ def render_sandbox(
     if sandbox.imports:
         parts.append(SANDBOX_IMPORTS.format(lines=_render_imports(sandbox)))
     parts.append(types_part)
+    levels = dict(level_table)
+    for owner, access in user_access.items():
+        if owner.__module__ == "builtins":
+            levels[owner] = levels.get(owner, frozenset()) | access.known
+
+    def usable(owner: type, access: TypeAccess) -> list[str]:
+        """The names ``owner``'s line shows: those the gate would allow on it."""
+        return [
+            name for name in access.known | type_attribute_names(owner)
+            if not name.startswith("_") and member_allowed(owner.__mro__, name, user_access, levels)
+        ]
+
     user_blocks = [
-        f"{access_names[owner]}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, access.known))
+        f"{access_names[owner]}\n" + SANDBOX_NAMES_LINE.format(names=_names_text(owner, usable(owner, access)))
         for owner, access in user_access.items()
         if owner.__module__ != "builtins"
     ]

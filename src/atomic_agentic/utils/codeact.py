@@ -23,7 +23,7 @@ import functools
 import importlib
 import textwrap
 import traceback
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from itertools import groupby
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING
@@ -42,8 +42,8 @@ from ..constants.prompts import (
     CODEACT_TRACEBACK,
     SANDBOX_REFUSAL,
 )
-from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES
-from ..models.agents.sandbox import ImportClause
+from ..constants.sandbox import CLASS_DUNDERS, CODE_NODES, UNSAFE_BUILTIN_MEMBERS
+from ..models.agents.sandbox import ImportClause, TypeAccess
 from .core import _SCALAR_TYPES
 
 if TYPE_CHECKING:
@@ -330,6 +330,57 @@ def type_attribute_names(cls: type) -> frozenset[str]:
         if base.__module__ != "builtins":
             names |= class_attribute_names(base, class_source_text(base))
     return frozenset(names)
+
+
+def member_verdict(mro: Iterable[type], name: str, access: Mapping[type, object]) -> tuple[bool | None, bool]:
+    """
+    What the declarations along ``mro`` say about ``name``: ``(allowed, by_name)``. Only
+    declarations on host classes take part; one on a builtin type adds to the level tables.
+
+    1. From the object's class upward, the first declaration that speaks decides. A reject
+       list speaks only for the names it lists; an accept list speaks for every name its
+       class has. ``by_name``: a list held the name itself.
+    2. None speaks: the nearest declaration decides (accept refuses, reject allows).
+    3. No declaration: ``(None, False)``.
+    """
+    nearest: TypeAccess | None = None
+    for cls in mro:
+        rule = access.get(cls)
+        if not isinstance(rule, TypeAccess) or cls.__module__ == "builtins":
+            continue
+        nearest = nearest or rule
+        if rule.accept is None:
+            if name in rule.reject:
+                return False, True
+        elif name in rule.accept:
+            return True, True
+        elif name in type_attribute_names(cls):
+            return False, False
+    if nearest is None:
+        return None, False
+    return nearest.accept is None, False
+
+
+def builtin_defined(mro: Iterable[type], name: str) -> bool:
+    """Whether the first class along ``mro`` with ``name`` in its ``vars`` is a builtin."""
+    return next((cls.__module__ == "builtins" for cls in mro if name in vars(cls)), False)
+
+
+def member_allowed(
+    mro: tuple[type, ...], name: str, access: Mapping[type, object], level_table: Mapping[type, Container[str]],
+) -> bool | None:
+    """
+    Whether a value of a host class may use ``name``; ``None``: no declaration and no
+    builtin definer, so the caller's import rule decides. A builtin's method follows the
+    level table whatever the declarations allow by default: a declaration removes it, or
+    adds it by naming it, except ``UNSAFE_BUILTIN_MEMBERS``.
+    """
+    allowed, by_name = member_verdict(mro, name, access)
+    if not builtin_defined(mro, name):
+        return allowed
+    if name in UNSAFE_BUILTIN_MEMBERS or allowed is False:
+        return False
+    return (bool(allowed) and by_name) or any(name in level_table.get(cls, ()) for cls in mro)
 
 
 def _importable_kind(obj: object) -> str | None:
