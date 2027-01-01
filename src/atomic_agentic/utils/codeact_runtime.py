@@ -133,9 +133,11 @@ def _make_gates(
     is "own".
     """
     table = {id(cls): rule for cls, rule in sandbox.attr_rules.items()}
+    # type and super may be called but never subclassed: a super subclass is the script's own
+    # object to the gate and reads another class's attributes
     base_types = [
         value for name in sandbox.builtins
-        if isinstance(value := getattr(builtins, name), type) and value is not type
+        if isinstance(value := getattr(builtins, name), type) and value not in (type, super)
     ]
 
     base_type_ids = {id(t) for t in base_types} | {id(object)}

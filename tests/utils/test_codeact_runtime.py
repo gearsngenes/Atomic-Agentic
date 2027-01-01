@@ -770,6 +770,18 @@ class TestBaseCallsAndSuper:
         assert len(list(find_script_instances(run.namespace["__result__"], registry, frozenset()))) == 1
         assert not list(find_script_instances([1].append, registry, frozenset()))
 
+    @pytest.mark.parametrize("source", [
+        "class S(super): pass",
+        'S = type("S", (super,), {})',
+        "class X(str): pass\nclass S(X, super): pass",
+    ])
+    def test_super_is_never_a_base(self, source: str) -> None:
+        refused(source)
+
+    def test_a_super_subclass_cannot_reach_format(self) -> None:
+        refused('def _u(format): pass\nclass X(str): pass\nclass S(super): pass\n'
+                '__result__ = S(X, X("{0.__class__}")).format(print)')
+
 
 class TestFindScriptInstances:
     def _script_class(self) -> tuple[type, dict[int, type]]:
