@@ -17,6 +17,8 @@ def to_tool(
     component: AtomicInvokable | Callable[..., Any] | MCPClientHub | A2AClientHub | None = None,
     name: str | None = None,
     description: str | None = None,
+    *,
+    hide_defaults: bool = False,
 ) -> AtomicInvokable | Callable[[Callable[..., Any]], Tool]:
     """
     Normalize a single component into a single invokable.
@@ -66,7 +68,7 @@ def to_tool(
     # 4) Decorator form: configure now, build when the function arrives.
     if component is None:
         def decorator(fn: Callable[..., Any]) -> Tool:
-            return to_tool(fn, name, description)
+            return to_tool(fn, name, description, hide_defaults=hide_defaults)
 
         return decorator
 
@@ -86,6 +88,11 @@ def to_tool(
                 f"to_tool: {type(component).__name__}.{component.name} is already invokable, "
                 "so it takes no name or description here; set them when it is constructed."
             )
+        if hide_defaults:
+            raise TypeError(
+                f"to_tool: {type(component).__name__}.{component.name} is already invokable; "
+                "give it hide_defaults when it is constructed."
+            )
         return component
 
     # 2) Client hub -> remote tool. `name` goes to it untouched: only
@@ -93,7 +100,7 @@ def to_tool(
     # get_tool/get_skill showing what was typed.
     if isinstance(component, (MCPClientHub, A2AClientHub)):
         tool_cls = MCPTool if isinstance(component, MCPClientHub) else A2ATool
-        tool = tool_cls(component, name)
+        tool = tool_cls(component, name, hide_defaults=hide_defaults)
         if description is not None:
             tool.description = description  # setter validates
         return tool
@@ -112,7 +119,7 @@ def to_tool(
 
         # Name and description inference (and the nameless-callable error)
         # belong to the Tool constructor.
-        return Tool(component, name, description)
+        return Tool(component, name, description, hide_defaults=hide_defaults)
 
     raise TypeError(
         "to_tool: unsupported `component` type. Expected Tool | AtomicInvokable | "

@@ -58,7 +58,7 @@ class A2ATool(AtomicInvokable):
 
     result_cls: ClassVar[type[A2AToolResult]] = A2AToolResult
 
-    def __init__(self, client_hub: A2AClientHub, remote_name: Optional[str] = None) -> None:
+    def __init__(self, client_hub: A2AClientHub, remote_name: Optional[str] = None, *, hide_defaults: bool = False) -> None:
         # An unknown skill name fails in the hub's get_skill.
         skill_metadata = client_hub.get_skill(remote_name) if remote_name is not None else None
         remote: Optional[str] = remote_name
@@ -97,6 +97,7 @@ class A2ATool(AtomicInvokable):
 
         parameters, return_type = self._signature()
         super().__init__(
+            hide_defaults=hide_defaults,
             name=tool_name,
             description=resolved_description,
             parameters=parameters,

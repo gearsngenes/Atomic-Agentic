@@ -56,6 +56,7 @@ class Pipeline(AtomicInvokable):
         state_maps: dict[int, Binding] | None = None,
         *,
         parameters: list[Param] | None = None,
+        hide_defaults: bool = False,
     ) -> None:
         # 1. steps shape
         if not isinstance(steps, list):
@@ -103,6 +104,7 @@ class Pipeline(AtomicInvokable):
 
         # 5. base init
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             parameters=parameters,
@@ -166,7 +168,7 @@ class Pipeline(AtomicInvokable):
             for index, binding in self._state_maps.items()
         ]
         d["parameters"] = (
-            None if self.parameters == self._steps[0].parameters
-            else write_parameters(self.parameters, label=self.full_name)
+            None if self._parameters == self._steps[0].parameters
+            else write_parameters(self._parameters, label=self.full_name)
         )
         return d

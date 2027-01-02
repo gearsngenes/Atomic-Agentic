@@ -114,12 +114,14 @@ class ReActAgent(ToolStatementAgent):
         statements_limit: Optional[int] = 20,
         regeneration_limit: int = 5,
         trace_tool_calls: bool = True,
+        hide_defaults: bool = False,
     ) -> None:
         """
         Everything forwards to ``ToolAgent.__init__``; ``statements_limit`` is
         validated through its setter.
         """
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

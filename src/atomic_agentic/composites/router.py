@@ -64,6 +64,7 @@ class Router(AtomicInvokable):
         routes: dict[Hashable, AtomicInvokable | Callable[..., Any]],
         *,
         parameters: list[Param] | None = None,
+        hide_defaults: bool = False,
     ) -> None:
         # 1. shape checks
         if not isinstance(routes, dict):
@@ -139,6 +140,7 @@ class Router(AtomicInvokable):
         # 6. base init
         return_type = {t for branch in branches for t in branch.return_type}
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             parameters=parameters,
@@ -191,7 +193,7 @@ class Router(AtomicInvokable):
                 raise ValueError(f"{self.full_name}: the route key {key!r} cannot be written as JSON.")
         d["routes"] = [[key, ref(branch)] for key, branch in self._routes.items()]
         d["parameters"] = (
-            None if self.parameters == self._selector.parameters
-            else write_parameters(self.parameters, label=self.full_name)
+            None if self._parameters == self._selector.parameters
+            else write_parameters(self._parameters, label=self.full_name)
         )
         return d

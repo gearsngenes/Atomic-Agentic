@@ -99,9 +99,11 @@ class CodeActAgent(ToolAgent):
         timeout: Optional[float] = 30,
         stdout_hint_limit: Optional[int] = 2000,
         trace_tool_calls: bool = True,
+        hide_defaults: bool = False,
     ) -> None:
         """The ``ToolAgent`` parameters, then the three settings (class docstring)."""
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

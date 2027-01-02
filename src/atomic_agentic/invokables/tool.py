@@ -79,6 +79,8 @@ class Tool(AtomicInvokable):
         function: Callable[..., Any],
         name: Optional[str] = None,
         description: Optional[str] = None,
+        *,
+        hide_defaults: bool = False,
     ) -> None:
         """Initialize a Tool from a plain callable.
 
@@ -95,6 +97,10 @@ class Tool(AtomicInvokable):
         description:
             Optional Tool description override. If omitted, the callable's
             docstring, falling back to ``"No description available."``.
+
+        hide_defaults:
+            Apply the parameters' defaults without showing them (a non-bool
+            raises ``TypeError``).
         """
         if isinstance(function, AtomicInvokable):
             raise TypeError(
@@ -137,6 +143,7 @@ class Tool(AtomicInvokable):
 
         # Delegate name/description validation and schema setup to parent
         super().__init__(
+            hide_defaults=hide_defaults,
             name=inferred_name,
             description=inferred_description,
             parameters=parameters,

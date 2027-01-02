@@ -25,11 +25,12 @@ from ..agents import (
     SelfAskAgent,
 )
 from ..composites import Graph, Pipeline, Router
-from ..invokables import PromptTemplate, Tool
+from ..invokables import AtomicInvokable, PromptTemplate, Tool
 from ..llm import (
     AnthropicEngine,
     GeminiEngine,
     LiteLLMEngine,
+    LLMEngine,
     LlamaCppEngine,
     MistralEngine,
     OpenAIEngine,
@@ -103,7 +104,11 @@ def build_from(config: Mapping[str, Any], supply: Mapping[str, Any] | None = Non
         kind = _KINDS[entry["type"]]
         for child in kind.refs(entry):
             build(child["ref"])
-        obj = kind.make(kind.cls, entry, get, dict(supplied or {}))
+        obj = kind.make(kind.cls, {k: v for k, v in entry.items() if k != "hide_defaults"}, get, dict(supplied or {}))
+        if "hide_defaults" in entry:  # it changes only what this object shows, so set it once built
+            if type(entry["hide_defaults"]) is not bool:
+                raise TypeError(f"build_from: hide_defaults must be a bool, got {entry['hide_defaults']!r}.")
+            obj._hide_defaults = entry["hide_defaults"]
         built[key] = obj
         if isinstance(obj, (MCPClientHub, A2AClientHub)):
             hubs.append(obj)
@@ -157,7 +162,10 @@ def _check(entries: Mapping[str, Any], top: str, supply: Mapping[str, Any]) -> l
             problems.append(f"{key!r}: unknown type {entry.get('type')!r}; supply the object.")
             return
         missing = sorted(kind.fields - set(entry))
-        unknown = sorted(set(entry) - kind.fields - {"type", "needs"})
+        optional = {"type", "needs"}
+        if issubclass(kind.cls, AtomicInvokable) and not issubclass(kind.cls, LLMEngine):
+            optional.add("hide_defaults")
+        unknown = sorted(set(entry) - kind.fields - optional)
         if missing or unknown:
             problems.append(f"{key!r}: missing fields {missing}, unknown fields {unknown}.")
             return

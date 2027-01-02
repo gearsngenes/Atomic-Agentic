@@ -244,6 +244,8 @@ class Agent(AtomicInvokable, ABC):
         records_window: Optional[int] = None,
         read_summaries: bool = True,
         summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
+        *,
+        hide_defaults: bool = False,
     ) -> None:
         # Set before the window and recording setters and before the parameter sources are read.
         self._summary_instructions: Optional[AtomicInvokable] = (
@@ -356,6 +358,7 @@ class Agent(AtomicInvokable, ABC):
         self._active_conversation: str = DEFAULT_CONVERSATION_NAME
 
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             parameters=agent_parameters,

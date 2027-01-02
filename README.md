@@ -767,6 +767,35 @@ print(out.result, out.route, out.branch)  # 7 is odd odd parity_route_1
 
 ------------------------------------------------------------------------
 
+## Hiding Default Values
+
+A default value is shown wherever a signature is: in the prompt a model reads and
+on the card an `A2AtomicExecutor` publishes, including one you wired in with
+`set_defaults`. Pass `hide_defaults=True` when you build a tool, prompt,
+composite or agent (or to `to_tool`) to apply its defaults without showing them:
+
+```python
+from atomic_agentic.adapters import to_tool
+
+
+def query(sql: str, dsn: str = "", limit: int = 10) -> str:
+    return f"{sql} (limit {limit})"
+
+
+tool = to_tool(query, hide_defaults=True)
+tool.set_defaults({"dsn": "postgres://user:password@host/db"})
+print(tool.signature)  # the optional parameters read `= None`
+print(tool.invoke({"sql": "SELECT 1"}).result)  # SELECT 1 (limit 10)
+```
+
+Each optional parameter reads `None` with `NoneType` in its type, and an input
+that is missing or `None` gets the real value, so an explicit `None` cannot
+override a default. It is fixed at construction and saved in the config; the
+default is `False`, so a card publishes your defaults unless you set it. It hides
+a value but does not lock it: a caller that passes the parameter still replaces
+it. To lock a value, use it inside your function instead of taking a parameter.
+A composite's own `parameters=` defaults are still written to its config.
+
 ## Saving and Rebuilding
 
 `to_config()` returns the settings that describe an engine, prompt, tool, hub,

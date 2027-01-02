@@ -60,6 +60,7 @@ class BasicAgent(Agent):
         summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
         *,
         response_schema: dict[str, Any] | None = None,
+        hide_defaults: bool = False,
     ) -> None:
         # 1. Coerce the instructions. Set before the base init because
         # _extra_parameter_sources reads it there.
@@ -83,6 +84,7 @@ class BasicAgent(Agent):
 
         # 3. Delegate to Agent base.
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

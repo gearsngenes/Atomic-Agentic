@@ -4017,11 +4017,13 @@ class TestConstructorRule:
             "pre_invoke", "post_invoke",
             "context_map", "response_to_post",
             "record_enabled", "records_window", "read_summaries", "summary_instructions",
+            "hide_defaults",
         ]
         assert all(
             p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-            for p in list(sig.parameters.values())[1:]
+            for p in list(sig.parameters.values())[1:-1]
         )
+        assert sig.parameters["hide_defaults"].kind is inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["record_enabled"].default is True
 
     def test_binding_knobs_default_to_empty_and_expose_empty_dict(self) -> None:

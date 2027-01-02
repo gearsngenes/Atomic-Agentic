@@ -80,6 +80,7 @@ class ScratchpadAgent(ThinkingAgent):
         response_schema: dict[str, Any] | None = None,
         thinking_rounds: int,
         stop_early: bool = False,
+        hide_defaults: bool = False,
     ) -> None:
         """
         Parameters
@@ -125,6 +126,7 @@ class ScratchpadAgent(ThinkingAgent):
 
         # 3. Construct through BasicAgent.
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

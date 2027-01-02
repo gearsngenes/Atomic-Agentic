@@ -6,6 +6,7 @@ from a2a.helpers import get_data_parts, get_text_parts, new_data_part, new_task_
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
+from google.protobuf.struct_pb2 import Struct
 from a2a.types import AgentCapabilities, AgentCard, AgentExtension, AgentInterface, AgentSkill
 
 from ..constants.a2a_sdk import ATOMIC_RESULT_KEY, PARAM_SCHEMA_EXT_URI, SKILL_ROUTING_KEY, VALID_TRANSPORT_MODES
@@ -166,6 +167,16 @@ class A2AtomicExecutor(AgentExecutor):
             )
             for remote_name, metadata in self._skill_metadata.items()
         ]
+
+        for remote_name, metadata in self._skill_metadata.items():
+            for spec in metadata.params:
+                try:
+                    Struct().update(spec.to_dict())
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"A2AtomicExecutor: the default of {remote_name!r} parameter {spec.name!r} "
+                        "cannot be published on a card; give the tool hide_defaults=True."
+                    ) from None
 
         interfaces = [AgentInterface(url=base_url.strip(), protocol_binding=transport_mode)]
 

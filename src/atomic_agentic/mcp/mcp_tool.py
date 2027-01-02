@@ -30,7 +30,7 @@ class MCPTool(AtomicInvokable):
 
     result_cls: ClassVar[type[MCPToolResult]] = MCPToolResult
 
-    def __init__(self, client_hub: MCPClientHub, remote_name: str) -> None:
+    def __init__(self, client_hub: MCPClientHub, remote_name: str, *, hide_defaults: bool = False) -> None:
         # The remote metadata comes from the hub's stored catalog; an unknown
         # name fails in get_tool.
         self._client_hub = client_hub
@@ -50,6 +50,7 @@ class MCPTool(AtomicInvokable):
             or f"MCP tool '{tool_name}'"
         )
         super().__init__(
+            hide_defaults=hide_defaults,
             name=tool_name,
             description=description,
             parameters=list(self._mcpdata.get("parameters")),
@@ -76,7 +77,7 @@ class MCPTool(AtomicInvokable):
     def _arguments(self, inputs: Mapping[str, Any]) -> Dict[str, Any]:
         """The filtered inputs to send: an unset optional's ``None`` filler is dropped."""
         # MCP calls are always dict-first; the remote must not see the filler.
-        params = {param.name: param for param in self.parameters}
+        params = {param.name: param for param in self._parameters}
         return {
             key: value
             for key, value in inputs.items()

@@ -123,6 +123,7 @@ class PlanActAgent(ToolStatementAgent):
         trace_tool_calls: bool = True,
         statements_limit: Optional[int] = None,
         replanning_limit: int = 0,
+        hide_defaults: bool = False,
     ) -> None:
         """
         ``super().__init__`` reaches ``ToolAgent`` (sandbox construction,
@@ -135,6 +136,7 @@ class PlanActAgent(ToolStatementAgent):
         counts repair rounds only, never the free initial plan.
         """
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

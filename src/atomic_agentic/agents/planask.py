@@ -76,6 +76,7 @@ class PlanAskAgent(ThinkingAgent):
         summary_instructions: str | Callable[..., Any] | AtomicInvokable | None = None,
         *,
         response_schema: dict[str, Any] | None = None,
+        hide_defaults: bool = False,
     ) -> None:
         """
         Parameters
@@ -129,6 +130,7 @@ class PlanAskAgent(ThinkingAgent):
 
         # 3. Construct through BasicAgent.
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

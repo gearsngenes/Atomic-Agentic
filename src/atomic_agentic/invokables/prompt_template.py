@@ -41,6 +41,8 @@ class PromptTemplate(AtomicInvokable):
         name: str,
         description: str,
         parameters: Sequence[str | Param] | None = None,
+        *,
+        hide_defaults: bool = False,
     ) -> None:
         """
         1. Validate ``template`` (``str``, not blank) and ``parameters`` shape.
@@ -115,6 +117,7 @@ class PromptTemplate(AtomicInvokable):
 
         # 4. Base construction (duplicates and ordering are checked there)
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             parameters=built,
@@ -142,5 +145,5 @@ class PromptTemplate(AtomicInvokable):
         """
         d = super()._to_entry(ref)
         d["template"] = self._template
-        d["parameters"] = write_parameters(self.parameters, label=self.full_name)
+        d["parameters"] = write_parameters(self._parameters, label=self.full_name)
         return d

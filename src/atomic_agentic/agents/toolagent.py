@@ -163,6 +163,7 @@ class ToolAgent(Agent, ABC):
         *,
         regeneration_limit: int = 5,
         trace_tool_calls: bool = True,
+        hide_defaults: bool = False,
     ) -> None:
         """
         Parameters
@@ -212,6 +213,7 @@ class ToolAgent(Agent, ABC):
         )
 
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             llm_engine=llm_engine,

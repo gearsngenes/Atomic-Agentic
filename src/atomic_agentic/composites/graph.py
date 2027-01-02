@@ -120,6 +120,7 @@ class Graph(AtomicInvokable):
         returns: str | list[str] | None = None,
         max_traversal_depth: int = 50,
         collision_handling_order: list[str] | None = None,
+        hide_defaults: bool = False,
     ) -> None:
         # 1. nodes
         nodes = {} if nodes is None else nodes
@@ -163,6 +164,7 @@ class Graph(AtomicInvokable):
         if parameters is None:
             parameters = self._default_parameters()
         super().__init__(
+            hide_defaults=hide_defaults,
             name=name,
             description=description,
             parameters=parameters,
@@ -789,7 +791,7 @@ class Graph(AtomicInvokable):
             None if self._collision_handling_order is None else list(self._collision_handling_order)
         )
         d["parameters"] = (
-            None if self.parameters == self._default_parameters()
-            else write_parameters(self.parameters, label=self.full_name)
+            None if self._parameters == self._default_parameters()
+            else write_parameters(self._parameters, label=self.full_name)
         )
         return d
