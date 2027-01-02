@@ -145,5 +145,5 @@ class PromptTemplate(AtomicInvokable):
         """
         d = super()._to_entry(ref)
         d["template"] = self._template
-        d["parameters"] = write_parameters(self._parameters, label=self.full_name)
+        d["parameters"] = write_parameters(self.parameters, label=self.full_name)
         return d

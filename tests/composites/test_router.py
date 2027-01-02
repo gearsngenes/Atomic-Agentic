@@ -149,7 +149,7 @@ class TestConstruction:
     def test_to_config(self) -> None:
         data = build(pick_kind, {"a": left, 2: right}, name="r").to_config()
         assert list(data) == [
-            "type", "name", "description", "selector", "routes", "parameters", "components",
+            "type", "name", "description", "hide_defaults", "selector", "routes", "parameters", "components",
         ]
         assert data["components"][data["selector"]["ref"]]["name"] == "r_select"
         assert [key for key, _ in data["routes"]] == ["a", 2]

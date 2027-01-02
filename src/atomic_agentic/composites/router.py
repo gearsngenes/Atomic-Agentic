@@ -64,7 +64,7 @@ class Router(AtomicInvokable):
         routes: dict[Hashable, AtomicInvokable | Callable[..., Any]],
         *,
         parameters: list[Param] | None = None,
-        hide_defaults: bool = False,
+        hide_defaults: bool | None = None,
     ) -> None:
         # 1. shape checks
         if not isinstance(routes, dict):
@@ -125,6 +125,9 @@ class Router(AtomicInvokable):
         for i, branch in enumerate(branches):
             nodes[f"route_{i}"] = branch
             state_maps[f"route_{i}"] = "__result__"
+        # unset: follow the selector, only while the parameters are still its own
+        if hide_defaults is None:
+            hide_defaults = selector_invokable.hide_defaults and parameters == selector_invokable.parameters
         graph = Graph(
             name,
             description,

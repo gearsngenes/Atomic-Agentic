@@ -6,7 +6,7 @@ from typing import Any, Callable, ClassVar, Iterable, Mapping, Dict
 import logging
 
 from ..constants.core import DEFAULT_LOG_LEVEL
-from ..models.parameters import OptionalParam, Param, normalize_type_tuple
+from ..models.parameters import Param, normalize_type_tuple
 from ..utils.core import normalize_name_key, validate_name
 from ..utils.parameters import _validate_parameter_order
 from ..utils.serialization import Serializable
@@ -205,25 +205,17 @@ class AtomicInvokable(Serializable, ABC):
     # ---------------------------------------------------------------- #
     @property
     def hide_defaults(self) -> bool:
-        """Whether defaults are applied without being shown. Fixed at construction."""
+        """
+        Whether ``signature`` and ``str`` print ``...`` for each default, and a ``None``
+        input for an optional parameter whose type forbids it means the default. Fixed
+        at construction.
+        """
         return self._hide_defaults
 
     @property
     def parameters(self) -> list[Param]:
-        """
-        The declared parameters. Under ``hide_defaults`` each optional one reads
-        ``default=None`` with ``"NoneType"`` in its type; ``filter_inputs`` holds the
-        real value.
-        """
-        if not self._hide_defaults:
-            return list(self._parameters)
-        return [
-            OptionalParam(
-                name=spec.name, index=spec.index, kind=spec.kind, description=spec.description,
-                type=spec.type if "NoneType" in spec.type else (*spec.type, "NoneType"), default=None,
-            ) if spec.has_default else spec
-            for spec in self._parameters
-        ]
+        """The declared parameters, as a new list."""
+        return list(self._parameters)
 
     @property
     def has_varargs(self) -> bool:
@@ -249,7 +241,7 @@ class AtomicInvokable(Serializable, ABC):
 
         Prefer ``parameters`` for ordered list access.
         """
-        return {spec.name: spec for spec in self.parameters}
+        return {spec.name: spec for spec in self._parameters}
 
     # ---------------------------------------------------------------- #
     # Default mutators
@@ -372,11 +364,11 @@ class AtomicInvokable(Serializable, ABC):
         seen_var_positional = False
         emitted_keyword_only_marker = False
 
-        for spec in self.parameters:
+        for spec in self._parameters:
             ptype = " | ".join(spec.type)
             default_marker = ""
             if spec.has_default:
-                default_marker = f" = {spec.default!r}"
+                default_marker = " = ..." if self._hide_defaults else f" = {spec.default!r}"
 
             if spec.kind == Param.POSITIONAL_ONLY:
                 emitted_positional_only = True
@@ -471,7 +463,8 @@ class AtomicInvokable(Serializable, ABC):
         Behavior
         --------
         - Inputs must be a Mapping.
-        - A missing optional parameter gets its default; under ``hide_defaults`` so does ``None``.
+        - A missing optional parameter gets its default. Under ``hide_defaults`` so does ``None``,
+          unless the parameter's type allows it (``None``, ``NoneType`` or ``Any``).
         - Keys are NFKC-normalized first; two spellings of one key raise ``ValueError``.
         - Known parameter keys are retained.
         - Explicit *args payloads must be list or tuple.
@@ -522,8 +515,11 @@ class AtomicInvokable(Serializable, ABC):
         for param in parameters:
             if param.kind in {Param.VAR_POSITIONAL, Param.VAR_KEYWORD}:
                 continue
-            if param.has_default and (
-                param.name not in filtered or (self._hide_defaults and filtered[param.name] is None)
+            if not param.has_default:
+                continue
+            if param.name not in filtered or (
+                self._hide_defaults and filtered[param.name] is None
+                and not {"None", "NoneType", "Any"} & set(param.type)  # None is a real choice there
             ):
                 filtered[param.name] = param.default
 
@@ -572,14 +568,12 @@ class AtomicInvokable(Serializable, ABC):
         Each key other than ``type`` names a constructor argument. A subclass
         extends ``super()._to_entry(ref)`` with its own. The schema is not written.
         """
-        entry = {
+        return {
             "type": type(self).__name__,
             "name": self.name,
             "description": self._description,
+            "hide_defaults": self._hide_defaults,
         }
-        if self._hide_defaults:  # written only when set, so an absent key reads False
-            entry["hide_defaults"] = True
-        return entry
 
     # ---------------------------------------------------------------- #
     # Unified repr/str
@@ -590,10 +584,12 @@ class AtomicInvokable(Serializable, ABC):
         the most comprehensive human-readable detail. Unlike `to_config()`,
         which uses raw `_description` to avoid duplicating bullets in
         persisted metadata, `__str__` favors completeness over compactness."""
+        # a parameter list would print the defaults, so a hiding object shows its signature
+        shown = f"signature={self.signature!r}" if self._hide_defaults else f"parameters={self.parameters!r}"
         return (
             f"{type(self).__name__}("
             f"name={self.name!r}, "
-            f"parameters={self.parameters!r}, "
+            f"{shown}, "
             f"return_type={self.return_type!r}, "
             f"description={self.description!r})"
         )

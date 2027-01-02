@@ -630,6 +630,7 @@ class TestAtomicInvokableSerialization:
             "type": "EchoInvokable",
             "name": "echo",
             "description": "Echo test invokable.",
+            "hide_defaults": False,
         }
 
     def test_to_config_writes_raw_description(self) -> None:
@@ -642,10 +643,11 @@ class TestAtomicInvokableSerialization:
 
     def test_to_config_keys_are_constructor_arguments(self) -> None:
         class NamedInvokable(AtomicInvokable):
-            def __init__(self, name: str, description: str) -> None:
+            def __init__(self, name: str, description: str, hide_defaults: bool = False) -> None:
                 super().__init__(
                     name=name,
                     description=description,
+                    hide_defaults=hide_defaults,
                     parameters=[],
                     return_type="str",
                 )

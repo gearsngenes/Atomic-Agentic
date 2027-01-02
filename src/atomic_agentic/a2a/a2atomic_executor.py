@@ -6,13 +6,12 @@ from a2a.helpers import get_data_parts, get_text_parts, new_data_part, new_task_
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
-from google.protobuf.struct_pb2 import Struct
 from a2a.types import AgentCapabilities, AgentCard, AgentExtension, AgentInterface, AgentSkill
 
 from ..constants.a2a_sdk import ATOMIC_RESULT_KEY, PARAM_SCHEMA_EXT_URI, SKILL_ROUTING_KEY, VALID_TRANSPORT_MODES
 from ..invokables.atomic_invokable import AtomicInvokable
 from ..models.a2a_sdk import A2AtomicSkillMetadata
-from ..models.parameters import Param
+from ..models.parameters import OptionalParam, Param
 from ..utils.core import normalize_name_key, validate_name
 
 __all__ = ["A2AtomicExecutor"]
@@ -104,9 +103,23 @@ class A2AtomicExecutor(AgentExecutor):
         return A2AtomicSkillMetadata(
             remote_name=remote_name,
             description=invokable._description,
-            params=tuple(invokable.parameters),
+            params=tuple(A2AtomicExecutor._card_parameters(invokable)),
             return_type=invokable.return_type,
         )
+
+    @staticmethod
+    def _card_parameters(invokable: AtomicInvokable) -> list[Param]:
+        """
+        The parameters as a card carries them: each optional one with ``default=None``
+        and ``"NoneType"`` in its type, so no default value is published.
+        """
+        return [
+            OptionalParam(
+                name=spec.name, index=spec.index, kind=spec.kind, description=spec.description,
+                type=spec.type if "NoneType" in spec.type else (*spec.type, "NoneType"), default=None,
+            ) if spec.has_default else spec
+            for spec in invokable.parameters
+        ]
 
     # ------------------------------------------------------------------ #
     # Card production
@@ -167,16 +180,6 @@ class A2AtomicExecutor(AgentExecutor):
             )
             for remote_name, metadata in self._skill_metadata.items()
         ]
-
-        for remote_name, metadata in self._skill_metadata.items():
-            for spec in metadata.params:
-                try:
-                    Struct().update(spec.to_dict())
-                except (TypeError, ValueError):
-                    raise ValueError(
-                        f"A2AtomicExecutor: the default of {remote_name!r} parameter {spec.name!r} "
-                        "cannot be published on a card; give the tool hide_defaults=True."
-                    ) from None
 
         interfaces = [AgentInterface(url=base_url.strip(), protocol_binding=transport_mode)]
 
@@ -243,6 +246,8 @@ class A2AtomicExecutor(AgentExecutor):
             await updater.failed(updater.new_agent_message([new_text_part(failure)]))
             return
 
+        inputs = self._drop_unset(invokable, inputs)
+
         # Must be async_invoke, not a sync call -- that's what gives
         # cancel() below a real await point to interrupt.
         try:
@@ -256,6 +261,20 @@ class A2AtomicExecutor(AgentExecutor):
 
         await updater.add_artifact([response_part])
         await updater.complete()
+
+    @staticmethod
+    def _drop_unset(invokable: AtomicInvokable, inputs: Any) -> Any:
+        """
+        ``inputs`` without the ``None`` a caller sends for an optional parameter (the
+        card shows every default as ``None``), so the invokable's own default applies.
+        """
+        if not isinstance(inputs, Mapping):
+            return inputs
+        optional = {p.name for p in invokable.parameters if p.has_default}
+        return {
+            key: value for key, value in inputs.items()
+            if not (value is None and normalize_name_key(key) in optional)
+        }
 
     @staticmethod
     def _bind_text(invokable: AtomicInvokable, text: str) -> dict[str, str] | None:

@@ -222,6 +222,7 @@ class TestToDict:
             "type": "A2ATool",
             "name": "calc_add",
             "description": tool.description,
+            "hide_defaults": False,
             "remote_name": "add",
             "client_hub": {"ref": "calc"},
             "components": {"calc": {"type": "_FakeHub", "name": "calc"}},

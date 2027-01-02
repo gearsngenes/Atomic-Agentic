@@ -570,6 +570,7 @@ class TestMCPToolHeadersAndSerialization:
             "type": "MCPTool",
             "name": "search",
             "description": tool.description,
+            "hide_defaults": False,
             "remote_name": "search",
             "client_hub": {"ref": "FakeMCPClientHub"},
             "components": {"FakeMCPClientHub": {"type": "FakeMCPClientHub", "name": None}},

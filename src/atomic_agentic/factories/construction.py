@@ -163,7 +163,7 @@ def _check(entries: Mapping[str, Any], top: str, supply: Mapping[str, Any]) -> l
             return
         missing = sorted(kind.fields - set(entry))
         optional = {"type", "needs"}
-        if issubclass(kind.cls, AtomicInvokable) and not issubclass(kind.cls, LLMEngine):
+        if issubclass(kind.cls, AtomicInvokable):  # absent: the constructor's own default
             optional.add("hide_defaults")
         unknown = sorted(set(entry) - kind.fields - optional)
         if missing or unknown:

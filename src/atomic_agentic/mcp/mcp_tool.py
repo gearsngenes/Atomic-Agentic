@@ -77,7 +77,7 @@ class MCPTool(AtomicInvokable):
     def _arguments(self, inputs: Mapping[str, Any]) -> Dict[str, Any]:
         """The filtered inputs to send: an unset optional's ``None`` filler is dropped."""
         # MCP calls are always dict-first; the remote must not see the filler.
-        params = {param.name: param for param in self._parameters}
+        params = {param.name: param for param in self.parameters}
         return {
             key: value
             for key, value in inputs.items()

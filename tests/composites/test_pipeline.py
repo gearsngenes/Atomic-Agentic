@@ -370,7 +370,7 @@ class TestEntry:
         data = build([add_one, double]).to_config()
 
         assert list(data) == [
-            "type", "name", "description", "steps", "state_maps", "parameters", "components",
+            "type", "name", "description", "hide_defaults", "steps", "state_maps", "parameters", "components",
         ]
         assert data["parameters"] is None
 

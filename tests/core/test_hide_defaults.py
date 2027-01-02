@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+from typing import Any
 
 import pytest
 
@@ -33,7 +34,7 @@ def since(day: datetime.date = datetime.date(2027, 1, 1)) -> str:
 
 
 def _shown(tool) -> str:
-    return f"{tool.signature} {tool!s} {tool.parameters!r} {tool.parameters_map!r}"
+    return f"{tool.signature} {tool!s}"
 
 
 def _card(tool) -> dict:
@@ -48,19 +49,28 @@ class TestHideDefaults:
 
         assert tool.hide_defaults is False and "S3CRET" in tool.signature
 
-    def test_nothing_shows_the_value(self) -> None:
+    def test_the_signature_prints_no_value(self) -> None:
         tool = to_tool(query, hide_defaults=True)
 
-        assert "S3CRET" not in _shown(tool) and "10" not in tool.signature
-        assert all(p.default is None and "NoneType" in p.type for p in tool.parameters if p.has_default)
-        assert not tool.parameters[0].has_default
+        assert tool.signature == "query(sql: str, dsn: str = ..., limit: int = ...) -> str"
+        assert "S3CRET" not in _shown(tool)
 
-    def test_omitted_and_none_get_the_real_value(self) -> None:
-        tool = to_tool(query, hide_defaults=True)
+    def test_parameters_are_not_altered(self) -> None:
+        hidden, plain = to_tool(query, hide_defaults=True), Tool(query)
 
-        assert tool.invoke({"sql": "s"}).result == "s|S3CRET|10"
-        assert tool.invoke({"sql": "s", "dsn": None, "limit": 50}).result == "s|S3CRET|50"
-        assert asyncio.run(tool.async_invoke({"sql": "s", "limit": None})).result == "s|S3CRET|10"
+        assert hidden.parameters == plain.parameters and hidden.parameters_map == plain.parameters_map
+
+    def test_none_means_the_default_only_where_hiding_and_the_type_forbids_it(self) -> None:
+        def f(limit: int = 10, ttl: int | None = 60, note: str = None, extra: Any = 5) -> str:
+            return f"{limit!r}|{ttl!r}|{note!r}|{extra!r}"
+
+        inputs = {"limit": None, "ttl": None, "note": None, "extra": None}
+        hidden = to_tool(f, hide_defaults=True)
+
+        assert hidden.invoke(inputs).result == "10|None|None|None"
+        assert asyncio.run(hidden.async_invoke(inputs)).result == "10|None|None|None"
+        assert hidden.invoke({}).result == "10|60|None|5"
+        assert Tool(f).invoke(inputs).result == "None|None|None|None"
 
     def test_a_later_set_defaults_is_applied_and_hidden(self) -> None:
         tool = to_tool(query, hide_defaults=True)
@@ -69,11 +79,14 @@ class TestHideDefaults:
         assert "OTHER-SECRET" not in _shown(tool)
         assert tool.invoke({"sql": "s"}).result == "s|OTHER-SECRET|10"
 
-    def test_a_composite_over_it_shows_nothing_and_still_runs(self) -> None:
-        pipeline = Pipeline("p", "p", [to_tool(query, hide_defaults=True)])
+    def test_a_pipeline_follows_its_first_step_unless_told(self) -> None:
+        hidden = Pipeline("p", "p", [to_tool(query, hide_defaults=True)])
+        shown = Pipeline("p", "p", [to_tool(query, hide_defaults=True)], hide_defaults=False)
 
-        assert "S3CRET" not in _shown(pipeline)
-        assert pipeline.invoke({"sql": "s"}).result == "s|S3CRET|10"
+        assert hidden.hide_defaults and "S3CRET" not in _shown(hidden)
+        assert hidden.invoke({"sql": "s"}).result == "s|S3CRET|10"
+        assert not shown.hide_defaults and "S3CRET" in shown.signature
+        assert not Pipeline("p", "p", [Tool(query)]).hide_defaults
 
     def test_the_flag_is_checked(self) -> None:
         with pytest.raises(TypeError, match="hide_defaults"):
@@ -90,13 +103,22 @@ class TestHideDefaults:
         assert config["hide_defaults"] is True
         assert build_from(config).hide_defaults is True
 
-    def test_the_card_carries_no_value(self) -> None:
-        assert "S3CRET" not in _card(to_tool(query, hide_defaults=True))
+    @pytest.mark.parametrize("hide", [False, True])
+    def test_a_card_never_carries_a_value(self, hide: bool) -> None:
+        assert "S3CRET" not in _card(to_tool(query, hide_defaults=hide))
+        _card(to_tool(since, hide_defaults=hide))
 
-    def test_a_default_that_cannot_be_published_is_named(self) -> None:
-        with pytest.raises(ValueError, match="day.*hide_defaults"):
-            _card(to_tool(since))
-        _card(to_tool(since, hide_defaults=True))
+    def test_a_card_builds_whatever_the_default_is(self) -> None:
+        def huge(size: int = 10**400) -> str:
+            return "x"
+
+        _card(to_tool(huge))
+
+    def test_the_server_drops_the_none_a_caller_sends_for_an_optional(self) -> None:
+        tool = Tool(query)
+        sent = {"sql": None, "dsn": None, "limit": 50}
+
+        assert A2AtomicExecutor._drop_unset(tool, sent) == {"sql": None, "limit": 50}
 
 
 def _own_parameters() -> list[Param]:
@@ -108,30 +130,43 @@ def pick(sql: str) -> str:
 
 
 class TestEveryInvokable:
-    def test_a_composite_hides_its_own_declared_default_and_keeps_it_in_the_recipe(self) -> None:
-        pipeline = Pipeline("p", "p", [Tool(query)], parameters=_own_parameters(), hide_defaults=True)
+    def test_own_parameters_stop_a_composite_following_its_source(self) -> None:
+        source = to_tool(query, hide_defaults=True)
+        same, other = source.parameters, _own_parameters()
 
-        assert "OWN-SECRET" not in _shown(pipeline)
-        assert pipeline.invoke({}).result.startswith("OWN-SECRET|")
-        config = pipeline.to_config()
-        assert config["hide_defaults"] is True and config["parameters"][0]["default"] == "OWN-SECRET"
-        rebuilt = build_from(config)
-        assert rebuilt.hide_defaults and rebuilt.invoke({}).result.startswith("OWN-SECRET|")
+        assert Pipeline("p", "p", [source], parameters=same).hide_defaults
+        assert not Pipeline("p", "p", [source], parameters=other).hide_defaults
+        assert Pipeline("p", "p", [source], parameters=other, hide_defaults=True).hide_defaults
+        assert Router("r", "r", source, {"only": Tool(query)}, parameters=same).hide_defaults
+        assert not Router("r", "r", source, {"only": Tool(query)}, parameters=other).hide_defaults
 
-    def test_the_other_invokables_take_it(self) -> None:
-        prompt = PromptTemplate("{sql}", "t", "d", _own_parameters(), hide_defaults=True)
-        router = Router("r", "r", pick, {"only": Tool(query)}, hide_defaults=True)
+    def test_composites_take_it(self) -> None:
+        hidden_selector = to_tool(pick, hide_defaults=True)
+        router = Router("r", "r", hidden_selector, {"only": Tool(query)})
         graph = Graph("g", "g", parameters=_own_parameters(), hide_defaults=True)
+
+        assert router.hide_defaults and not Router("r", "r", pick, {"only": Tool(query)}).hide_defaults
+        assert graph.hide_defaults and "OWN-SECRET" not in _shown(graph)
+        assert graph.parameters_map["sql"].default == "OWN-SECRET"
+        config = Pipeline("p", "p", [Tool(query)], parameters=_own_parameters(), hide_defaults=True).to_config()
+        assert config["hide_defaults"] is True and build_from(config).hide_defaults
+
+    def test_a_prompt_and_an_agent_take_it(self) -> None:
+        prompt = PromptTemplate("{sql}", "t", "d", _own_parameters(), hide_defaults=True)
         agent = BasicAgent("a", "a", FakeLLMEngine(), pre_invoke=Tool(query), hide_defaults=True)
 
-        for made in (prompt, router, graph, agent):
+        for made in (prompt, agent):
             assert made.hide_defaults and "SECRET" not in made.signature and "S3CRET" not in made.signature
         assert prompt.invoke({}).result == "OWN-SECRET"
+        assert build_from(prompt.to_config()).hide_defaults
 
-    def test_an_absent_key_reads_false(self) -> None:
+    def test_every_config_carries_the_key_and_may_omit_it(self) -> None:
         config = Tool(query).to_config()
 
-        assert "hide_defaults" not in config and build_from(config).hide_defaults is False
+        assert config["hide_defaults"] is False and FakeLLMEngine().to_config()["hide_defaults"] is False
+        del config["hide_defaults"]
+        assert build_from(config).hide_defaults is False
+
 
 
 def _remote_hubs() -> list[tuple[object, str]]:

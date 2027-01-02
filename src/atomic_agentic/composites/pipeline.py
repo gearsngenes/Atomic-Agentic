@@ -56,7 +56,7 @@ class Pipeline(AtomicInvokable):
         state_maps: dict[int, Binding] | None = None,
         *,
         parameters: list[Param] | None = None,
-        hide_defaults: bool = False,
+        hide_defaults: bool | None = None,
     ) -> None:
         # 1. steps shape
         if not isinstance(steps, list):
@@ -90,6 +90,9 @@ class Pipeline(AtomicInvokable):
         graph_maps[node_names[-1]] = "__result__"
         if parameters is None:
             parameters = steps_tuple[0].parameters
+        # unset: follow the first step, only while the parameters are still its own
+        if hide_defaults is None:
+            hide_defaults = steps_tuple[0].hide_defaults and parameters == steps_tuple[0].parameters
         graph = Graph(
             name,
             description,
